@@ -1,4 +1,8 @@
 pub mod commands;
+pub mod deskflow;
+pub mod device;
+pub mod diagnostics;
+pub mod input_router;
 pub mod ddc;
 pub mod desktop;
 pub mod model;

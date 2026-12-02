@@ -1,0 +1,10 @@
+{
+  "identifier": "main",
+  "windows": [
+    "main",
+    "overlay"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

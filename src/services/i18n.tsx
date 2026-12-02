@@ -1,0 +1,226 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+
+export type Locale = "zh-CN" | "en-US";
+
+const STORAGE_KEY = "ddc-locale";
+
+const zhCN: Record<string, string> = {
+  brand: "ScreenSwitch",
+  tagline: "同一显示器 · 两台电脑 · 一键切换输入源",
+
+  navSwitch: "切换",
+  navSettings: "设置",
+
+  switchTitle: "输入切换",
+  switchSubtitle: "选择显示器并配置两个输入源，点击即可切换。",
+  settingsTitle: "偏好设置",
+  settingsSubtitle: "快捷键、启动、语言与高级选项。",
+
+  ready: "已就绪",
+  pending: "待配置",
+  bridgeUnavailable: "未检测到可用的 DDC/CI 桥，请确认原生依赖已随应用打包。",
+
+  displayTitle: "显示器",
+  rescan: "重新扫描",
+  scanning: "扫描中…",
+  selectDisplay: "选择要控制的显示器",
+  currentInput: "当前输入",
+  noDisplay: "未发现可控制的显示器",
+  scanDisplays: "扫描显示器",
+  detecting: "检测中…",
+  autoDetected: "已自动识别最佳 DDC/CI 协议，通常无需手动调整。",
+
+  inputTitle: "输入源",
+  localInput: "本机输入源",
+  peerInput: "另一台电脑输入源",
+  inputPlaceholder: "输入源数值",
+  inputHint: "选择显示器对应的输入端口。",
+  notSet: "未设置",
+  custom: "自定义…",
+
+  quickTitle: "快速切换",
+  quickHint: "点击切换，或使用顶部状态栏图标 / 全局快捷键。",
+  switchLocal: "切换到本机",
+  switchPeer: "切换到另一台电脑",
+  current: "当前",
+  syncNow: "同步状态",
+  syncing: "同步中…",
+
+  shortcutTitle: "快捷键",
+  shortcutLabel: "切换快捷键",
+  shortcutRegistered: "快捷键已注册",
+  shortcutNotRegistered: "快捷键未注册（可能被占用）",
+  generalTitle: "通用",
+  autostartLabel: "登录时静默自启动",
+  languageLabel: "语言",
+  advancedTitle: "高级",
+  protocolLabel: "DDC/CI 协议",
+  protocolAuto: "自动检测",
+  protocolStandard: "标准 input",
+  protocolInputAlt: "input-alt（兼容 LG 等）",
+  protocolHint: "保持“自动检测”即可；切换失败时再尝试其它协议。",
+
+  save: "保存",
+  saving: "保存中…",
+
+  toastSaved: "已保存",
+  toastSwitchedLocal: "已切换到本机",
+  toastSwitchedPeer: "已切换到另一台电脑",
+  toastAutostartOn: "已开启登录自启动",
+  toastAutostartOff: "已关闭登录自启动",
+  errSelectDisplay: "请先选择一台显示器",
+  errSetLocalInput: "请设置本机输入源",
+  errSetPeerInput: "请设置对端输入源",
+  errSameInput: "两端输入源不能相同",
+  errShortcut: "快捷键格式无效",
+
+  themeLight: "浅",
+  themeLightTitle: "浅色",
+  themeSystem: "自动",
+  themeSystemTitle: "跟随系统",
+  themeDark: "深",
+  themeDarkTitle: "深色",
+
+  overlayLocal: "本机",
+  overlayPeer: "另一输入",
+};
+
+const enUS: Record<string, string> = {
+  brand: "ScreenSwitch",
+  tagline: "One display · two computers · one-click input switching.",
+
+  navSwitch: "Switch",
+  navSettings: "Settings",
+
+  switchTitle: "Input Switching",
+  switchSubtitle: "Choose a display, configure two inputs, then switch with a click.",
+  settingsTitle: "Preferences",
+  settingsSubtitle: "Shortcut, startup, language and advanced options.",
+
+  ready: "Ready",
+  pending: "Setup needed",
+  bridgeUnavailable: "No DDC/CI bridge detected. Make sure native dependencies are bundled with the app.",
+
+  displayTitle: "Display",
+  rescan: "Rescan",
+  scanning: "Scanning…",
+  selectDisplay: "Select a display to control",
+  currentInput: "Current input",
+  noDisplay: "No controllable display found",
+  scanDisplays: "Scan displays",
+  detecting: "Detecting…",
+  autoDetected: "Best DDC/CI protocol detected automatically; usually no manual adjustment needed.",
+
+  inputTitle: "Input sources",
+  localInput: "This computer input",
+  peerInput: "Other computer input",
+  inputPlaceholder: "Input value",
+  inputHint: "Select the monitor's matching input port.",
+  notSet: "Not set",
+  custom: "Custom…",
+
+  quickTitle: "Quick Switch",
+  quickHint: "Click to switch, or use the menu bar icon / global shortcut.",
+  switchLocal: "Switch to this computer",
+  switchPeer: "Switch to other computer",
+  current: "Active",
+  syncNow: "Sync",
+  syncing: "Syncing…",
+
+  shortcutTitle: "Shortcut",
+  shortcutLabel: "Switch shortcut",
+  shortcutRegistered: "Shortcut registered",
+  shortcutNotRegistered: "Shortcut not registered (may be in use)",
+  generalTitle: "General",
+  autostartLabel: "Launch silently at login",
+  languageLabel: "Language",
+  advancedTitle: "Advanced",
+  protocolLabel: "DDC/CI protocol",
+  protocolAuto: "Auto detect",
+  protocolStandard: "Standard input",
+  protocolInputAlt: "input-alt (LG etc.)",
+  protocolHint: "Keep “Auto detect”; try another protocol only if switching fails.",
+
+  save: "Save",
+  saving: "Saving…",
+
+  toastSaved: "Saved",
+  toastSwitchedLocal: "Switched to this computer",
+  toastSwitchedPeer: "Switched to other computer",
+  toastAutostartOn: "Login autostart enabled",
+  toastAutostartOff: "Login autostart disabled",
+  errSelectDisplay: "Please select a display first",
+  errSetLocalInput: "Please set this computer's input",
+  errSetPeerInput: "Please set the other computer's input",
+  errSameInput: "The two inputs cannot be the same",
+  errShortcut: "Invalid shortcut",
+
+  themeLight: "Light",
+  themeLightTitle: "Light",
+  themeSystem: "Auto",
+  themeSystemTitle: "Follow system",
+  themeDark: "Dark",
+  themeDarkTitle: "Dark",
+
+  overlayLocal: "This computer",
+  overlayPeer: "Other input",
+};
+
+const STRINGS: Record<Locale, Record<string, string>> = {
+  "zh-CN": zhCN,
+  "en-US": enUS,
+};
+
+interface I18nValue {
+  locale: Locale;
+  setLocale: (locale: Locale) => void;
+  t: (key: string) => string;
+}
+
+const I18nContext = createContext<I18nValue>({
+  locale: "zh-CN",
+  setLocale: () => undefined,
+  t: (key: string) => key,
+});
+
+function detectLocale(): Locale {
+  // `?lang=` is a dev/testing fallback; the backend state is the source of
+  // truth in the packaged app (see App.init()).
+  const param = new URLSearchParams(window.location.search).get("lang");
+  if (param === "zh-CN" || param === "en-US") return param;
+  const saved = localStorage.getItem(STORAGE_KEY);
+  if (saved === "zh-CN" || saved === "en-US") return saved;
+  if (typeof navigator !== "undefined" && navigator.language?.toLowerCase().startsWith("en")) {
+    return "en-US";
+  }
+  return "zh-CN";
+}
+
+export function I18nProvider({ children }: { children: ReactNode }) {
+  const [locale, setLocaleState] = useState<Locale>(detectLocale);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY, locale);
+  }, [locale]);
+
+  const setLocale = useCallback((next: Locale) => setLocaleState(next), []);
+
+  const value = useMemo<I18nValue>(() => {
+    const t = (key: string) => STRINGS[locale][key] ?? zhCN[key] ?? key;
+    return { locale, setLocale, t };
+  }, [locale, setLocale]);
+
+  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+}
+
+export function useI18n() {
+  return useContext(I18nContext);
+}

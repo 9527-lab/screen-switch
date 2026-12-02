@@ -1,0 +1,293 @@
+use crate::{
+    commands::{self, AppState, Side},
+    platform::Platform,
+    store::Store,
+};
+use std::sync::{
+    atomic::AtomicBool,
+    Arc,
+};
+use tauri::{
+    menu::{IconMenuItemBuilder, Menu, MenuItem, NativeIcon, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder,
+};
+
+type Mutex<T> = tokio::sync::Mutex<T>;
+
+pub fn run() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            // A second launch (for example double-clicking in Finder) should
+            // surface the settings window, unless it is an autostart relaunch.
+            if !args.iter().any(|argument| argument == "--autostart") {
+                show_window(app);
+            }
+        }))
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name("ScreenSwitch")
+                .arg("--autostart")
+                .build(),
+        )
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            commands::state,
+            commands::scan_displays,
+            commands::detect,
+            commands::test_input,
+            commands::save,
+            commands::switch,
+            commands::toggle,
+            commands::dismiss_overlay,
+            commands::set_autostart,
+            commands::set_theme,
+            commands::sync_state,
+            commands::set_locale,
+            commands::set_shortcut_paused
+        ])
+        .setup(|app| {
+            let resource = if tauri::is_dev() {
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources")
+            } else {
+                app.path().resource_dir()?.join("resources")
+            };
+
+            let platform = Arc::new(Platform::new(resource));
+            let store = Store::load(app.path().app_data_dir()?)?;
+            let initial_shortcut = store.value.config.shortcut.clone();
+            let locale = store.value.locale.clone();
+            let store = Arc::new(Mutex::new(store));
+
+            let state = AppState {
+                platform,
+                store,
+                side: Arc::new(Mutex::new(Side::Local)),
+                shortcut: Arc::new(Mutex::new(initial_shortcut.clone())),
+                shortcut_registered: Arc::new(AtomicBool::new(false)),
+            };
+            app.manage(state);
+
+            // Native background material (frosted glass) behind the webview.
+            if let Some(window) = app.get_webview_window("main") {
+                apply_vibrancy(&window);
+            }
+
+            // A tiny, frameless, always-on-top overlay used to show a
+            // Command+Tab style switch animation. It stays hidden until a DDC
+            // switch succeeds, then dismisses itself from the frontend.
+            let overlay = WebviewWindowBuilder::new(
+                app,
+                "overlay",
+                WebviewUrl::App("index.html".into()),
+            )
+            .title("ScreenSwitch")
+            .inner_size(460.0, 180.0)
+            .min_inner_size(320.0, 128.0)
+            .visible(false)
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focused(false)
+            .shadow(false)
+            .center()
+            .initialization_script("window.__DDC_OVERLAY__ = true;")
+            .build()?;
+            apply_vibrancy(&overlay);
+
+            #[cfg(target_os = "macos")]
+            {
+                // Silent launch: stay out of the Dock and Cmd+Tab until the
+                // user explicitly opens the settings window.
+                app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
+
+            let menu = build_tray_menu(app.handle(), &locale)?;
+
+            #[cfg(target_os = "macos")]
+            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/trayTemplate@2x.png"))?;
+            #[cfg(not(target_os = "macos"))]
+            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/app.png"))?;
+
+            TrayIconBuilder::with_id("main-tray")
+                .icon_templated(icon)
+                .tooltip("ScreenSwitch")
+                .menu(&menu)
+                .show_menu_on_left_click(cfg!(target_os = "linux"))
+                .on_tray_icon_event(|tray, event| {
+                    if matches!(
+                        event,
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        }
+                    ) {
+                        show_window(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            app.on_menu_event(|app, event| {
+                let id = event.id().as_ref().to_owned();
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    handle_menu_action(&handle, &id).await;
+                });
+            });
+
+            if let Some(window) = app.get_webview_window("main") {
+                let handle = app.handle().clone();
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        hide_to_tray(&handle);
+                    }
+                });
+            }
+
+            // Register the configured switch shortcut (best effort).
+            let shortcut = initial_shortcut;
+            let _ = tauri::async_runtime::block_on(commands::register_shortcut(
+                app.handle(),
+                app.state::<AppState>().inner(),
+                &shortcut,
+            ));
+
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("无法启动 DDC Switcher");
+
+    app.run(|app, event| match event {
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => show_window(app),
+        _ => {}
+    });
+}
+
+/// Applies the requested appearance to the native window material. This keeps
+/// the Liquid Glass effect in sync with the renderer's Light / Dark / System
+/// theme selection.
+pub fn apply_theme(window: &tauri::WebviewWindow, theme: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        use window_vibrancy::{apply_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
+        let material = if theme == "light" {
+            NSVisualEffectMaterial::UnderWindowBackground
+        } else {
+            NSVisualEffectMaterial::HudWindow
+        };
+        let _ = apply_vibrancy(
+            window,
+            material,
+            Some(NSVisualEffectState::Active),
+            Some(14.0),
+        );
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use window_vibrancy::apply_acrylic;
+        let tint = if theme == "light" {
+            (235, 235, 240, 180)
+        } else {
+            (24, 24, 24, 160)
+        };
+        let _ = apply_acrylic(window, Some(tint));
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (window, theme);
+    }
+}
+
+fn apply_vibrancy(window: &tauri::WebviewWindow) {
+    apply_theme(window, "dark");
+}
+
+fn show_window(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn hide_to_tray(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+}
+
+async fn handle_menu_action(app: &AppHandle, id: &str) {
+    match id {
+        "show" => show_window(app),
+        "switch-local" => {
+            let state = app.state::<AppState>();
+            let _ = commands::apply_side(app, state.inner(), Side::Local).await;
+        }
+        "switch-peer" => {
+            let state = app.state::<AppState>();
+            let _ = commands::apply_side(app, state.inner(), Side::Peer).await;
+        }
+        "quit" => app.exit(0),
+        _ => {}
+    }
+}
+
+fn build_tray_menu(app: &AppHandle, locale: &str) -> tauri::Result<Menu<tauri::Wry>> {
+    let zh = locale != "en-US";
+
+    let show_item = MenuItem::with_id(
+        app,
+        "show",
+        if zh { "打开设置" } else { "Open Settings" },
+        true,
+        None::<&str>,
+    )?;
+    let local_item = IconMenuItemBuilder::with_id(
+        "switch-local",
+        if zh { "切换到本机" } else { "Switch to This Computer" },
+    )
+    .native_icon(NativeIcon::Computer)
+    .build(app)?;
+    let peer_item = IconMenuItemBuilder::with_id(
+        "switch-peer",
+        if zh { "切换到另一输入" } else { "Switch to Other Input" },
+    )
+    .native_icon(NativeIcon::Computer)
+    .build(app)?;
+    let quit_item = MenuItem::with_id(
+        app,
+        "quit",
+        if zh { "退出" } else { "Quit" },
+        true,
+        None::<&str>,
+    )?;
+
+    Menu::with_items(
+        app,
+        &[
+            &show_item,
+            &PredefinedMenuItem::separator(app)?,
+            &local_item,
+            &peer_item,
+            &PredefinedMenuItem::separator(app)?,
+            &quit_item,
+        ],
+    )
+}
+
+pub(crate) fn refresh_tray_menu(app: &AppHandle, locale: &str) {
+    if let Ok(menu) = build_tray_menu(app, locale) {
+        if let Some(tray) = app.tray_by_id("main-tray") {
+            let _ = tray.set_menu(Some(menu));
+        }
+    }
+}

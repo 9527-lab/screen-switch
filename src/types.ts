@@ -1,0 +1,93 @@
+export type ProtocolChoice = "auto" | "standard" | "input-alt";
+export type InputProtocol = "standard" | "input-alt";
+export type Side = "local" | "peer";
+export type View = "main" | "settings";
+export type ThemeMode = "light" | "dark" | "system";
+
+export interface Config {
+  displayId: string;
+  ddcProtocol: ProtocolChoice;
+  ddcAutoProtocol: InputProtocol;
+  localInput: number | null;
+  peerInput: number | null;
+  shortcut: string;
+}
+
+export interface StateSnapshot {
+  platform: string;
+  available: boolean;
+  config: Config;
+  autostart: boolean;
+  shortcut: string;
+  shortcutRegistered: boolean;
+  currentSide: Side;
+  locale: string;
+}
+
+export interface Display {
+  id: string;
+  identity?: string | null;
+  name: string;
+  currentInput?: number | null;
+  readable?: boolean;
+}
+
+export interface Reading {
+  protocol: InputProtocol;
+  currentInput: number | null;
+  error: string | null;
+}
+
+export interface Profile {
+  identity: string;
+  name: string;
+  platform: string;
+  protocol: InputProtocol;
+  localInput: number;
+  peerInput: number;
+}
+
+export interface Detection {
+  displayId: string;
+  identity?: string | null;
+  readings: Reading[];
+  recommended?: InputProtocol | null;
+  savedProfile?: Profile | null;
+}
+
+export interface Source {
+  label: string;
+  value: number;
+}
+
+export const STANDARD_SOURCES: Source[] = [
+  { label: "DP 1", value: 15 },
+  { label: "DP 2", value: 16 },
+  { label: "HDMI 1", value: 17 },
+  { label: "HDMI 2", value: 18 },
+  { label: "USB-C", value: 27 },
+];
+
+export const ALT_SOURCES: Source[] = [
+  { label: "DP 1", value: 208 },
+  { label: "DP 2", value: 209 },
+  { label: "HDMI 1", value: 144 },
+  { label: "HDMI 2", value: 145 },
+  { label: "USB-C / DP3", value: 210 },
+];
+
+export const PLATFORM_LABELS: Record<string, string> = {
+  darwin: "macOS",
+  win32: "Windows",
+  unsupported: "暂不支持",
+};
+
+export function sourceLabel(
+  sources: Source[],
+  value: number | null,
+  notSet = "未设置",
+): string {
+  if (value == null) return notSet;
+  const preset = sources.find((s) => s.value === value);
+  return preset ? preset.label : String(value);
+}

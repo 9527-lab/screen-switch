@@ -1,0 +1,28 @@
+import React from "react";
+import ReactDOM from "react-dom/client";
+import App from "./App";
+import Overlay from "./Overlay";
+import { I18nProvider } from "./services/i18n";
+import "./style.css";
+
+// Apply the persisted / system theme to <html> before the first paint so the
+// renderer never flashes the wrong (dark) tokens before React mounts.
+const storedTheme = localStorage.getItem("ddc-theme");
+const initialMode =
+  storedTheme === "light" || storedTheme === "dark" || storedTheme === "system"
+    ? storedTheme
+    : "system";
+const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+document.documentElement.dataset.theme =
+  initialMode === "system" ? (systemDark ? "dark" : "light") : initialMode;
+
+// The backend creates a second tiny window (label "overlay") and marks its
+// webview with this flag before the bundle loads, so it can render the
+// lightweight switch animation instead of the full settings UI.
+const isOverlay = (window as unknown as { __DDC_OVERLAY__?: boolean }).__DDC_OVERLAY__ === true;
+
+ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+  <React.StrictMode>
+    <I18nProvider>{isOverlay ? <Overlay /> : <App />}</I18nProvider>
+  </React.StrictMode>,
+);

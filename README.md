@@ -1,0 +1,189 @@
+# ScreenSwitch
+
+**ScreenSwitch** is a minimal, tray-only desktop app that switches a single monitor between two computers using **DDC/CI**. It is designed for people who share one display between two machines (for example a desktop and a laptop) and want a fast, keyboard-driven way to flip the input without reaching for the monitor's OSD buttons.
+
+> One display · two computers · one-click input switching.
+
+---
+
+## English
+
+### Features
+
+- 🖥️ **DDC/CI input switching** — switch a monitor's input source in software, no extra hardware or KVM needed.
+- 🚀 **Silent, tray-only launch** — the app lives in the macOS menu bar / Windows system tray; the settings window opens only when you ask for it.
+- ⌨️ **Global shortcut** — default `Command + Shift + Right Arrow` (macOS) / `Win + Shift + Right Arrow` (Windows); fully rebindable.
+- 🪟 **Command-Tab style overlay** — a polished, translucent switch animation confirms which input is now active.
+- 🍎 **Apple Liquid Glass aesthetic** — native vibrancy / acrylic, light & dark themes, follow-system option.
+- 🌐 **Bilingual UI** — Chinese (Simplified) and English, switchable in Settings → General.
+- 🔄 **State sync** — periodically reads the current monitor input so the UI stays truthful even when you switch on the monitor itself or from the other computer.
+- 🍏 **Apple Silicon + Intel macOS** and **Windows** support.
+
+### How it works
+
+ScreenSwitch talks to the display's **DDC/CI** (Display Data Channel / Command Interface) protocol to read and write the *Input Select* VCP code. It bundles two small native helpers:
+
+- `m1ddc` — Apple Silicon macOS (ARM64)
+- `intel-ddc` — Intel macOS (x86_64)
+- `monitor.ps1` — Windows DXVA2 PowerShell bridge
+
+On first run, scan for your monitor, choose the two input sources (for example `DP 1` for the desktop and `HDMI 1` for the laptop), save, and then switch with the tray icon or the global shortcut.
+
+### Tech stack
+
+| Layer | Choice |
+| --- | --- |
+| Shell | Tauri 2 (Rust) |
+| UI | React 19 + TypeScript + Vite |
+| Native bridge | Rust → `m1ddc` / `intel-ddc` / `monitor.ps1` |
+| Packaging | Tauri bundle (`.app` / `.msi` / `.exe`) |
+
+### Supported platforms
+
+- macOS 14+ on **Apple Silicon** (`arm64`) and **Intel** (`x86_64`)
+- Windows (x64)
+
+### Build
+
+Prerequisites: [Rust](https://rustup.rs/), [Node.js ≥ 18](https://nodejs.org/) (recommended via [`n`](https://github.com/tj/n)), [pnpm](https://pnpm.io/), and the platform build tools (Xcode Command Line Tools on macOS).
+
+```bash
+# 1. install frontend dependencies
+pnpm install
+
+# 2. compile the native DDC helpers (macOS)
+pnpm build:native
+
+# 3. build the full app bundle
+pnpm tauri build
+```
+
+Development mode:
+
+```bash
+pnpm tauri dev
+```
+
+The release artifacts are written to `src-tauri/target/release/bundle/`.
+
+### Usage
+
+1. Launch **ScreenSwitch**. It starts silently — no Dock icon, no window.
+2. Click the menu bar / system tray icon to open settings (or use the tray's switch items directly).
+3. Scan for your display and configure the two input sources.
+4. Use the global shortcut or the tray menu to switch inputs.
+5. In Settings → General you can change the language, and in Settings → Shortcut you can rebind the hotkey.
+
+### Project structure
+
+```
+src/                 React 19 frontend (settings UI + switch overlay)
+src-tauri/           Rust backend, Tauri config, DDC helpers
+native/              Windows PowerShell DDC bridge source
+scripts/             native build scripts
+```
+
+### Attribution
+
+The DDC/CI approach is informed by the [deskflow-ddc](https://github.com/Fantasy1316/deskflow-ddc) project. The bundled native helpers are:
+
+- [m1ddc](https://github.com/waydabber/m1ddc) (Apple Silicon)
+- `intel-ddc` (Intel macOS; see `src-tauri/resources/vendor/intel-ddc/README.md`)
+
+### License
+
+MIT. See [LICENSE](./LICENSE).
+
+---
+
+## 中文
+
+**ScreenSwitch** 是一款极简、托盘常驻的桌面应用，通过 **DDC/CI** 在一台显示器连接的两台电脑之间切换输入源。适合共用一块屏幕的台式机 / 笔记本用户，无需再伸手按显示器的实体按键。
+
+> 同一显示器 · 两台电脑 · 一键切换输入源。
+
+### 功能特性
+
+- 🖥️ **DDC/CI 输入切换** — 纯软件切换显示器的输入源，无需额外硬件或 KVM。
+- 🚀 **静默托盘启动** — 常驻 macOS 菜单栏 / Windows 系统托盘，设置窗口仅在需要时打开。
+- ⌨️ **全局快捷键** — 默认 `Command + Shift + 右方向键`（macOS）/ `Win + Shift + 右方向键`（Windows），可自由重新录制。
+- 🪟 **Command-Tab 风格切换动画** — 半透明切换提示，清晰展示当前激活的输入。
+- 🍎 **苹果毛玻璃质感** — 原生 vibrancy / acrylic，浅色 / 深色 / 跟随系统三种主题。
+- 🌐 **中英双语界面** — 设置 → 通用 中可切换简体中文 / English。
+- 🔄 **状态同步** — 定时读取显示器当前输入，即使你在显示器上手动切换或由另一台电脑切换，界面状态也不会失真。
+- 🍏 支持 **Apple Silicon / Intel macOS** 与 **Windows**。
+
+### 工作原理
+
+ScreenSwitch 通过显示器的 **DDC/CI**（Display Data Channel / Command Interface）协议读写 *Input Select* VCP 码。它内置了三个轻量原生桥：
+
+- `m1ddc` — Apple Silicon macOS（ARM64）
+- `intel-ddc` — Intel macOS（x86_64）
+- `monitor.ps1` — Windows DXVA2 PowerShell 桥
+
+首次使用时扫描显示器，选择两个输入源（例如台式机用 `DP 1`、笔记本用 `HDMI 1`），保存后即可通过托盘图标或全局快捷键切换。
+
+### 技术栈
+
+| 层级 | 选型 |
+| --- | --- |
+| 外壳 | Tauri 2（Rust） |
+| 界面 | React 19 + TypeScript + Vite |
+| 原生桥 | Rust → `m1ddc` / `intel-ddc` / `monitor.ps1` |
+| 打包 | Tauri bundle（`.app` / `.msi` / `.exe`） |
+
+### 支持平台
+
+- macOS 14+（**Apple Silicon** `arm64` 与 **Intel** `x86_64`）
+- Windows（x64）
+
+### 构建
+
+前置依赖：[Rust](https://rustup.rs/)、[Node.js ≥ 18](https://nodejs.org/)（推荐使用 [`n`](https://github.com/tj/n) 管理）、[pnpm](https://pnpm.io/)，以及对应平台的构建工具（macOS 需要 Xcode Command Line Tools）。
+
+```bash
+# 1. 安装前端依赖
+pnpm install
+
+# 2. 编译原生 DDC 桥（macOS）
+pnpm build:native
+
+# 3. 构建完整应用包
+pnpm tauri build
+```
+
+开发模式：
+
+```bash
+pnpm tauri dev
+```
+
+产物位于 `src-tauri/target/release/bundle/`。
+
+### 使用方式
+
+1. 启动 **ScreenSwitch**，应用静默启动，不显示 Dock 图标与窗口。
+2. 点击菜单栏 / 系统托盘图标打开设置（也可直接使用托盘里的切换项）。
+3. 扫描显示器并配置两个输入源。
+4. 使用全局快捷键或托盘菜单切换输入。
+5. 在 设置 → 通用 中切换语言，在 设置 → 快捷键 中重新录制热键。
+
+### 目录结构
+
+```
+src/                 React 19 前端（设置界面 + 切换动画）
+src-tauri/           Rust 后端、Tauri 配置、DDC 原生桥
+native/              Windows PowerShell DDC 桥源码
+scripts/             原生构建脚本
+```
+
+### 致谢
+
+DDC/CI 方案参考了 [deskflow-ddc](https://github.com/Fantasy1316/deskflow-ddc) 项目。内置的原生桥分别来自：
+
+- [m1ddc](https://github.com/waydabber/m1ddc)（Apple Silicon）
+- `intel-ddc`（Intel macOS，详见 `src-tauri/resources/vendor/intel-ddc/README.md`）
+
+### 许可证
+
+MIT。详见 [LICENSE](./LICENSE)。

@@ -9,7 +9,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::{fs::OpenOptions, io::Write, path::Path};
 
 const SEED_LEN: usize = 32;
 
@@ -54,7 +54,17 @@ impl DeviceIdentity {
                     .with_context(|| format!("创建身份目录失败: {}", dir.display()))?;
             }
             let data = serde_json::to_vec_pretty(&file).context("序列化设备身份失败")?;
-            std::fs::write(path, data).with_context(|| "写入设备身份文件失败")?;
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options
+                .open(path)
+                .and_then(|mut file| file.write_all(&data))
+                .context("写入设备身份文件失败")?;
             Ok(Self {
                 device_id,
                 signing_key,
@@ -148,7 +158,9 @@ mod tests {
         let msg = b"challenge-nonce";
         let sig = id.sign_hex(msg);
         DeviceIdentity::verify(&id.device_id, &id.public_key_hex(), msg, &sig).unwrap();
-        assert!(DeviceIdentity::verify(&id.device_id, &id.public_key_hex(), b"other", &sig).is_err());
+        assert!(
+            DeviceIdentity::verify(&id.device_id, &id.public_key_hex(), b"other", &sig).is_err()
+        );
 
         let _ = std::fs::remove_file(&path);
     }

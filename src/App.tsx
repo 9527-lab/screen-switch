@@ -8,6 +8,7 @@ import {
   RefreshIcon,
   SettingsIcon,
 } from "./components/icons";
+import { PeerPairing } from "./components/PeerPairing";
 import { ShortcutRecorder } from "./components/ShortcutRecorder";
 import {
   GlassButton,
@@ -19,8 +20,8 @@ import {
 import { inputDraft, inputValue, type InputDraft } from "./services/inputSources";
 import { api } from "./services/api";
 import { useTheme } from "./hooks/useTheme";
-import { useCurrentInput } from "./hooks/useCurrentInput";
-import { activeInputSide } from "./services/inputStatus";
+import { usePairing } from "./hooks/usePairing";
+import { boundToInputMapping, sameInputMapping } from "./services/pairing";
 import { useI18n, type Locale } from "./services/i18n";
 import {
   ALT_SOURCES,
@@ -92,11 +93,6 @@ export default function App() {
         if (fillLocal && d.savedProfile) {
           setLocalSource(inputDraft(d.savedProfile.localInput, d.savedProfile.localInputLabel));
           setPeerSource(inputDraft(d.savedProfile.peerInput, d.savedProfile.peerInputLabel));
-        } else if (fillLocal) {
-          const rec = d.recommended ?? "standard";
-          const current =
-            d.readings.find((r) => r.protocol === rec)?.currentInput ?? null;
-          if (current != null) setLocalSource(inputDraft(current));
         }
       } catch (e) {
         notify(String(e), "error");
@@ -139,22 +135,28 @@ export default function App() {
     void init();
   }, [init]);
 
+  const pairing = usePairing();
+  const pairedProtocol = pairing?.binding?.displayId === displayId ? pairing?.binding?.ports.protocol : undefined;
   const effectiveProtocol: InputProtocol = useMemo(() => {
     if (protocol === "standard" || protocol === "input-alt") return protocol;
-    return detection?.recommended ?? snapshot?.config.ddcAutoProtocol ?? "standard";
-  }, [protocol, detection, snapshot]);
+    return pairedProtocol ?? detection?.recommended ?? snapshot?.config.ddcAutoProtocol ?? "standard";
+  }, [protocol, pairedProtocol, detection, snapshot]);
 
   const sources = effectiveProtocol === "input-alt" ? ALT_SOURCES : STANDARD_SOURCES;
 
   const configured =
     Boolean(displayId) && localInput != null && peerInput != null && localInput !== peerInput;
 
-  const { current, syncing, syncNow } = useCurrentInput(displayId, effectiveProtocol, !scanning && !detecting);
-  const currentSide = activeInputSide(current?.input ?? null, effectiveProtocol, localInput, peerInput);
-  const currentLabel = current && (
-    (currentSide === "local" ? localSource.label?.trim() : currentSide === "peer" ? peerSource.label?.trim() : null)
-    || sourceLabel(current.input.protocol === "input-alt" ? ALT_SOURCES : STANDARD_SOURCES, current.input.value)
-  );
+  const config = useMemo<Config>(() => ({
+    displayId, ddcProtocol: protocol, ddcAutoProtocol: effectiveProtocol, localInput, peerInput,
+    localInputLabel: localSource.label?.trim() ?? null,
+    peerInputLabel: peerSource.label?.trim() ?? null,
+    shortcut,
+  }), [displayId, protocol, effectiveProtocol, localInput, peerInput, localSource.label, peerSource.label, shortcut]);
+  const binding = boundToInputMapping(pairing?.binding, config) ? pairing?.binding : null;
+  const lastTarget = binding ? pairing?.lastTarget : null;
+  const localLabel = config.localInputLabel || sourceLabel(sources, localInput, t("notSet"));
+  const peerLabel = config.peerInputLabel || sourceLabel(sources, peerInput, t("notSet"));
 
   const scan = useCallback(async () => {
     setScanning(true);
@@ -217,16 +219,6 @@ export default function App() {
 
     setSaving(true);
     setMessage(null);
-    const config: Config = {
-      displayId,
-      ddcProtocol: protocol,
-      ddcAutoProtocol: effectiveProtocol,
-      localInput,
-      peerInput,
-      localInputLabel: localSource.label?.trim() ?? null,
-      peerInputLabel: peerSource.label?.trim() ?? null,
-      shortcut,
-    };
     try {
       await api.save({ config, identity, name: displayName });
       notify(t("toastSaved"));
@@ -237,45 +229,22 @@ export default function App() {
     } finally {
       setSaving(false);
     }
-  }, [
-    displayId,
-    protocol,
-    effectiveProtocol,
-    localInput,
-    peerInput,
-    localSource,
-    peerSource,
-    shortcut,
-    identity,
-    displayName,
-    notify,
-    t,
-  ]);
+  }, [config, displayId, localInput, peerInput, localSource.code, peerSource.code, shortcut, identity, displayName, notify, t]);
 
   const switchSide = useCallback(
     async (target: Side) => {
       setSwitching(true);
       setMessage(null);
       try {
-        const config: Config = {
-          displayId,
-          ddcProtocol: protocol,
-          ddcAutoProtocol: effectiveProtocol,
-          localInput,
-          peerInput,
-          localInputLabel: localSource.label?.trim() ?? null,
-          peerInputLabel: peerSource.label?.trim() ?? null,
-          shortcut,
-        };
-        const side = await api.switch(target, config);
-        notify(side === "local" ? t("toastSwitchedLocal") : t("toastSwitchedPeer"));
+        await api.switch(target, config);
+        notify(t("toastSwitchSent"));
       } catch (e) {
         notify(String(e), "error");
       } finally {
         setSwitching(false);
       }
     },
-    [displayId, protocol, effectiveProtocol, localInput, peerInput, localSource.label, peerSource.label, shortcut, notify, t],
+    [config, notify, t],
   );
 
   const toggleAutostart = useCallback(async () => {
@@ -367,12 +336,6 @@ export default function App() {
                   </GlassButton>
                 )}
 
-                {displayId && !scanning && !detecting && (
-                  <p className="hint">
-                    {t("currentInput")}：<strong>{currentLabel ?? t(syncing ? "syncing" : "inputUnreadable")}</strong>
-                    {current?.pending && ` · ${t("inputPending")}`}
-                  </p>
-                )}
                 {detection?.recommended && <p className="hint">{t("autoDetected")}</p>}
               </GlassCard>
 
@@ -396,28 +359,31 @@ export default function App() {
                 <div className="quick-switch">
                   <SwitchButton
                     title={t("switchLocal")}
-                    subtitle={localInput != null && localSource.label?.trim() || sourceLabel(sources, localInput, t("notSet"))}
+                    subtitle={localLabel}
                     icon={<DesktopIcon size={22} />}
-                    active={currentSide === "local"}
+                    active={lastTarget === "local"}
                     disabled={switching || !configured}
                     onSwitch={() => void switchSide("local")}
                   />
                   <SwitchButton
-                    title={t("switchPeer")}
-                    subtitle={peerInput != null && peerSource.label?.trim() || sourceLabel(sources, peerInput, t("notSet"))}
+                    title={binding?.peer.name ?? t("switchPeer")}
+                    subtitle={peerLabel}
                     icon={<LaptopIcon size={22} />}
-                    active={currentSide === "peer"}
+                    active={lastTarget === "peer"}
                     disabled={switching || !configured}
                     onSwitch={() => void switchSide("peer")}
                   />
                 </div>
-                <div className="quick-switch__sync">
-                  <GlassButton size="sm" onClick={syncNow} disabled={syncing || switching || scanning || detecting || !displayId}>
-                    <RefreshIcon size={13} />
-                    {syncing ? t("syncing") : t("syncNow")}
-                  </GlassButton>
-                </div>
+                {lastTarget && (
+                  <p className="hint" role="status">
+                    {t("lanRecent")}：<strong>{lastTarget === "local" ? pairing?.local.name : binding?.peer.name}
+                      {" · "}{lastTarget === "local" ? localLabel : peerLabel}</strong>{" · "}{t("lanUnconfirmed")}
+                  </p>
+                )}
               </GlassCard>
+
+              <PeerPairing pairing={pairing} config={config} localLabel={localLabel} peerLabel={peerLabel}
+                canBind={configured && !detecting && !!snapshot && sameInputMapping(snapshot.config, config)} />
             </>
           ) : (
             <>
@@ -635,7 +601,7 @@ function SwitchButton(props: {
       {active && (
         <span className="switch-tile__badge">
           <CheckIcon size={11} />
-          {t("current")}
+          {t("lanLastBadge")}
         </span>
       )}
     </button>

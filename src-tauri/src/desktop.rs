@@ -1,12 +1,11 @@
 use crate::{
     commands::{self, AppState, Side},
+    device::DeviceIdentity,
+    lan::Lan,
     platform::Platform,
     store::Store,
 };
-use std::sync::{
-    atomic::AtomicBool,
-    Arc,
-};
+use std::sync::{atomic::AtomicBool, Arc};
 use tauri::{
     menu::{IconMenuItemBuilder, Menu, MenuItem, NativeIcon, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -39,10 +38,12 @@ pub fn run() {
             commands::save,
             commands::switch,
             commands::toggle,
-            commands::dismiss_overlay,
             commands::set_autostart,
             commands::set_theme,
-            commands::sync_state,
+            commands::pairing_state,
+            commands::scan_lan,
+            commands::bind_peer,
+            commands::unbind_peer,
             commands::set_locale,
             commands::set_shortcut_paused
         ])
@@ -54,7 +55,12 @@ pub fn run() {
             };
 
             let platform = Arc::new(Platform::new(resource));
-            let store = Store::load(app.path().app_data_dir()?)?;
+            let data_dir = app.path().app_data_dir()?;
+            let store = Store::load(data_dir.clone())?;
+            let lan = Lan::new(DeviceIdentity::load_or_create(
+                &data_dir.join("device.json"),
+            )?)?;
+            let paired = store.value.peer_binding.is_some();
             let initial_shortcut = store.value.config.shortcut.clone();
             let locale = store.value.locale.clone();
             let store = Arc::new(Mutex::new(store));
@@ -62,8 +68,10 @@ pub fn run() {
             let state = AppState {
                 platform,
                 store,
-                side: Mutex::new(Side::Local),
+                lan,
+                targets: Mutex::default(),
                 ddc_access: Mutex::new(()),
+                overlay_transition: Mutex::new(None),
                 shortcut: Arc::new(Mutex::new(initial_shortcut.clone())),
                 shortcut_registered: Arc::new(AtomicBool::new(false)),
             };
@@ -75,28 +83,36 @@ pub fn run() {
             }
 
             // A tiny, frameless, always-on-top overlay used to show a
-            // Command+Tab style switch animation. It stays hidden until a DDC
-            // switch succeeds, then dismisses itself from the frontend.
-            let overlay = WebviewWindowBuilder::new(
-                app,
-                "overlay",
-                WebviewUrl::App("index.html".into()),
-            )
-            .title("ScreenSwitch")
-            .inner_size(460.0, 180.0)
-            .min_inner_size(320.0, 128.0)
-            .visible(false)
-            .decorations(false)
-            .transparent(true)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(false)
-            .focused(false)
-            .shadow(false)
-            .center()
-            .initialization_script("window.__DDC_OVERLAY__ = true;")
-            .build()?;
+            // Command+Tab style preview before the display changes input.
+            let overlay =
+                WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("index.html".into()))
+                    .title("ScreenSwitch")
+                    .inner_size(460.0, 180.0)
+                    .min_inner_size(320.0, 128.0)
+                    .visible(false)
+                    .decorations(false)
+                    .transparent(true)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .resizable(false)
+                    .focusable(false)
+                    .focused(false)
+                    .shadow(false)
+                    .center()
+                    .initialization_script("window.__DDC_OVERLAY__ = true;")
+                    .build()?;
+            let _ = overlay.set_ignore_cursor_events(true);
             apply_vibrancy(&overlay);
+
+            if paired {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    if let Err(error) = state.lan.start(&handle).await {
+                        eprintln!("[screenswitch] {error:#}");
+                    }
+                });
+            }
 
             #[cfg(target_os = "macos")]
             {
@@ -264,13 +280,21 @@ fn build_tray_menu(app: &AppHandle, locale: &str) -> tauri::Result<Menu<tauri::W
     )?;
     let local_item = IconMenuItemBuilder::with_id(
         "switch-local",
-        if zh { "切换到本机" } else { "Switch to This Computer" },
+        if zh {
+            "切换到本机"
+        } else {
+            "Switch to This Computer"
+        },
     )
     .native_icon(NativeIcon::Computer)
     .build(app)?;
     let peer_item = IconMenuItemBuilder::with_id(
         "switch-peer",
-        if zh { "切换到另一输入" } else { "Switch to Other Input" },
+        if zh {
+            "切换到另一输入"
+        } else {
+            "Switch to Other Input"
+        },
     )
     .native_icon(NativeIcon::Computer)
     .build(app)?;

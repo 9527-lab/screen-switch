@@ -6,5 +6,6 @@ pub mod input_router;
 pub mod ddc;
 pub mod desktop;
 pub mod model;
+mod lan;
 pub mod platform;
 pub mod store;

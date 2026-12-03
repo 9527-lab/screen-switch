@@ -1,4 +1,4 @@
-use crate::{ddc::Profile, model::Config};
+use crate::{ddc::Profile, lan::PeerBinding, model::Config};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -12,6 +12,7 @@ pub struct Stored {
     pub version: u32,
     pub config: Config,
     pub profiles: Vec<Profile>,
+    pub peer_binding: Option<PeerBinding>,
     #[serde(default = "default_locale")]
     pub locale: String,
 }
@@ -26,6 +27,7 @@ impl Default for Stored {
             version: 1,
             config: Config::default(),
             profiles: vec![],
+            peer_binding: None,
             locale: default_locale(),
         }
     }

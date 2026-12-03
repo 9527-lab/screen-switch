@@ -39,16 +39,36 @@ export interface Reading {
   error: string | null;
 }
 
-export interface InputStatus {
-  protocol: InputProtocol;
-  value: number;
-  equivalentValue: number | null;
+export interface LanDevice {
+  id: string;
+  name: string;
 }
 
-export interface SideChangedEvent {
-  side: Side;
+export interface PeerBinding {
+  peer: LanDevice;
   displayId: string;
-  input: InputStatus;
+  ports: { protocol: InputProtocol; local: number; peer: number };
+}
+
+export interface PairingSnapshot {
+  local: LanDevice;
+  fingerprint: string;
+  binding: PeerBinding | null;
+  lastTarget: Side | null;
+}
+
+interface OverlaySource {
+  value: number;
+  label: string | null;
+}
+
+export interface SwitchOverlayEvent {
+  id: string;
+  phase: "preview" | "applied";
+  side: Side;
+  protocol: InputProtocol;
+  local: OverlaySource;
+  peer: OverlaySource;
 }
 
 export interface Profile {

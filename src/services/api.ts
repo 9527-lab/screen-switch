@@ -4,7 +4,8 @@ import type {
   Detection,
   Display,
   InputProtocol,
-  InputStatus,
+  LanDevice,
+  PairingSnapshot,
   Side,
   StateSnapshot,
   ThemeMode,
@@ -23,11 +24,10 @@ export const api = {
     invoke<string>("switch", { target, config }),
   setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   setTheme: (theme: ThemeMode) => invoke("set_theme", { theme }),
-  dismissOverlay: () => invoke("dismiss_overlay"),
-  syncState: (request: {
-    displayId: string;
-    protocol: InputProtocol;
-  }) => invoke<InputStatus | null>("sync_state", { request }),
+  pairingState: () => invoke<PairingSnapshot>("pairing_state"),
+  scanLan: () => invoke<LanDevice[]>("scan_lan"),
+  bindPeer: (id: string, fingerprint: string, config: Config) => invoke("bind_peer", { id, fingerprint, config }),
+  unbindPeer: () => invoke("unbind_peer"),
   setLocale: (locale: string) => invoke<string>("set_locale", { locale }),
   setShortcutPaused: (paused: boolean) =>
     invoke<boolean>("set_shortcut_paused", { paused }),

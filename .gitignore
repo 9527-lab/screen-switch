@@ -1,7 +1,16 @@
 node_modules/
+.pnpm-store/
 dist/
+release/
 src-tauri/target/
 src-tauri/resources/native/bin/
+src-tauri/resources/deskflow/
+.engine-cache/
 .native-cache/
 *.log
+*.pem
+*.key
+*.jsonl
+settings.json
+settings.json.*.tmp
 .DS_Store

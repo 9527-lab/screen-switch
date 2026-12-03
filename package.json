@@ -2,6 +2,7 @@
   "name": "ddc-switcher",
   "version": "0.1.0",
   "private": true,
+  "description": "ScreenSwitch — a minimal tray-only DDC/CI display input switcher with Deskflow keyboard/mouse sharing.",
   "type": "module",
   "scripts": {
     "dev": "tauri dev",
@@ -9,11 +10,16 @@
     "build:native": "node scripts/build-native.mjs",
     "build:web": "tsc --noEmit && vite build",
     "build": "pnpm build:native && pnpm build:web",
-    "build:tauri": "tauri build",
+    "build:tauri": "tauri build --no-binary-patching",
+    "prepare:engine": "node scripts/prepare-engine.mjs",
+    "pack:mac": "pnpm build:tauri --bundles app",
+    "pack:win": "pnpm build:tauri --bundles nsis",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
     "build:native:arm64": "node scripts/build-native.mjs --arch arm64",
-    "build:native:x64": "node scripts/build-native.mjs --arch x64"
+    "build:native:x64": "node scripts/build-native.mjs --arch x64",
+    "prepare:engine:universal": "node scripts/prepare-engine.mjs --arch arm64 && node scripts/prepare-engine.mjs --arch x64 && node scripts/build-native.mjs && node scripts/prepare-engine-universal.mjs",
+    "pack:mac:universal": "pnpm build:tauri --bundles app --target universal-apple-darwin"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",
@@ -21,7 +27,7 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.0.0",
+    "@tauri-apps/cli": "2.12.4",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
@@ -30,6 +36,8 @@
   },
   "license": "MIT",
   "engines": {
-    "node": ">=18"
-  }
+    "node": ">=21",
+    "pnpm": ">=8"
+  },
+  "packageManager": "pnpm@11.8.0"
 }

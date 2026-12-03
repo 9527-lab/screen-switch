@@ -45,18 +45,20 @@ On first run, scan for your monitor, choose the two input sources (for example `
 
 ### Build
 
-Prerequisites: [Rust](https://rustup.rs/), [Node.js ≥ 18](https://nodejs.org/) (recommended via [`n`](https://github.com/tj/n)), [pnpm](https://pnpm.io/), and the platform build tools (Xcode Command Line Tools on macOS).
+Prerequisites: [Rust](https://rustup.rs/), [Node.js ≥ 21](https://nodejs.org/) (recommended via [`n`](https://github.com/tj/n)), [pnpm](https://pnpm.io/), and the platform build tools (Xcode Command Line Tools on macOS). The bundled Deskflow engine is compiled from the pinned upstream source, so macOS builds additionally require **Qt 6.8.3** (`qmake` must resolve to the Qt 6.8.3 macOS build).
 
 ```bash
 # 1. install frontend dependencies
 pnpm install
 
-# 2. compile the native DDC helpers (macOS)
-pnpm build:native
+# 2. compile the Deskflow engine + native DDC helpers (macOS, universal)
+pnpm prepare:engine:universal
 
-# 3. build the full app bundle
-pnpm tauri build
+# 3. build the universal (Apple Silicon + Intel) app bundle
+pnpm pack:mac:universal
 ```
+
+Per-architecture builds use `pnpm prepare:engine -- --arch arm64` (or `x64`) followed by `pnpm pack:mac`; Windows packaging is built on a Windows host with `pnpm pack:win` (the engine ships as the verified official portable runtime).
 
 Development mode:
 
@@ -64,7 +66,7 @@ Development mode:
 pnpm tauri dev
 ```
 
-The release artifacts are written to `src-tauri/target/release/bundle/`.
+The release artifacts are written to `src-tauri/target/universal-apple-darwin/release/bundle/` (universal) or `src-tauri/target/release/bundle/` (single-arch).
 
 ### Usage
 
@@ -139,18 +141,20 @@ ScreenSwitch 通过显示器的 **DDC/CI**（Display Data Channel / Command Inte
 
 ### 构建
 
-前置依赖：[Rust](https://rustup.rs/)、[Node.js ≥ 18](https://nodejs.org/)（推荐使用 [`n`](https://github.com/tj/n) 管理）、[pnpm](https://pnpm.io/)，以及对应平台的构建工具（macOS 需要 Xcode Command Line Tools）。
+前置依赖：[Rust](https://rustup.rs/)、[Node.js ≥ 21](https://nodejs.org/)（推荐使用 [`n`](https://github.com/tj/n) 管理）、[pnpm](https://pnpm.io/)，以及对应平台的构建工具（macOS 需要 Xcode Command Line Tools）。内置的 Deskflow 引擎从锁定版本的官方源码编译，因此 macOS 构建还需要 **Qt 6.8.3**（`qmake` 必须指向 Qt 6.8.3 的 macOS 构建）。
 
 ```bash
 # 1. 安装前端依赖
 pnpm install
 
-# 2. 编译原生 DDC 桥（macOS）
-pnpm build:native
+# 2. 编译 Deskflow 引擎和原生 DDC 桥（macOS，通用二进制）
+pnpm prepare:engine:universal
 
-# 3. 构建完整应用包
-pnpm tauri build
+# 3. 构建 Apple Silicon + Intel 通用应用包
+pnpm pack:mac:universal
 ```
+
+单架构构建使用 `pnpm prepare:engine -- --arch arm64`（或 `x64`），然后执行 `pnpm pack:mac`；Windows 包需要在 Windows 主机上执行 `pnpm pack:win`（引擎使用校验过的官方便携版运行时）。
 
 开发模式：
 
@@ -158,7 +162,7 @@ pnpm tauri build
 pnpm tauri dev
 ```
 
-产物位于 `src-tauri/target/release/bundle/`。
+产物位于 `src-tauri/target/universal-apple-darwin/release/bundle/`（通用二进制）或 `src-tauri/target/release/bundle/`（单架构）。
 
 ### 使用方式
 

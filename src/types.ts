@@ -10,6 +10,8 @@ export interface Config {
   ddcAutoProtocol: InputProtocol;
   localInput: number | null;
   peerInput: number | null;
+  localInputLabel: string | null;
+  peerInputLabel: string | null;
   shortcut: string;
 }
 
@@ -20,7 +22,6 @@ export interface StateSnapshot {
   autostart: boolean;
   shortcut: string;
   shortcutRegistered: boolean;
-  currentSide: Side;
   locale: string;
 }
 
@@ -38,6 +39,18 @@ export interface Reading {
   error: string | null;
 }
 
+export interface InputStatus {
+  protocol: InputProtocol;
+  value: number;
+  equivalentValue: number | null;
+}
+
+export interface SideChangedEvent {
+  side: Side;
+  displayId: string;
+  input: InputStatus;
+}
+
 export interface Profile {
   identity: string;
   name: string;
@@ -45,6 +58,8 @@ export interface Profile {
   protocol: InputProtocol;
   localInput: number;
   peerInput: number;
+  localInputLabel: string | null;
+  peerInputLabel: string | null;
 }
 
 export interface Detection {

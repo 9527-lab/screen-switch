@@ -4,6 +4,7 @@ import type {
   Detection,
   Display,
   InputProtocol,
+  InputStatus,
   Side,
   StateSnapshot,
   ThemeMode,
@@ -25,10 +26,8 @@ export const api = {
   dismissOverlay: () => invoke("dismiss_overlay"),
   syncState: (request: {
     displayId: string;
-    localInput: number | null;
-    peerInput: number | null;
     protocol: InputProtocol;
-  }) => invoke<string | null>("sync_state", { request }),
+  }) => invoke<InputStatus | null>("sync_state", { request }),
   setLocale: (locale: string) => invoke<string>("set_locale", { locale }),
   setShortcutPaused: (paused: boolean) =>
     invoke<boolean>("set_shortcut_paused", { paused }),

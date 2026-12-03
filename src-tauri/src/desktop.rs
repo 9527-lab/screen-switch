@@ -62,7 +62,8 @@ pub fn run() {
             let state = AppState {
                 platform,
                 store,
-                side: Arc::new(Mutex::new(Side::Local)),
+                side: Mutex::new(Side::Local),
+                ddc_access: Mutex::new(()),
                 shortcut: Arc::new(Mutex::new(initial_shortcut.clone())),
                 shortcut_registered: Arc::new(AtomicBool::new(false)),
             };
@@ -107,9 +108,9 @@ pub fn run() {
             let menu = build_tray_menu(app.handle(), &locale)?;
 
             #[cfg(target_os = "macos")]
-            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/trayTemplate@2x.png"))?;
+            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-macos.png"))?;
             #[cfg(not(target_os = "macos"))]
-            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/app.png"))?;
+            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-color.png"))?;
 
             TrayIconBuilder::with_id("main-tray")
                 .icon_templated(icon)
@@ -240,11 +241,11 @@ async fn handle_menu_action(app: &AppHandle, id: &str) {
         "show" => show_window(app),
         "switch-local" => {
             let state = app.state::<AppState>();
-            let _ = commands::apply_side(app, state.inner(), Side::Local).await;
+            let _ = commands::apply_side(app, state.inner(), Side::Local, None).await;
         }
         "switch-peer" => {
             let state = app.state::<AppState>();
-            let _ = commands::apply_side(app, state.inner(), Side::Peer).await;
+            let _ = commands::apply_side(app, state.inner(), Side::Peer, None).await;
         }
         "quit" => app.exit(0),
         _ => {}

@@ -40,7 +40,14 @@
       "icons/icon.png"
     ],
     "resources": {
-      "resources/": "resources/"
+      "resources/LICENSE": "resources/LICENSE",
+      "resources/native/": "resources/native/",
+      "resources/vendor/m1ddc/": "resources/vendor/m1ddc/",
+      "resources/vendor/intel-ddc/": "resources/vendor/intel-ddc/",
+      "resources/deskflow/manifest.json": "resources/deskflow/manifest.json",
+      "resources/deskflow/runtime.tar.gz": "resources/deskflow/runtime.tar.gz",
+      "resources/deskflow/licenses/": "resources/deskflow/licenses/",
+      "resources/SOURCES.txt": "resources/deskflow/SOURCES.txt"
     },
     "macOS": {
       "minimumSystemVersion": "14.0",

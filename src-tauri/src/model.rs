@@ -23,6 +23,11 @@ pub struct Config {
     pub ddc_auto_protocol: crate::ddc::InputProtocol,
     pub local_input: Option<u16>,
     pub peer_input: Option<u16>,
+    // Some("") preserves explicit custom mode even when the code is a preset.
+    #[serde(default)]
+    pub local_input_label: Option<String>,
+    #[serde(default)]
+    pub peer_input_label: Option<String>,
     pub shortcut: String,
 }
 
@@ -34,6 +39,8 @@ impl Default for Config {
             ddc_auto_protocol: crate::ddc::InputProtocol::Standard,
             local_input: None,
             peer_input: None,
+            local_input_label: None,
+            peer_input_label: None,
             shortcut: "Cmd+Shift+ArrowRight".into(),
         }
     }
@@ -54,6 +61,15 @@ impl Config {
         ensure!(self.local_input.is_some(), "请设置本机输入源");
         ensure!(self.peer_input.is_some(), "请设置对端输入源");
         ensure!(self.local_input != self.peer_input, "两端输入源不能相同");
+        for label in [&self.local_input_label, &self.peer_input_label]
+            .into_iter()
+            .flatten()
+        {
+            ensure!(
+                label.chars().count() <= 64 && !label.chars().any(char::is_control),
+                "输入源标签无效（最多 64 个字符）"
+            );
+        }
         ensure!(
             self.input_protocol().supported(platform()),
             "当前系统暂不支持 input-alt，请选择标准输入控制"
@@ -65,5 +81,29 @@ impl Config {
             "快捷键格式无效"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+    use serde_json::json;
+
+    #[test]
+    fn reads_existing_settings_and_round_trips_custom_labels() {
+        let mut config: Config = serde_json::from_value(json!({
+            "displayId": "display1", "localInput": 17, "peerInput": 15,
+            "shortcut": "Cmd+Shift+ArrowRight"
+        }))
+        .unwrap();
+        assert_eq!(config.local_input_label, None);
+        assert_eq!(config.peer_input_label, None);
+        config.local_input_label = Some("工作电脑".into());
+        config.peer_input_label = Some(String::new());
+        config.validate().unwrap();
+        assert_eq!(
+            config,
+            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap()
+        );
     }
 }

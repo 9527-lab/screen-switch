@@ -35,7 +35,9 @@ const plugin = downloadVerified({
 })
 const staging = mkdtempSync(join(destination, 'nsis-verified-'))
 try {
-  execFileSync('tar', ['-xf', archive, '-C', staging], { stdio: 'inherit' })
+  // Use the Windows inbox BSD tar for ZIP support even under Git Bash.
+  const tar = process.platform === 'win32' ? join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar'
+  execFileSync(tar, ['-xf', archive, '-C', staging], { stdio: 'inherit' })
   const toolset = join(staging, 'nsis-3.13')
   const executableHash = createHash('sha1')
     .update(readFileSync(join(toolset, 'NSIS.exe')))

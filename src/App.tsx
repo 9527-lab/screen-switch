@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import {
   CheckIcon,
@@ -16,8 +16,11 @@ import {
   GlassSwitch,
   SegmentedControl,
 } from "./components/ui/Glass";
+import { inputDraft, inputValue, type InputDraft } from "./services/inputSources";
 import { api } from "./services/api";
 import { useTheme } from "./hooks/useTheme";
+import { useCurrentInput } from "./hooks/useCurrentInput";
+import { activeInputSide } from "./services/inputStatus";
 import { useI18n, type Locale } from "./services/i18n";
 import {
   ALT_SOURCES,
@@ -43,7 +46,6 @@ export default function App() {
   const [scanning, setScanning] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [detection, setDetection] = useState<Detection | null>(null);
-  const [syncing, setSyncing] = useState(false);
 
   const [view, setView] = useState<View>(
     () =>
@@ -55,17 +57,17 @@ export default function App() {
   const [identity, setIdentity] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState("");
   const [protocol, setProtocol] = useState<ProtocolChoice>("auto");
-  const [localInput, setLocalInput] = useState<number | null>(null);
-  const [peerInput, setPeerInput] = useState<number | null>(null);
+  const [localSource, setLocalSource] = useState(() => inputDraft(null));
+  const [peerSource, setPeerSource] = useState(() => inputDraft(null));
+  const localInput = inputValue(localSource.code);
+  const peerInput = inputValue(peerSource.code);
   const [shortcut, setShortcut] = useState("Cmd+Shift+ArrowRight");
   const [autostart, setAutostart] = useState(false);
 
-  const [currentSide, setCurrentSide] = useState<Side>("local");
   const [message, setMessage] = useState<string | null>(null);
   const [messageKind, setMessageKind] = useState<"info" | "error">("info");
   const [saving, setSaving] = useState(false);
   const [switching, setSwitching] = useState(false);
-  const switchingRef = useRef(false);
 
   const notify = useCallback(
     (text: string, kind: "info" | "error" = "info") => {
@@ -87,14 +89,14 @@ export default function App() {
         const d = await api.detect(id, ident);
         setDetection(d);
 
-        if (d.savedProfile) {
-          setLocalInput(d.savedProfile.localInput);
-          setPeerInput(d.savedProfile.peerInput);
+        if (fillLocal && d.savedProfile) {
+          setLocalSource(inputDraft(d.savedProfile.localInput, d.savedProfile.localInputLabel));
+          setPeerSource(inputDraft(d.savedProfile.peerInput, d.savedProfile.peerInputLabel));
         } else if (fillLocal) {
           const rec = d.recommended ?? "standard";
           const current =
             d.readings.find((r) => r.protocol === rec)?.currentInput ?? null;
-          if (current != null) setLocalInput((prev) => prev ?? current);
+          if (current != null) setLocalSource(inputDraft(current));
         }
       } catch (e) {
         notify(String(e), "error");
@@ -111,11 +113,10 @@ export default function App() {
       setSnapshot(s);
       setDisplayId(s.config.displayId);
       setProtocol(s.config.ddcProtocol);
-      setLocalInput(s.config.localInput);
-      setPeerInput(s.config.peerInput);
+      setLocalSource(inputDraft(s.config.localInput, s.config.localInputLabel));
+      setPeerSource(inputDraft(s.config.peerInput, s.config.peerInputLabel));
       setShortcut(s.shortcut || s.config.shortcut || "Cmd+Shift+ArrowRight");
       setAutostart(s.autostart);
-      setCurrentSide(s.currentSide);
       setLocale(s.locale === "en-US" ? "en-US" : "zh-CN");
 
       const list = await api.scanDisplays();
@@ -146,12 +147,14 @@ export default function App() {
   const sources = effectiveProtocol === "input-alt" ? ALT_SOURCES : STANDARD_SOURCES;
 
   const configured =
-    Boolean(displayId) && localInput != null && peerInput != null;
+    Boolean(displayId) && localInput != null && peerInput != null && localInput !== peerInput;
 
-  const currentInput = useMemo(() => {
-    const reading = detection?.readings.find((r) => r.protocol === effectiveProtocol);
-    return reading?.currentInput ?? null;
-  }, [detection, effectiveProtocol]);
+  const { current, syncing, syncNow } = useCurrentInput(displayId, effectiveProtocol, !scanning && !detecting);
+  const currentSide = activeInputSide(current?.input ?? null, effectiveProtocol, localInput, peerInput);
+  const currentLabel = current && (
+    (currentSide === "local" ? localSource.label?.trim() : currentSide === "peer" ? peerSource.label?.trim() : null)
+    || sourceLabel(current.input.protocol === "input-alt" ? ALT_SOURCES : STANDARD_SOURCES, current.input.value)
+  );
 
   const scan = useCallback(async () => {
     setScanning(true);
@@ -166,7 +169,7 @@ export default function App() {
         if (display) {
           setIdentity(display.identity ?? null);
           setDisplayName(display.name ?? "");
-          await detectFor(display.id, display.identity ?? null, true);
+          await detectFor(display.id, display.identity ?? null, false);
         }
       }
     } catch (e) {
@@ -182,6 +185,9 @@ export default function App() {
       setDisplayId(id);
       setIdentity(display?.identity ?? null);
       setDisplayName(display?.name ?? "");
+      setLocalSource(inputDraft(null));
+      setPeerSource(inputDraft(null));
+      setDetection(null);
       if (display) await detectFor(id, display.identity ?? null, true);
     },
     [displays, detectFor],
@@ -193,11 +199,11 @@ export default function App() {
       return;
     }
     if (localInput == null) {
-      notify(t("errSetLocalInput"), "error");
+      notify(t(localSource.code.trim() ? "errInputCode" : "errSetLocalInput"), "error");
       return;
     }
     if (peerInput == null) {
-      notify(t("errSetPeerInput"), "error");
+      notify(t(peerSource.code.trim() ? "errInputCode" : "errSetPeerInput"), "error");
       return;
     }
     if (localInput === peerInput) {
@@ -217,6 +223,8 @@ export default function App() {
       ddcAutoProtocol: effectiveProtocol,
       localInput,
       peerInput,
+      localInputLabel: localSource.label?.trim() ?? null,
+      peerInputLabel: peerSource.label?.trim() ?? null,
       shortcut,
     };
     try {
@@ -224,7 +232,6 @@ export default function App() {
       notify(t("toastSaved"));
       const s = await api.state();
       setSnapshot(s);
-      setCurrentSide(s.currentSide);
     } catch (e) {
       notify(String(e), "error");
     } finally {
@@ -236,6 +243,8 @@ export default function App() {
     effectiveProtocol,
     localInput,
     peerInput,
+    localSource,
+    peerSource,
     shortcut,
     identity,
     displayName,
@@ -246,7 +255,6 @@ export default function App() {
   const switchSide = useCallback(
     async (target: Side) => {
       setSwitching(true);
-      switchingRef.current = true;
       setMessage(null);
       try {
         const config: Config = {
@@ -255,19 +263,19 @@ export default function App() {
           ddcAutoProtocol: effectiveProtocol,
           localInput,
           peerInput,
+          localInputLabel: localSource.label?.trim() ?? null,
+          peerInputLabel: peerSource.label?.trim() ?? null,
           shortcut,
         };
         const side = await api.switch(target, config);
-        setCurrentSide(side === "local" ? "local" : "peer");
         notify(side === "local" ? t("toastSwitchedLocal") : t("toastSwitchedPeer"));
       } catch (e) {
         notify(String(e), "error");
       } finally {
         setSwitching(false);
-        switchingRef.current = false;
       }
     },
-    [displayId, protocol, effectiveProtocol, localInput, peerInput, shortcut, notify, t],
+    [displayId, protocol, effectiveProtocol, localInput, peerInput, localSource.label, peerSource.label, shortcut, notify, t],
   );
 
   const toggleAutostart = useCallback(async () => {
@@ -288,42 +296,6 @@ export default function App() {
     },
     [setLocale],
   );
-
-  const syncNow = useCallback(async () => {
-    if (!displayId || switchingRef.current) return;
-    setSyncing(true);
-    try {
-      const side = await api.syncState({
-        displayId,
-        localInput,
-        peerInput,
-        protocol: effectiveProtocol,
-      });
-      if (side === "local" || side === "peer") setCurrentSide(side);
-    } catch {
-      // Background sync is best-effort; never surface transient read errors.
-    } finally {
-      setSyncing(false);
-    }
-  }, [displayId, localInput, peerInput, effectiveProtocol]);
-
-  // Keep the active side in sync with the physical monitor input. This covers
-  // switching made directly on the monitor or by the other computer.
-  useEffect(() => {
-    if (!displayId || localInput == null || peerInput == null) return;
-    const id = window.setInterval(() => {
-      if (switchingRef.current) return;
-      void api
-        .syncState({ displayId, localInput, peerInput, protocol: effectiveProtocol })
-        .then((side) => {
-          if (side === "local" || side === "peer") {
-            setCurrentSide((prev) => (prev === side ? prev : side));
-          }
-        })
-        .catch(() => undefined);
-    }, 4000);
-    return () => window.clearInterval(id);
-  }, [displayId, localInput, peerInput, effectiveProtocol]);
 
   // Success / info toasts auto-dismiss; errors stay a little longer.
   useEffect(() => {
@@ -364,7 +336,7 @@ export default function App() {
               <GlassCard
                 title={t("displayTitle")}
                 action={
-                  <GlassButton size="sm" onClick={scan} disabled={scanning}>
+                  <GlassButton size="sm" onClick={scan} disabled={scanning || detecting}>
                     <RefreshIcon size={13} />
                     {scanning ? t("scanning") : t("rescan")}
                   </GlassButton>
@@ -375,6 +347,7 @@ export default function App() {
                     <div className="select-wrap display-row__select">
                       <select
                         className="select"
+                        disabled={scanning || detecting}
                         value={displayId}
                         onChange={(e) => void selectDisplay(e.target.value)}
                       >
@@ -389,14 +362,15 @@ export default function App() {
                     {detecting && <span className="detecting">{t("detecting")}</span>}
                   </div>
                 ) : (
-                  <GlassButton variant="primary" block onClick={scan} disabled={scanning}>
+                  <GlassButton variant="primary" block onClick={scan} disabled={scanning || detecting}>
                     {scanning ? t("scanning") : t("scanDisplays")}
                   </GlassButton>
                 )}
 
-                {currentInput != null && (
+                {displayId && !scanning && !detecting && (
                   <p className="hint">
-                    {t("currentInput")}：<strong>{sourceLabel(sources, currentInput, t("notSet"))}</strong>
+                    {t("currentInput")}：<strong>{currentLabel ?? t(syncing ? "syncing" : "inputUnreadable")}</strong>
+                    {current?.pending && ` · ${t("inputPending")}`}
                   </p>
                 )}
                 {detection?.recommended && <p className="hint">{t("autoDetected")}</p>}
@@ -404,12 +378,17 @@ export default function App() {
 
               <GlassCard title={t("inputTitle")}>
                 <GlassField label={t("localInput")}>
-                  <SourcePicker value={localInput} sources={sources} onChange={setLocalInput} />
+                  <SourcePicker draft={localSource} sources={sources} onChange={setLocalSource} sideLabel={t("localInput")} disabled={detecting} />
                 </GlassField>
                 <GlassField label={t("peerInput")}>
-                  <SourcePicker value={peerInput} sources={sources} onChange={setPeerInput} />
+                  <SourcePicker draft={peerSource} sources={sources} onChange={setPeerSource} sideLabel={t("peerInput")} disabled={detecting} />
                 </GlassField>
                 <p className="hint">{t("inputHint")}</p>
+                <div className="settings-actions">
+                  <GlassButton variant="primary" onClick={() => void save()} disabled={saving || detecting}>
+                    {saving ? t("saving") : t("save")}
+                  </GlassButton>
+                </div>
               </GlassCard>
 
               <GlassCard title={t("quickTitle")}>
@@ -417,7 +396,7 @@ export default function App() {
                 <div className="quick-switch">
                   <SwitchButton
                     title={t("switchLocal")}
-                    subtitle={sourceLabel(sources, localInput, t("notSet"))}
+                    subtitle={localInput != null && localSource.label?.trim() || sourceLabel(sources, localInput, t("notSet"))}
                     icon={<DesktopIcon size={22} />}
                     active={currentSide === "local"}
                     disabled={switching || !configured}
@@ -425,7 +404,7 @@ export default function App() {
                   />
                   <SwitchButton
                     title={t("switchPeer")}
-                    subtitle={sourceLabel(sources, peerInput, t("notSet"))}
+                    subtitle={peerInput != null && peerSource.label?.trim() || sourceLabel(sources, peerInput, t("notSet"))}
                     icon={<LaptopIcon size={22} />}
                     active={currentSide === "peer"}
                     disabled={switching || !configured}
@@ -433,7 +412,7 @@ export default function App() {
                   />
                 </div>
                 <div className="quick-switch__sync">
-                  <GlassButton size="sm" onClick={syncNow} disabled={syncing || !displayId}>
+                  <GlassButton size="sm" onClick={syncNow} disabled={syncing || switching || scanning || detecting || !displayId}>
                     <RefreshIcon size={13} />
                     {syncing ? t("syncing") : t("syncNow")}
                   </GlassButton>
@@ -563,44 +542,67 @@ function Sidebar(props: {
   );
 }
 
-function SourcePicker(props: {
-  value: number | null;
+function SourcePicker({ draft, sources, onChange, sideLabel, disabled }: {
+  draft: InputDraft;
   sources: Source[];
-  onChange: (value: number | null) => void;
+  onChange: (draft: InputDraft) => void;
+  sideLabel: string;
+  disabled: boolean;
 }) {
-  const { value, sources, onChange } = props;
   const { t } = useI18n();
-  const presetMatch = sources.find((s) => s.value === value);
-  const selectValue = value == null ? "empty" : presetMatch ? String(value) : "custom";
+  const value = inputValue(draft.code);
+  const preset = sources.find((source) => source.value === value);
+  const custom = draft.label !== null || (draft.code !== "" && !preset);
+  const selectValue = custom ? "custom" : preset ? String(preset.value) : "empty";
+  const invalidCode = draft.code.trim() !== "" && value === null;
 
   return (
     <div className="source-picker">
       <select
         className="select"
+        aria-label={sideLabel}
+        disabled={disabled}
         value={selectValue}
         onChange={(e) => {
-          const v = e.target.value;
-          if (v === "empty") onChange(null);
-          else if (v === "custom") onChange(value ?? 0);
-          else onChange(Number(v));
+          const next = e.target.value;
+          if (next === "custom") onChange({ ...draft, label: "" });
+          else onChange(inputDraft(next === "empty" ? null : Number(next)));
         }}
       >
         <option value="empty">{t("notSet")}</option>
-        {sources.map((s) => (
-          <option key={s.value} value={String(s.value)}>
-            {s.label}
-          </option>
+        {sources.map((source) => (
+          <option key={source.value} value={source.value}>{source.label}</option>
         ))}
         <option value="custom">{t("custom")}</option>
       </select>
-      {selectValue === "custom" && (
-        <input
-          className="input"
-          type="number"
-          value={value ?? ""}
-          onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))}
-          placeholder={t("inputPlaceholder")}
-        />
+      {custom && (
+        <>
+          <div className="source-picker__custom">
+            <label>
+              {t("inputLabel")}
+              <input
+                className="input"
+                disabled={disabled}
+                maxLength={64}
+                value={draft.label ?? ""}
+                onChange={(e) => onChange({ ...draft, label: e.target.value })}
+              />
+            </label>
+            <label>
+              {t("inputCode")}
+              <input
+                className="input"
+                disabled={disabled}
+                aria-invalid={invalidCode}
+                spellCheck={false}
+                placeholder="17 / 0x11"
+                value={draft.code}
+                onChange={(e) => onChange({ code: e.target.value, label: draft.label ?? "" })}
+              />
+            </label>
+          </div>
+          {invalidCode && <p className="hint" role="status">{t("errInputCode")}</p>}
+        </>
       )}
     </div>
   );

@@ -1,5 +1,5 @@
 use crate::{
-    ddc::{Detection, InputProtocol, Profile, Reading},
+    ddc::{Detection, InputProtocol, InputStatus, Profile, Reading},
     model::{platform, Config},
     platform::Platform,
     store::Store,
@@ -16,7 +16,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 type Mutex<T> = tokio::sync::Mutex<T>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Side {
     Local,
     Peer,
@@ -25,7 +26,8 @@ pub enum Side {
 pub struct AppState {
     pub platform: Arc<Platform>,
     pub store: Arc<Mutex<Store>>,
-    pub side: Arc<Mutex<Side>>,
+    pub side: Mutex<Side>,
+    pub ddc_access: Mutex<()>,
     pub shortcut: Arc<Mutex<String>>,
     pub shortcut_registered: Arc<AtomicBool>,
 }
@@ -33,7 +35,9 @@ pub struct AppState {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SideChangedPayload {
-    side: String,
+    side: Side,
+    display_id: String,
+    input: InputStatus,
 }
 
 fn side_name(side: Side) -> &'static str {
@@ -46,11 +50,7 @@ fn side_name(side: Side) -> &'static str {
 /// Show the Command+Tab style overlay and notify every webview about the new
 /// active input. This is intentionally fire-and-forget: a failed overlay must
 /// never make the actual DDC switch look like it failed.
-fn notify_switch(app: &AppHandle, side: Side) {
-    let payload = SideChangedPayload {
-        side: side_name(side).to_string(),
-    };
-
+fn notify_switch(app: &AppHandle, payload: SideChangedPayload) {
     if let Some(window) = app.get_webview_window("overlay") {
         // Keep the overlay floating above every other window without stealing
         // keyboard focus from the app the user is currently typing in.
@@ -75,7 +75,6 @@ pub struct StateSnapshot {
     pub autostart: bool,
     pub shortcut: String,
     pub shortcut_registered: bool,
-    pub current_side: String,
     pub locale: String,
 }
 
@@ -88,22 +87,11 @@ pub struct SaveRequest {
 }
 
 #[tauri::command]
-pub async fn state(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<StateSnapshot, String> {
+pub async fn state(app: AppHandle, state: State<'_, AppState>) -> Result<StateSnapshot, String> {
     let config = state.store.lock().await.value.config.clone();
     let shortcut = state.shortcut.lock().await.clone();
     let available = state.platform.available().await;
-    let autostart = app
-        .autolaunch()
-        .is_enabled()
-        .unwrap_or(false);
-    let current_side = match *state.side.lock().await {
-        Side::Local => "local",
-        Side::Peer => "peer",
-    }
-    .to_string();
+    let autostart = app.autolaunch().is_enabled().unwrap_or(false);
     Ok(StateSnapshot {
         platform: platform(),
         available,
@@ -111,18 +99,13 @@ pub async fn state(
         autostart,
         shortcut,
         shortcut_registered: state.shortcut_registered.load(Ordering::Acquire),
-        current_side,
         locale: state.store.lock().await.value.locale.clone(),
     })
 }
 
 #[tauri::command]
 pub async fn scan_displays(state: State<'_, AppState>) -> Result<Value, String> {
-    state
-        .platform
-        .list()
-        .await
-        .map_err(|e| format!("{e:#}"))
+    state.platform.list().await.map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -131,6 +114,7 @@ pub async fn detect(
     identity: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Detection, String> {
+    let _access = state.ddc_access.lock().await;
     let mut readings = Vec::new();
 
     match state
@@ -190,6 +174,7 @@ pub async fn test_input(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let protocol = parse_protocol(&protocol)?;
+    let _access = state.ddc_access.lock().await;
     state
         .platform
         .input_with_protocol(&display_id, value, protocol)
@@ -207,6 +192,7 @@ pub async fn save(
     config.validate().map_err(|e| format!("{e:#}"))?;
 
     {
+        let _access = state.ddc_access.lock().await;
         let mut store = state.store.lock().await;
         store.value.config = config.clone();
 
@@ -218,6 +204,8 @@ pub async fn save(
                 protocol: config.input_protocol(),
                 local_input: config.local_input.unwrap_or_default(),
                 peer_input: config.peer_input.unwrap_or_default(),
+                local_input_label: config.local_input_label.clone(),
+                peer_input_label: config.peer_input_label.clone(),
             };
             store.upsert_profile(profile);
         }
@@ -225,9 +213,6 @@ pub async fn save(
     }
 
     register_shortcut(&app, state.inner(), &config.shortcut).await?;
-
-    // Reset the "which side am I on" guess to Local after a config change.
-    *state.side.lock().await = Side::Local;
 
     Ok(())
 }
@@ -244,19 +229,22 @@ pub async fn switch(
         "peer" => Side::Peer,
         _ => return Err("未知切换目标".into()),
     };
-    match config {
-        Some(cfg) => apply_side_with_config(&app, state.inner(), side, cfg).await,
-        None => apply_side(&app, state.inner(), side).await,
-    }
+    apply_side(&app, state.inner(), side, config).await
 }
 
 #[tauri::command]
 pub async fn toggle(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    toggle_side(&app, state.inner()).await
+}
+
+async fn toggle_side(app: &AppHandle, state: &AppState) -> Result<String, String> {
+    let _access = state.ddc_access.lock().await;
     let next = match *state.side.lock().await {
         Side::Local => Side::Peer,
         Side::Peer => Side::Local,
     };
-    apply_side(&app, state.inner(), next).await
+    let config = state.store.lock().await.value.config.clone();
+    apply_side_locked(app, state, next, config).await
 }
 
 #[tauri::command]
@@ -266,18 +254,13 @@ pub async fn set_theme(window: tauri::WebviewWindow, theme: String) -> Result<()
         "dark" => Some(tauri::Theme::Dark),
         _ => None,
     };
-    window
-        .set_theme(resolved)
-        .map_err(|e| format!("{e:#}"))?;
+    window.set_theme(resolved).map_err(|e| format!("{e:#}"))?;
     crate::desktop::apply_theme(&window, theme.as_str());
     Ok(())
 }
 
 #[tauri::command]
-pub async fn set_autostart(
-    app: AppHandle,
-    enabled: bool,
-) -> Result<bool, String> {
+pub async fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String> {
     let launcher = app.autolaunch();
     if enabled {
         launcher.enable().map_err(|e| format!("{e:#}"))?;
@@ -287,12 +270,21 @@ pub async fn set_autostart(
     Ok(launcher.is_enabled().unwrap_or(false))
 }
 
-pub async fn apply_side(app: &AppHandle, state: &AppState, side: Side) -> Result<String, String> {
-    let config = state.store.lock().await.value.config.clone();
-    apply_side_with_config(app, state, side, config).await
+pub async fn apply_side(
+    app: &AppHandle,
+    state: &AppState,
+    side: Side,
+    config: Option<Config>,
+) -> Result<String, String> {
+    let _access = state.ddc_access.lock().await;
+    let config = match config {
+        Some(config) => config,
+        None => state.store.lock().await.value.config.clone(),
+    };
+    apply_side_locked(app, state, side, config).await
 }
 
-async fn apply_side_with_config(
+async fn apply_side_locked(
     app: &AppHandle,
     state: &AppState,
     side: Side,
@@ -311,12 +303,17 @@ async fn apply_side_with_config(
         .await
         .map_err(|e| format!("{e:#}"))?;
 
-    *state.side.lock().await = side;
-    notify_switch(app, side);
-    Ok(match side {
-        Side::Local => "local".into(),
-        Side::Peer => "peer".into(),
-    })
+    let input = InputStatus::new(protocol, value);
+    remember_side(state, &config.display_id, input).await;
+    notify_switch(
+        app,
+        SideChangedPayload {
+            side,
+            display_id: config.display_id,
+            input,
+        },
+    );
+    Ok(side_name(side).to_string())
 }
 
 /// (Re)register the global switch shortcut. The previous binding is released
@@ -340,51 +337,24 @@ pub async fn register_shortcut(
         return Ok(());
     }
 
-    let side = state.side.clone();
-    let platform = state.platform.clone();
-    let store = state.store.clone();
-    let registered = state.shortcut_registered.clone();
-
     let result = plugin.on_shortcut(shortcut, move |app, _shortcut, event| {
-        if event.state() != ShortcutState::Pressed {
-            return;
+        if event.state() == ShortcutState::Pressed {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = app.state::<AppState>();
+                let _ = toggle_side(&app, state.inner()).await;
+            });
         }
-        let app = app.clone();
-        let side = side.clone();
-        let platform = platform.clone();
-        let store = store.clone();
-        tauri::async_runtime::spawn(async move {
-            let config = store.lock().await.value.config.clone();
-            if config.validate().is_err() {
-                return;
-            }
-            let next = match *side.lock().await {
-                Side::Local => Side::Peer,
-                Side::Peer => Side::Local,
-            };
-            let value = match next {
-                Side::Local => config.local_input.unwrap(),
-                Side::Peer => config.peer_input.unwrap(),
-            };
-            if platform
-                .input_with_protocol(&config.display_id, value, config.input_protocol())
-                .await
-                .is_ok()
-            {
-                *side.lock().await = next;
-                notify_switch(&app, next);
-            }
-        });
     });
 
     match result {
         Ok(()) => {
             *state.shortcut.lock().await = shortcut.to_string();
-            registered.store(true, Ordering::Release);
+            state.shortcut_registered.store(true, Ordering::Release);
             Ok(())
         }
         Err(e) => {
-            registered.store(false, Ordering::Release);
+            state.shortcut_registered.store(false, Ordering::Release);
             Err(format!("快捷键注册失败：{e:#}"))
         }
     }
@@ -430,60 +400,65 @@ pub fn dismiss_overlay(app: AppHandle) -> Result<(), String> {
 #[serde(rename_all = "camelCase")]
 pub struct SyncRequest {
     pub display_id: String,
-    pub local_input: Option<u16>,
-    pub peer_input: Option<u16>,
-    pub protocol: String,
+    pub protocol: InputProtocol,
 }
 
-/// Read the monitor's current physical input and, when it matches one of the
-/// two configured inputs, align the in-memory side without performing a DDC
-/// write. This keeps the UI truthful after an external switch.
+/// Read the physical input without writing to the monitor. Report the actual
+/// read protocol, which may differ from the configured write protocol.
 #[tauri::command]
 pub async fn sync_state(
     state: State<'_, AppState>,
     request: SyncRequest,
-) -> Result<Option<String>, String> {
-    if request.display_id.is_empty()
-        || request.local_input.is_none()
-        || request.peer_input.is_none()
-    {
+) -> Result<Option<InputStatus>, String> {
+    if request.display_id.is_empty() {
         return Ok(None);
     }
-    let protocol = parse_protocol(&request.protocol)?;
-    let mut current = state
-        .platform
-        .current_input_with_protocol(&request.display_id, protocol)
-        .await
-        .ok()
-        .flatten();
-
-    // Several displays (including the user's U27G4) expose a readable value
-    // only through the standard DDC input-source register. `input-alt` often
-    // cannot be read back even though it can be written, so fall back to the
-    // standard register rather than silently treating the state as unknown.
-    if current.is_none() && protocol != InputProtocol::Standard {
-        current = state
-            .platform
-            .current_input_with_protocol(&request.display_id, InputProtocol::Standard)
-            .await
-            .ok()
-            .flatten();
+    let _access = state.ddc_access.lock().await;
+    let input = read_current_input(&state.platform, &request.display_id, request.protocol).await;
+    if let Some(input) = input {
+        remember_side(state.inner(), &request.display_id, input).await;
     }
+    Ok(input)
+}
 
-    let side = if current == request.local_input {
-        Some(Side::Local)
-    } else if current == request.peer_input {
-        Some(Side::Peer)
-    } else {
-        None
+async fn read_current_input(
+    platform: &Platform,
+    id: &str,
+    preferred: InputProtocol,
+) -> Option<InputStatus> {
+    let protocols = [
+        Some(preferred),
+        (preferred != InputProtocol::Standard).then_some(InputProtocol::Standard),
+    ];
+    // Some monitors can write input-alt but only support reading standard DDC.
+    for protocol in protocols.into_iter().flatten() {
+        if let Ok(Some(value)) = platform.current_input_with_protocol(id, protocol).await {
+            return Some(InputStatus::new(protocol, value));
+        }
+    }
+    None
+}
+
+// UI drafts can differ from the saved config. Only remember a side for the
+// configured display and ports used by the global toggle shortcut.
+async fn remember_side(state: &AppState, display_id: &str, input: InputStatus) {
+    let store = state.store.lock().await;
+    let config = &store.value.config;
+    if config.display_id != display_id {
+        return;
+    }
+    let Some(value) = input.value_for(config.input_protocol()) else {
+        return;
     };
-
-    if let Some(side) = side {
-        *state.side.lock().await = side;
-        Ok(Some(side_name(side).to_string()))
-    } else {
-        Ok(None)
-    }
+    let side = match (
+        config.local_input == Some(value),
+        config.peer_input == Some(value),
+    ) {
+        (true, false) => Side::Local,
+        (false, true) => Side::Peer,
+        _ => return,
+    };
+    *state.side.lock().await = side;
 }
 
 /// Persist the UI language and refresh the native tray menu so it follows the
@@ -499,7 +474,12 @@ pub async fn set_locale(
         _ => "zh-CN".to_string(),
     };
     state.store.lock().await.value.locale = locale.clone();
-    state.store.lock().await.save().map_err(|e| format!("{e:#}"))?;
+    state
+        .store
+        .lock()
+        .await
+        .save()
+        .map_err(|e| format!("{e:#}"))?;
     crate::desktop::refresh_tray_menu(&app, &locale);
     Ok(locale)
 }
@@ -511,4 +491,3 @@ fn parse_protocol(value: &str) -> Result<InputProtocol, String> {
         other => Err(format!("未知协议：{other}")),
     }
 }
-

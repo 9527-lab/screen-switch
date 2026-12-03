@@ -1,0 +1,10 @@
+ScreenSwitch includes the Deskflow keyboard/mouse sharing runtime.
+See manifest.json for its exact upstream revision, binary and archive hashes,
+and (for a patched build) the patch hash and dependency versions. License
+texts are in licenses/ and in the upstream source distributions.
+
+For binary releases, download the platform-matching
+ScreenSwitch-<version>-<platform>-deskflow-sources.tar.gz from the same release
+page, alongside the application download. It includes the corresponding
+Deskflow source, any local engine patches and build recipes, and bundled
+third-party dependency source archives prepared by the release build.

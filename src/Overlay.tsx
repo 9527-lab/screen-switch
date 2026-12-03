@@ -8,6 +8,7 @@ import {
   STANDARD_SOURCES,
   sourceLabel,
   type Side,
+  type SideChangedEvent,
   type StateSnapshot,
 } from "./types";
 
@@ -31,8 +32,8 @@ export default function Overlay() {
   }, []);
 
   useEffect(() => {
-    const unlisten = listen<{ side: string }>("side-changed", (event) => {
-      const side: Side = event.payload.side === "peer" ? "peer" : "local";
+    const unlisten = listen<SideChangedEvent>("side-changed", (event) => {
+      const { side } = event.payload;
       setActive(side);
       setVisible(true);
       setSeq((n) => n + 1);

@@ -1,6 +1,6 @@
 {
   "name": "ddc-switcher",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "ScreenSwitch — a minimal tray-only DDC/CI display input switcher with Deskflow keyboard/mouse sharing.",
   "type": "module",
@@ -13,7 +13,7 @@
     "build:tauri": "tauri build --no-binary-patching",
     "prepare:engine": "node scripts/prepare-engine.mjs",
     "pack:mac": "pnpm build:tauri --bundles app",
-    "pack:win": "pnpm build:tauri --bundles nsis",
+    "pack:win": "pnpm prepare:engine && node scripts/prepare-windows-bundler.mjs && node node_modules/@tauri-apps/cli/tauri.js build --no-binary-patching --bundles nsis --target x86_64-pc-windows-msvc --config src-tauri/tauri.release.conf.json -- --locked",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
     "build:native:arm64": "node scripts/build-native.mjs --arch arm64",

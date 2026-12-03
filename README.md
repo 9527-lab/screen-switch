@@ -58,7 +58,7 @@ pnpm prepare:engine:universal
 pnpm pack:mac:universal
 ```
 
-Per-architecture builds use `pnpm prepare:engine -- --arch arm64` (or `x64`) followed by `pnpm pack:mac`; Windows packaging is built on a Windows host with `pnpm pack:win` (the engine ships as the verified official portable runtime).
+Per-architecture builds use `pnpm prepare:engine -- --arch arm64` (or `x64`) followed by `pnpm pack:mac`; on a Windows x64 host with the MSVC build tools, run `pnpm install --frozen-lockfile` and `pnpm pack:win`. This bundles the verified official Deskflow runtime and the local frontend; no Vite server is needed after installation. Use `pnpm tauri dev` only for development.
 
 Development mode:
 
@@ -154,7 +154,7 @@ pnpm prepare:engine:universal
 pnpm pack:mac:universal
 ```
 
-单架构构建使用 `pnpm prepare:engine -- --arch arm64`（或 `x64`），然后执行 `pnpm pack:mac`；Windows 包需要在 Windows 主机上执行 `pnpm pack:win`（引擎使用校验过的官方便携版运行时）。
+单架构构建使用 `pnpm prepare:engine -- --arch arm64`（或 `x64`），然后执行 `pnpm pack:mac`；Windows x64 打包需要在装有 MSVC 构建工具的 Windows 主机上先运行 `pnpm install --frozen-lockfile`，再运行 `pnpm pack:win`。安装包内置校验过的官方 Deskflow 运行时和前端页面，安装后不需要启动 Vite 服务。`pnpm tauri dev` 仅用于开发。
 
 开发模式：
 

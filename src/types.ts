@@ -42,6 +42,20 @@ export interface Reading {
 export interface LanDevice {
   id: string;
   name: string;
+  platform?: string;
+}
+
+export interface LanPending {
+  id: string;
+  peer: LanDevice;
+  code: string | null;
+  confirmed: boolean;
+}
+
+export interface LanPanel {
+  devices: LanDevice[];
+  pending: LanPending | null;
+  issue: "ports" | "bound" | "cancelled" | "expired" | "save" | null;
 }
 
 export interface PeerBinding {
@@ -52,7 +66,6 @@ export interface PeerBinding {
 
 export interface PairingSnapshot {
   local: LanDevice;
-  fingerprint: string;
   binding: PeerBinding | null;
   lastTarget: Side | null;
 }

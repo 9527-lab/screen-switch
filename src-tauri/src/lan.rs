@@ -1,5 +1,7 @@
 //! Opt-in IPv4 LAN discovery and signed UI notifications. Network packets never
 //! execute DDC commands; each host explicitly pins its peer and port mapping.
+mod pairing;
+
 use crate::{
     commands::{self, AppState, Side},
     ddc::{InputProtocol, InputStatus},
@@ -7,10 +9,11 @@ use crate::{
     model::Config,
 };
 use anyhow::{ensure, Context, Result};
+pub use pairing::{Issue, Pending};
+use pairing::{Message, Room, Step};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -25,21 +28,24 @@ const BROADCAST: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::BROADCAST, PORT);
 const MAX_PACKET: usize = 1536;
 const FRESH_MS: u64 = 15_000;
 const READY_TIMEOUT: Duration = Duration::from_millis(280);
-const DISCOVERABLE_FOR: Duration = Duration::from_secs(120);
+const DISCOVERABLE_FOR: Duration = Duration::from_secs(5);
+const BEACON_INTERVAL: Duration = Duration::from_secs(2);
+const DEVICE_TTL: Duration = Duration::from_secs(8);
+const TICK_INTERVAL: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LanDevice {
     pub id: Uuid,
     pub name: String,
+    #[serde(default)]
+    pub platform: String,
     pub public_key: String,
 }
 
 impl LanDevice {
-    pub fn fingerprint(&self) -> Option<String> {
-        let decoded: [u8; 32] = hex::decode(&self.public_key).ok()?.try_into().ok()?;
-        let fingerprint = hex::encode(Sha256::digest(decoded));
-        Some(fingerprint[..20].to_owned())
+    fn same_identity(&self, other: &Self) -> bool {
+        self.id == other.id && self.public_key == other.public_key
     }
 
     fn valid(&self) -> bool {
@@ -47,7 +53,8 @@ impl LanDevice {
             && !self.name.trim().is_empty()
             && self.name.chars().count() <= 64
             && !self.name.chars().any(char::is_control)
-            && self.fingerprint().is_some()
+            && self.public_key.len() == 64
+            && self.public_key.bytes().all(|byte| byte.is_ascii_hexdigit())
     }
 }
 
@@ -83,6 +90,8 @@ pub struct PeerBinding {
     pub peer: LanDevice,
     display_id: String,
     ports: Ports,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_address: Option<SocketAddr>,
 }
 
 impl PeerBinding {
@@ -91,6 +100,7 @@ impl PeerBinding {
             peer,
             display_id: config.display_id.clone(),
             ports: Ports::from_config(config)?,
+            last_address: None,
         })
     }
 
@@ -111,9 +121,23 @@ struct Header {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum Packet {
-    Discover { nonce: Uuid },
-    Device { nonce: Uuid, device: LanDevice },
-    Notice { notice: Notice, signature: String },
+    Discover {
+        nonce: Uuid,
+        #[serde(default)]
+        device: Option<LanDevice>,
+    },
+    Device {
+        nonce: Uuid,
+        device: LanDevice,
+    },
+    Notice {
+        notice: Notice,
+        signature: String,
+    },
+    Pair {
+        message: Message,
+        signature: String,
+    },
 }
 
 fn packet_bytes(packet: Packet) -> serde_json::Result<Vec<u8>> {
@@ -224,25 +248,37 @@ impl ReplayGuard {
 pub struct Lan {
     identity: DeviceIdentity,
     device: LanDevice,
-    listener: OnceCell<()>,
-    advertise_until: Mutex<Option<Instant>>,
-    scanned: Mutex<(Option<Instant>, BTreeMap<Uuid, LanDevice>)>,
+    listener: OnceCell<std::sync::Arc<UdpSocket>>,
+    discovery: Mutex<Discovery>,
+    room: Mutex<Room>,
     replay: Mutex<ReplayGuard>,
+}
+
+fn account_name(keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        std::env::var(key)
+            .ok()
+            .filter(|name| !name.trim().is_empty())
+    })
 }
 
 impl Lan {
     pub fn new(identity: DeviceIdentity) -> Result<Self> {
-        let name = std::env::var("COMPUTERNAME")
-            .or_else(|_| std::env::var("HOSTNAME"))
-            .ok();
-        #[cfg(unix)]
-        let name = name.or_else(|| {
-            let result = std::process::Command::new("/bin/hostname").output().ok()?;
-            result
-                .status
-                .success()
-                .then(|| String::from_utf8_lossy(&result.stdout).into_owned())
-        });
+        #[cfg(windows)]
+        let name = account_name(&["USERNAME", "COMPUTERNAME"]);
+        #[cfg(not(windows))]
+        let name = account_name(&["USER", "LOGNAME"])
+            .or_else(|| {
+                let result = std::process::Command::new("/usr/bin/id")
+                    .arg("-un")
+                    .output()
+                    .ok()?;
+                result
+                    .status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&result.stdout).into_owned())
+            })
+            .or_else(|| account_name(&["HOSTNAME"]));
         let name: String = name
             .as_deref()
             .unwrap_or("ScreenSwitch")
@@ -258,14 +294,15 @@ impl Lan {
             } else {
                 name
             },
+            platform: crate::model::platform().to_owned(),
             public_key: identity.public_key_hex(),
         };
         Ok(Self {
             identity,
             device,
             listener: OnceCell::new(),
-            advertise_until: Mutex::new(None),
-            scanned: Mutex::new((None, BTreeMap::new())),
+            discovery: Mutex::default(),
+            room: Mutex::default(),
             replay: Mutex::default(),
         })
     }
@@ -280,70 +317,100 @@ impl Lan {
                 let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, PORT))
                     .await
                     .context("无法启用局域网设备监听 / Could not start LAN listener")?;
+                socket.set_broadcast(true)?;
+                let socket = std::sync::Arc::new(socket);
                 let app = app.clone();
+                let receiver = socket.clone();
                 tauri::async_runtime::spawn(async move {
-                    receive(app, socket).await;
+                    receive(app, receiver).await;
                 });
-                Ok(())
+                Ok(socket)
             })
             .await
             .map(|_| ())
     }
 
-    pub async fn scan(&self) -> Result<Vec<LanDevice>> {
-        *self.advertise_until.lock().unwrap() = Some(Instant::now() + DISCOVERABLE_FOR);
-        let socket = broadcast_socket().await?;
-        let nonce = Uuid::new_v4();
-        let query = packet_bytes(Packet::Discover { nonce })?;
-        socket.send_to(&query, BROADCAST).await?;
-        let start = Instant::now();
-        let deadline = start + Duration::from_millis(950);
-        let mut retry = Some(start + Duration::from_millis(250));
-        let mut devices = BTreeMap::new();
-        let mut bytes = [0; MAX_PACKET + 1];
-        while devices.len() < 64 {
-            match tokio::time::timeout_at(retry.unwrap_or(deadline), socket.recv_from(&mut bytes))
-                .await
-            {
-                Ok(Ok((size, _))) => {
-                    if let Some(Packet::Device {
-                        nonce: reply,
-                        device,
-                    }) = read_packet(&bytes[..size])
-                    {
-                        if reply == nonce && device.id != self.device.id && device.valid() {
-                            devices.insert(device.id, device);
-                        }
-                    }
-                }
-                Ok(Err(error)) => return Err(error.into()),
-                Err(_) if retry.take().is_some() => {
-                    socket.send_to(&query, BROADCAST).await?;
-                }
-                Err(_) => break,
-            }
+    pub fn panel(&self, visible: bool, binding: Option<&PeerBinding>) -> Panel {
+        let now = Instant::now();
+        let mut discovery = self.discovery.lock().unwrap();
+        if visible {
+            discovery.advertise_until = Some(now + DISCOVERABLE_FOR);
         }
-        let results = devices.values().cloned().collect();
-        *self.scanned.lock().unwrap() = (Some(Instant::now() + DISCOVERABLE_FOR), devices);
-        Ok(results)
+        discovery.prune(now);
+        let mut room = self.room.lock().unwrap();
+        room.expire(now);
+        Panel {
+            devices: discovery
+                .peers
+                .values()
+                .filter(|peer| !binding.is_some_and(|binding| binding.peer.id == peer.device.id))
+                .map(|peer| peer.device.clone())
+                .collect(),
+            pending: room.pending(),
+            issue: room.issue,
+        }
     }
 
-    pub fn select_peer(&self, id: Uuid, fingerprint: &str) -> Result<LanDevice> {
-        let scanned = self.scanned.lock().unwrap();
-        ensure!(
-            scanned.0.is_some_and(|until| Instant::now() < until),
-            "请重新扫描 / Scan for devices again"
-        );
-        let device = scanned
-            .1
+    pub fn begin(&self, id: Uuid, config: &Config) -> Result<()> {
+        let now = Instant::now();
+        let mut discovery = self.discovery.lock().unwrap();
+        discovery.prune(now);
+        let peer = discovery
+            .peers
             .get(&id)
-            .context("找不到该设备 / Device not found")?;
-        let entered = fingerprint.trim().to_ascii_lowercase();
-        ensure!(
-            device.fingerprint().as_deref() == Some(entered.as_str()),
-            "对端设备识别码不匹配 / Peer verification code does not match"
-        );
-        Ok(device.clone())
+            .context("设备不在线 / Device is not available")?;
+        self.room
+            .lock()
+            .unwrap()
+            .begin(peer.device.clone(), peer.address, config, now)
+    }
+
+    pub fn confirm(&self, id: Uuid, config: &Config) -> Result<()> {
+        self.room
+            .lock()
+            .unwrap()
+            .confirm(id, config, Instant::now())
+    }
+
+    pub async fn cancel(&self, id: Option<Uuid>) {
+        let cancelled = self.room.lock().unwrap().cancel(id, Instant::now());
+        if let (Some((session, peer, address)), Some(socket)) = (cancelled, self.listener.get()) {
+            let message = Message::new(
+                session,
+                self.device.clone(),
+                peer,
+                Step::Reject {
+                    reason: Issue::Cancelled,
+                },
+            );
+            self.send_pair(socket, message, address).await;
+        }
+    }
+
+    async fn send_pair(&self, socket: &UdpSocket, message: Message, address: SocketAddr) {
+        let signature = message.sign(&self.identity);
+        send_packet(socket, Packet::Pair { message, signature }, address).await;
+    }
+
+    pub fn persist_pairing(&self, store: &mut crate::store::Store) -> bool {
+        let now = Instant::now();
+        let mut room = self.room.lock().unwrap();
+        room.expire(now);
+        let Some(binding) = room.binding_to_save().cloned() else {
+            return false;
+        };
+        if store.value.peer_binding.is_some() || !binding.matches(&store.value.config) {
+            room.save_failed();
+            return false;
+        }
+        store.value.peer_binding = Some(binding);
+        if store.save().is_err() {
+            store.value.peer_binding = None;
+            room.save_failed();
+            return false;
+        }
+        room.saved(now);
+        true
     }
 
     fn signed_notice(
@@ -373,14 +440,30 @@ impl Lan {
         side: Side,
     ) -> Option<SocketAddr> {
         let socket = broadcast_socket().await.ok()?;
-        self.await_ready(&socket, BROADCAST.into(), binding, transition, side)
+        let direct = self
+            .discovery
+            .lock()
+            .unwrap()
+            .peers
+            .get(&binding.peer.id)
+            .filter(|peer| binding.peer.same_identity(&peer.device))
+            .map(|peer| peer.address);
+        let broadcasts = tokio::task::spawn_blocking(broadcast_addresses)
+            .await
+            .unwrap_or_else(|_| vec![BROADCAST.into()]);
+        let destinations = direct
+            .into_iter()
+            .chain(binding.last_address.filter(|saved| Some(*saved) != direct))
+            .chain(broadcasts)
+            .collect::<Vec<_>>();
+        self.await_ready(&socket, &destinations, binding, transition, side)
             .await
     }
 
     async fn await_ready(
         &self,
         socket: &UdpSocket,
-        destination: SocketAddr,
+        destinations: &[SocketAddr],
         binding: &PeerBinding,
         transition: Uuid,
         side: Side,
@@ -388,7 +471,9 @@ impl Lan {
         let probe = self
             .signed_notice(binding, transition, Phase::Probe, side)
             .ok()?;
-        socket.send_to(&probe, destination).await.ok()?;
+        if !send_probe(socket, &probe, destinations).await {
+            return None;
+        }
         let start = Instant::now();
         let deadline = start + READY_TIMEOUT;
         let mut retry = Some(start + Duration::from_millis(90));
@@ -412,7 +497,9 @@ impl Lan {
                     }
                 }
                 Err(_) if retry.take().is_some() => {
-                    socket.send_to(&probe, destination).await.ok()?;
+                    if !send_probe(socket, &probe, destinations).await {
+                        return None;
+                    }
                 }
                 _ => return None,
             }
@@ -459,35 +546,230 @@ async fn broadcast_socket() -> Result<UdpSocket> {
     Ok(socket)
 }
 
-async fn receive(app: AppHandle, socket: UdpSocket) {
+async fn send_packet(socket: &UdpSocket, packet: Packet, address: SocketAddr) {
+    if let Ok(bytes) = packet_bytes(packet) {
+        let _ = socket.send_to(&bytes, address).await;
+    }
+}
+
+async fn send_probe(socket: &UdpSocket, probe: &[u8], destinations: &[SocketAddr]) -> bool {
+    let mut sent = false;
+    for address in destinations {
+        sent |= socket.send_to(probe, address).await.is_ok();
+    }
+    sent
+}
+
+fn broadcast_addresses() -> Vec<SocketAddr> {
+    let mut addresses = BTreeSet::from([BROADCAST]);
+    for interface in if_addrs::get_if_addrs().unwrap_or_default() {
+        if let if_addrs::IfAddr::V4(ip) = interface.addr {
+            if let Some(broadcast) = ip
+                .broadcast
+                .filter(|broadcast| !ip.ip.is_loopback() && *broadcast != ip.ip)
+            {
+                addresses.insert(SocketAddrV4::new(broadcast, PORT));
+            }
+        }
+    }
+    addresses.into_iter().map(SocketAddr::V4).collect()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Panel {
+    devices: Vec<LanDevice>,
+    pending: Option<Pending>,
+    issue: Option<Issue>,
+}
+
+struct Discovered {
+    device: LanDevice,
+    address: SocketAddr,
+    seen: Instant,
+}
+
+#[derive(Default)]
+struct Discovery {
+    advertise_until: Option<Instant>,
+    beacon: Option<(Uuid, Instant)>,
+    peers: BTreeMap<Uuid, Discovered>,
+}
+
+impl Discovery {
+    fn visible(&self, now: Instant) -> bool {
+        self.advertise_until.is_some_and(|until| now < until)
+    }
+
+    fn prune(&mut self, now: Instant) {
+        self.peers
+            .retain(|_, peer| now.duration_since(peer.seen) < DEVICE_TTL);
+    }
+
+    fn remember(
+        &mut self,
+        device: LanDevice,
+        local: &LanDevice,
+        address: SocketAddr,
+        now: Instant,
+    ) {
+        if device.id == local.id || !device.valid() {
+            return;
+        }
+        self.prune(now);
+        if let Some(old) = self.peers.get(&device.id) {
+            if !old.device.same_identity(&device) {
+                return;
+            }
+        } else if self.peers.len() >= 64 {
+            return;
+        }
+        self.peers.insert(
+            device.id,
+            Discovered {
+                device,
+                address,
+                seen: now,
+            },
+        );
+    }
+
+    fn beacon(&mut self, local: &LanDevice, now: Instant) -> Option<Packet> {
+        if !self.visible(now)
+            || self
+                .beacon
+                .is_some_and(|(_, sent)| now.duration_since(sent) < BEACON_INTERVAL)
+        {
+            return None;
+        }
+        let nonce = Uuid::new_v4();
+        self.beacon = Some((nonce, now));
+        Some(Packet::Discover {
+            nonce,
+            device: Some(local.clone()),
+        })
+    }
+
+    fn receive(
+        &mut self,
+        local: &LanDevice,
+        packet: Packet,
+        address: SocketAddr,
+        now: Instant,
+    ) -> Option<Packet> {
+        if !self.visible(now) {
+            return None;
+        }
+        match packet {
+            Packet::Discover { nonce, device } => {
+                // A broadcast from either computer lets both sides discover one
+                // another. Directed replies also work when one direction of
+                // broadcast is lost. Only new-protocol peers are shown.
+                let device = device?;
+                if device.id == local.id || !device.valid() {
+                    return None;
+                }
+                self.remember(device, local, address, now);
+                Some(Packet::Device {
+                    nonce,
+                    device: local.clone(),
+                })
+            }
+            Packet::Device { nonce, device } => {
+                if self.beacon.is_some_and(|(id, sent)| {
+                    nonce == id && now.duration_since(sent) <= BEACON_INTERVAL
+                }) {
+                    self.remember(device, local, address, now);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
+async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
+    let state = app.state::<AppState>();
+    let lan = &state.lan;
+    let mut interval = tokio::time::interval(TICK_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut bytes = [0; MAX_PACKET + 1];
     loop {
-        let (size, address) = match socket.recv_from(&mut bytes).await {
-            Ok(value) => value,
-            Err(_) => {
-                tokio::time::sleep(Duration::from_millis(100)).await;
+        let (size, address) = tokio::select! {
+            _ = interval.tick() => {
+                let now = Instant::now();
+                let beacon = lan.discovery.lock().unwrap().beacon(lan.local(), now);
+                if let Some(beacon) = beacon {
+                    let addresses = tokio::task::spawn_blocking(broadcast_addresses).await.unwrap_or_default();
+                    if let Ok(bytes) = packet_bytes(beacon) {
+                        send_probe(&socket, &bytes, &addresses).await;
+                    }
+                }
+                let (save, frames) = {
+                    let mut room = lan.room.lock().unwrap();
+                    room.expire(now);
+                    (room.ready_to_save(), room.outgoing(lan.local()))
+                };
+                if save { commands::finish_pairing(&app, &state).await; }
+                for (message, address) in frames { lan.send_pair(&socket, message, address).await; }
                 continue;
+            }
+            result = socket.recv_from(&mut bytes) => match result {
+                Ok(value) => value,
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
             }
         };
         let Some(packet) = read_packet(&bytes[..size]) else {
             continue;
         };
-        let state = app.state::<AppState>();
-        let lan = &state.lan;
         match packet {
-            Packet::Discover { nonce } => {
-                let discoverable = lan
-                    .advertise_until
+            discovery @ (Packet::Discover { .. } | Packet::Device { .. }) => {
+                let reply = lan.discovery.lock().unwrap().receive(
+                    lan.local(),
+                    discovery,
+                    address,
+                    Instant::now(),
+                );
+                if let Some(reply) = reply {
+                    send_packet(&socket, reply, address).await;
+                }
+            }
+            Packet::Pair { message, signature } => {
+                let now = Instant::now();
+                let pending_inbound = lan.discovery.lock().unwrap().visible(now);
+                if !lan
+                    .room
                     .lock()
                     .unwrap()
-                    .is_some_and(|until| Instant::now() < until);
-                if discoverable {
-                    if let Ok(reply) = packet_bytes(Packet::Device {
-                        nonce,
-                        device: lan.device.clone(),
-                    }) {
-                        let _ = socket.send_to(&reply, address).await;
-                    }
+                    .interested(&message, pending_inbound)
+                    || message.verify(lan.device.id, &signature).is_err()
+                {
+                    continue;
+                }
+                let id = message.session;
+                let peer = message.from.id;
+                let reply = {
+                    let store = state.store.lock().await;
+                    lan.room.lock().unwrap().receive(
+                        lan.local(),
+                        message,
+                        address,
+                        &store.value.config,
+                        pending_inbound,
+                        store.value.peer_binding.is_some(),
+                        now,
+                    )
+                };
+                if let Some(reply) = reply {
+                    lan.send_pair(
+                        &socket,
+                        Message::new(id, lan.device.clone(), peer, reply),
+                        address,
+                    )
+                    .await;
                 }
             }
             Packet::Notice { notice, signature } => {
@@ -535,7 +817,6 @@ async fn receive(app: AppHandle, socket: UdpSocket) {
                     }
                 }
             }
-            Packet::Device { .. } => {}
         }
     }
 }
@@ -570,6 +851,175 @@ mod tests {
         let a_binding = PeerBinding::new(b.local().clone(), &left).unwrap();
         let b_binding = PeerBinding::new(a.local().clone(), &right).unwrap();
         (a, b, a_binding, b_binding)
+    }
+
+    #[test]
+    fn a_single_broadcast_and_unicast_reply_discover_both_sides_without_duplicates() {
+        let a = device();
+        let b = device();
+        let now = Instant::now();
+        let a_addr = SocketAddr::from(([10, 1, 0, 1], PORT));
+        let b_addr = SocketAddr::from(([10, 1, 0, 2], PORT));
+        let mut left = Discovery {
+            advertise_until: Some(now + DISCOVERABLE_FOR),
+            ..Discovery::default()
+        };
+        let mut right = Discovery {
+            advertise_until: Some(now + DISCOVERABLE_FOR),
+            ..Discovery::default()
+        };
+        let packet = left.beacon(a.local(), now).unwrap();
+        for _ in 0..3 {
+            let reply = right
+                .receive(b.local(), packet.clone(), a_addr, now)
+                .unwrap();
+            left.receive(a.local(), reply, b_addr, now);
+        }
+        assert_eq!(left.peers.len(), 1);
+        assert_eq!(right.peers.len(), 1);
+        assert_eq!(left.peers[&b.local().id].address, b_addr);
+        assert_eq!(right.peers[&a.local().id].address, a_addr);
+        assert!(right
+            .receive(b.local(), packet, a_addr, now + DISCOVERABLE_FOR)
+            .is_none());
+        right.prune(now + DEVICE_TTL);
+        assert!(right.peers.is_empty());
+    }
+
+    fn deliver_pairs(
+        from: &Lan,
+        to: &Lan,
+        from_address: SocketAddr,
+        to_address: SocketAddr,
+        config: &Config,
+        bound: bool,
+        now: Instant,
+    ) -> Vec<Step> {
+        from.room
+            .lock()
+            .unwrap()
+            .outgoing(from.local())
+            .into_iter()
+            .filter_map(|(message, address)| {
+                assert_eq!(to_address, address);
+                let bytes = packet_bytes(Packet::Pair {
+                    signature: message.sign(&from.identity),
+                    message,
+                })
+                .unwrap();
+                let Some(Packet::Pair { message, signature }) = read_packet(&bytes) else {
+                    panic!("missing pair packet");
+                };
+                assert!(message.verify(to.local().id, &signature).is_ok());
+                assert!(message.verify(from.local().id, &signature).is_err());
+                to.room.lock().unwrap().receive(
+                    to.local(),
+                    message,
+                    from_address,
+                    config,
+                    true,
+                    bound,
+                    now,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pairing_from_one_side_shows_the_same_code_and_saves_on_both_only_after_confirmation() {
+        let (a, b, _, _) = pair();
+        let a_addr = SocketAddr::from(([10, 1, 0, 1], PORT));
+        let b_addr = SocketAddr::from(([10, 1, 0, 2], PORT));
+        let left = config("mac-monitor", ProtocolChoice::InputAlt, 208, 144);
+        let right = config("win-monitor", ProtocolChoice::Standard, 17, 15);
+        let now = Instant::now();
+        a.room
+            .lock()
+            .unwrap()
+            .begin(b.local().clone(), b_addr, &left, now)
+            .unwrap();
+        assert!(a
+            .room
+            .lock()
+            .unwrap()
+            .begin(b.local().clone(), b_addr, &left, now)
+            .is_err());
+        assert!(deliver_pairs(&a, &b, a_addr, b_addr, &right, false, now).is_empty());
+        assert!(deliver_pairs(&a, &b, a_addr, b_addr, &right, false, now).is_empty());
+        deliver_pairs(&b, &a, b_addr, a_addr, &left, false, now);
+        let attempt = a.room.lock().unwrap().outgoing(a.local())[0].0.clone();
+        let mut bad_reveal = attempt.clone();
+        bad_reveal.step = Step::Reveal {
+            salt: Uuid::new_v4(),
+        };
+        b.room
+            .lock()
+            .unwrap()
+            .receive(b.local(), bad_reveal, a_addr, &right, true, false, now);
+        assert!(b.room.lock().unwrap().pending().unwrap().code.is_none());
+        // Confirm may arrive before Reveal (UDP reordering); neither side
+        // saves until the retry and an explicit confirmation on each side.
+        a.confirm(attempt.session, &left).unwrap();
+        b.room.lock().unwrap().receive(
+            b.local(),
+            Message::new(
+                attempt.session,
+                a.local().clone(),
+                b.local().id,
+                Step::Confirm { saved: false },
+            ),
+            a_addr,
+            &right,
+            true,
+            false,
+            now,
+        );
+        deliver_pairs(&a, &b, a_addr, b_addr, &right, false, now);
+        let code = a.room.lock().unwrap().pending().unwrap().code.unwrap();
+        assert_eq!(code.len(), 4);
+        assert!(code.bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(b.room.lock().unwrap().pending().unwrap().code, Some(code));
+        assert!(!a.room.lock().unwrap().ready_to_save());
+        assert!(!b.room.lock().unwrap().ready_to_save());
+        b.confirm(attempt.session, &right).unwrap();
+        deliver_pairs(&b, &a, b_addr, a_addr, &left, false, now);
+
+        let directory = std::env::temp_dir().join(format!("screenswitch-pair-{}", Uuid::new_v4()));
+        for (node, peer, config, name) in [(&a, &b, left, "left"), (&b, &a, right, "right")] {
+            let mut store = crate::store::Store::load(directory.join(name)).unwrap();
+            store.value.config = config;
+            assert!(node.persist_pairing(&mut store));
+            assert!(!node.persist_pairing(&mut store));
+            let disk = crate::store::Store::load(directory.join(name)).unwrap();
+            assert!(disk
+                .value
+                .peer_binding
+                .unwrap()
+                .peer
+                .same_identity(peer.local()));
+            assert!(node.room.lock().unwrap().pending().is_none());
+        }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn pairing_declines_existing_bindings_and_inconsistent_ports() {
+        let (a, b, _, _) = pair();
+        let a_addr = SocketAddr::from(([10, 1, 0, 1], PORT));
+        let b_addr = SocketAddr::from(([10, 1, 0, 2], PORT));
+        let left = config("mac-monitor", ProtocolChoice::InputAlt, 208, 144);
+        let right = config("win-monitor", ProtocolChoice::Standard, 18, 15);
+        let now = Instant::now();
+        a.room
+            .lock()
+            .unwrap()
+            .begin(b.local().clone(), b_addr, &left, now)
+            .unwrap();
+        for (bound, issue) in [(true, Issue::Bound), (false, Issue::Ports)] {
+            let replies = deliver_pairs(&a, &b, a_addr, b_addr, &right, bound, now);
+            assert!(matches!(replies.as_slice(), [Step::Reject { reason }] if *reason == issue));
+            assert!(b.room.lock().unwrap().pending().is_none());
+        }
     }
 
     #[test]
@@ -683,6 +1133,7 @@ mod tests {
         let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = server.local_addr().unwrap();
+        let destinations = [address];
         let transition = Uuid::new_v4();
         let side = Side::Peer;
         let reply = async {
@@ -713,7 +1164,7 @@ mod tests {
             server.send_to(&wrong_ports, from).await.unwrap();
         };
         let (ready, _) = tokio::join!(
-            a.await_ready(&client, address, &a_binding, transition, side),
+            a.await_ready(&client, &destinations, &a_binding, transition, side),
             reply
         );
         assert_eq!(ready, None);
@@ -737,7 +1188,7 @@ mod tests {
         };
         let (ready, _) = tokio::time::timeout(Duration::from_secs(2), async {
             tokio::join!(
-                a.await_ready(&client, address, &a_binding, transition, side),
+                a.await_ready(&client, &destinations, &a_binding, transition, side),
                 reply
             )
         })

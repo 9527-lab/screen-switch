@@ -32,10 +32,10 @@ On first run, scan for your monitor, choose the two input sources, and save. Cho
 ### Optional: pair the two computers
 
 1. Install this version on both computers on the same local network. On each computer, select the shared monitor and save its **Local input** and **Other input**. For example, if the Mac is on DP 1 and the Windows PC on HDMI 1, save **DP 1 → HDMI 1** on the Mac and **HDMI 1 → DP 1** on Windows (local → other).
-2. In **LAN devices**, click **Scan LAN devices** on both. If the first scan is empty, scan again after the other computer starts scanning. Select the other computer, confirm the displayed port mapping, and enter the verification code shown on that computer. Repeat on the other computer.
+2. Open **Switch → LAN devices** on both computers. The device icons appear automatically under each computer’s system username. Click the other computer’s icon on either side. Compare the four digits shown on both screens, then confirm on both; the binding is saved on both computers. Unpair any old, one-sided binding before using this flow.
 3. Use the app to switch. Only when the two apps confirm matching bindings does the departing computer preview the switch and the receiving computer show an animation after a successful DDC write. With only one installation, a missing or mismatched binding, or an offline peer, the app still attempts the DDC switch without animations or a new device status.
 
-Discovery and notifications use IPv4 on the same LAN (UDP `48219`); allow local network access in the OS or firewall if prompted. During the monitor's black-screen interval, an animation cannot be visible on that display. **Last switch target** is not a reading of the actual video input. Changes made on the monitor itself aren't detected.
+Discovery and notifications use IPv4 on the same LAN (UDP `48219`); allow ScreenSwitch under macOS **Privacy & Security → Local Network** and Windows firewall access on your **Private** network. Discovery is only advertised while the LAN panel is open. During the monitor's black-screen interval, an animation cannot be visible on that display. **Last switch target** is not a reading of the actual video input. Changes made on the monitor itself aren't detected.
 
 
 ### Tech stack
@@ -143,10 +143,10 @@ ScreenSwitch 通过显示器的 **DDC/CI**（Display Data Channel / Command Inte
 ### 可选：绑定两台电脑
 
 1. 在同一局域网的两台电脑上安装此版本，分别选择共享的显示器并保存**本机输入源**和**对端输入源**。例如 Mac 接 DP 1、Windows 接 HDMI 1：Mac 保存 **DP 1 → HDMI 1**，Windows 保存 **HDMI 1 → DP 1**（本机 → 对端）。
-2. 两台电脑分别在 **局域网设备**里点击**扫描局域网设备**。如果先扫描的电脑没找到设备，等另一端开始扫描后再试一次。选中对端、确认界面上的端口关联，输入在对端屏幕上看到的识别码，两端都要完成绑定。
+2. 在两台电脑上打开 **切换 → 局域网设备**。应用会自动扫描，并在设备图标下显示系统用户名。在任意一端点对方的设备图标，核对两边出现的 4 位数字；一致时在两台电脑上都点确认，应用会分别保存绑定。如果有旧版留下的单边绑定，请先解除。
 3. 通过应用切换时，只有双方确认互绑且输入口匹配，离开端才会在切换前预告，进入端才会在 DDC 写入成功后显示动画。单机、未互绑、端口不匹配或对端离线时，仍会尝试发送 DDC 切换指令，但不播动画、不显示本次切换的设备状态。
 
-发现和通知使用同一局域网的 IPv4（UDP `48219`），如有提示，请允许应用访问本地网络。显示器切换时的黑屏阶段看不到动画。**最近切换目标**不是实际画面状态；用显示器按键手动切换不会被应用检测到。
+发现和通知使用同一局域网的 IPv4（UDP `48219`），请允许 ScreenSwitch 访问 macOS **隐私与安全性 → 本地网络**，并允许它通过 Windows **专用网络**防火墙。仅在打开局域网设备面板时广播发现信息。显示器切换时的黑屏阶段看不到动画。**最近切换目标**不是实际画面状态；用显示器按键手动切换不会被应用检测到。
 
 
 ### 技术栈

@@ -41,8 +41,10 @@ pub fn run() {
             commands::set_autostart,
             commands::set_theme,
             commands::pairing_state,
-            commands::scan_lan,
-            commands::bind_peer,
+            commands::lan_panel,
+            commands::request_pairing,
+            commands::confirm_pairing,
+            commands::cancel_pairing,
             commands::unbind_peer,
             commands::set_locale,
             commands::set_shortcut_paused

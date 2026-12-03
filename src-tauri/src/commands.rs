@@ -1,6 +1,6 @@
 use crate::{
     ddc::{Detection, InputProtocol, Profile, Reading},
-    lan::{Lan, LanDevice, Notice, PeerBinding, Phase},
+    lan::{Lan, LanDevice, Notice, Panel, PeerBinding, Phase},
     model::{platform, Config},
     platform::Platform,
     store::Store,
@@ -132,7 +132,6 @@ async fn hide_switch_overlay(app: &AppHandle, state: &AppState, transition: Opti
 #[serde(rename_all = "camelCase")]
 pub struct PairingSnapshot {
     local: LanDevice,
-    fingerprint: String,
     binding: Option<PeerBinding>,
     last_target: Option<Side>,
 }
@@ -151,7 +150,6 @@ async fn pairing_snapshot(state: &AppState) -> PairingSnapshot {
     };
     PairingSnapshot {
         local: state.lan.local().clone(),
-        fingerprint: state.lan.local().fingerprint().unwrap_or_default(),
         binding,
         last_target,
     }
@@ -167,50 +165,70 @@ pub async fn pairing_state(state: State<'_, AppState>) -> Result<PairingSnapshot
 }
 
 #[tauri::command]
-pub async fn scan_lan(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<Vec<LanDevice>, String> {
-    state
-        .lan
-        .start(&app)
-        .await
-        .map_err(|error| format!("{error:#}"))?;
-    state.lan.scan().await.map_err(|error| format!("{error:#}"))
+pub async fn lan_panel(app: AppHandle, state: State<'_, AppState>) -> Result<Panel, String> {
+    let visible = app
+        .get_webview_window("main")
+        .is_some_and(|window| window.is_visible().unwrap_or(false));
+    if visible {
+        state
+            .lan
+            .start(&app)
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+    }
+    let store = state.store.lock().await;
+    Ok(state.lan.panel(visible, store.value.peer_binding.as_ref()))
 }
 
 #[tauri::command]
-pub async fn bind_peer(
-    app: AppHandle,
+pub async fn request_pairing(
     state: State<'_, AppState>,
     id: Uuid,
-    fingerprint: String,
     config: Config,
 ) -> Result<(), String> {
     config.validate().map_err(|error| format!("{error:#}"))?;
-    let peer = state
-        .lan
-        .select_peer(id, &fingerprint)
-        .map_err(|error| format!("{error:#}"))?;
-    let binding = PeerBinding::new(peer, &config).ok_or("Missing input mapping")?;
-    let _access = state.ddc_access.lock().await;
-    {
-        let mut store = state.store.lock().await;
-        if !binding.matches(&store.value.config) {
-            return Err(
-                "请先保存显示器与输入源配置 / Save the display and input mapping first".into(),
-            );
-        }
-        let previous = store.value.peer_binding.replace(binding);
-        if let Err(error) = store.save() {
-            store.value.peer_binding = previous;
-            return Err(format!("{error:#}"));
-        }
+    let store = state.store.lock().await;
+    if store.value.peer_binding.is_some() {
+        return Err("请先解除现有绑定 / Unbind the current device first".into());
     }
-    *state.targets.lock().await = SwitchTargets::default();
-    hide_switch_overlay(&app, &state, None).await;
-    publish_pairing(&app, &state).await;
+    if !same_route(&store.value.config, &config) {
+        return Err("请先保存显示器与输入源配置 / Save the display and input mapping first".into());
+    }
+    state
+        .lan
+        .begin(id, &store.value.config)
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+pub async fn confirm_pairing(state: State<'_, AppState>, id: Uuid) -> Result<(), String> {
+    let store = state.store.lock().await;
+    state
+        .lan
+        .confirm(id, &store.value.config)
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+pub async fn cancel_pairing(state: State<'_, AppState>, id: Uuid) -> Result<(), String> {
+    state.lan.cancel(Some(id)).await;
     Ok(())
+}
+
+pub async fn finish_pairing(app: &AppHandle, state: &AppState) {
+    // Keep receiving packets while a switch is waiting for its LAN reply.
+    let Ok(_access) = state.ddc_access.try_lock() else {
+        return;
+    };
+    let saved = {
+        let mut store = state.store.lock().await;
+        state.lan.persist_pairing(&mut store)
+    };
+    if saved {
+        *state.targets.lock().await = SwitchTargets::default();
+        hide_switch_overlay(app, state, None).await;
+        publish_pairing(app, state).await;
+    }
 }
 
 #[tauri::command]
@@ -224,6 +242,7 @@ pub async fn unbind_peer(app: AppHandle, state: State<'_, AppState>) -> Result<(
             return Err(format!("{error:#}"));
         }
     }
+    state.lan.cancel(None).await;
     *state.targets.lock().await = SwitchTargets::default();
     hide_switch_overlay(&app, &state, None).await;
     publish_pairing(&app, &state).await;
@@ -447,6 +466,7 @@ pub async fn save(
         }
         drop(store);
         if !same_inputs {
+            state.lan.cancel(None).await;
             *state.targets.lock().await = SwitchTargets::default();
             hide_switch_overlay(&app, &state, None).await;
         }

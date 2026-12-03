@@ -261,9 +261,106 @@ input {
   justify-content: space-between;
 }
 
+.lan-radar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 102px;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.lan-radar__ring {
+  position: absolute;
+  z-index: -1;
+  width: 52px;
+  height: 52px;
+  border: 1px solid color-mix(in srgb, var(--accent), transparent 42%);
+  border-radius: 50%;
+  animation: lan-pulse 3s ease-out infinite;
+  opacity: 0;
+}
+
+.lan-radar__ring:nth-child(2) { animation-delay: 1s; }
+.lan-radar__ring:nth-child(3) { animation-delay: 2s; }
+
+@keyframes lan-pulse {
+  from { opacity: 0.65; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.95); }
+}
+
+.lan-radar__label { text-align: center; overflow-wrap: anywhere; }
+
+.lan-devices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(86px, 1fr));
+  gap: 8px;
+}
+
+.lan-device {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+}
+
+.lan-device--button {
+  appearance: none;
+  font: inherit;
+  color: var(--text-primary);
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  cursor: pointer;
+  animation: lan-appear 220ms ease-out both;
+}
+
+@keyframes lan-appear {
+  from { opacity: 0; transform: scale(0.9); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.lan-device--button:enabled:hover, .lan-device--button:focus-visible {
+  background: var(--glass-bg-strong);
+  border-color: var(--glass-border-strong);
+}
+
+.lan-device--button:disabled { opacity: 0.6; cursor: default; animation: none; }
+
+.lan-avatar {
+  width: 46px;
+  height: 46px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--accent), transparent 60%);
+  background: color-mix(in srgb, var(--accent), transparent 85%);
+  color: var(--accent-strong);
+}
+
+.lan-avatar svg { width: 23px; height: 23px; }
+.lan-platform { font-size: 11px; color: var(--text-secondary); }
+.lan-name { font-size: 12px; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+.lan-pending {
+  display: grid;
+  grid-template-columns: minmax(52px, 76px) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.lan-pending__details { display: grid; gap: 6px; overflow-wrap: anywhere; }
+
 .lan-code {
-  user-select: all;
-  white-space: nowrap;
+  font: 650 28px ui-monospace, monospace;
+  letter-spacing: 0.22em;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lan-radar__ring, .lan-device--button { animation: none; }
 }
 
 .switch-tile {

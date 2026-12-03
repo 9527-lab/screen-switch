@@ -146,7 +146,7 @@ export default function App() {
   const sources = effectiveProtocol === "input-alt" ? ALT_SOURCES : STANDARD_SOURCES;
 
   const configured =
-    Boolean(snapshot?.config.displayId) && localInput != null && peerInput != null;
+    Boolean(displayId) && localInput != null && peerInput != null;
 
   const currentInput = useMemo(() => {
     const reading = detection?.readings.find((r) => r.protocol === effectiveProtocol);
@@ -249,7 +249,15 @@ export default function App() {
       switchingRef.current = true;
       setMessage(null);
       try {
-        const side = await api.switch(target);
+        const config: Config = {
+          displayId,
+          ddcProtocol: protocol,
+          ddcAutoProtocol: effectiveProtocol,
+          localInput,
+          peerInput,
+          shortcut,
+        };
+        const side = await api.switch(target, config);
         setCurrentSide(side === "local" ? "local" : "peer");
         notify(side === "local" ? t("toastSwitchedLocal") : t("toastSwitchedPeer"));
       } catch (e) {
@@ -259,7 +267,7 @@ export default function App() {
         switchingRef.current = false;
       }
     },
-    [notify, t],
+    [displayId, protocol, effectiveProtocol, localInput, peerInput, shortcut, notify, t],
   );
 
   const toggleAutostart = useCallback(async () => {

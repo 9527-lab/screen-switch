@@ -229,13 +229,17 @@ pub async fn switch(
     app: AppHandle,
     state: State<'_, AppState>,
     target: String,
+    config: Option<Config>,
 ) -> Result<String, String> {
     let side = match target.as_str() {
         "local" => Side::Local,
         "peer" => Side::Peer,
         _ => return Err("未知切换目标".into()),
     };
-    apply_side(&app, state.inner(), side).await
+    match config {
+        Some(cfg) => apply_side_with_config(&app, state.inner(), side, cfg).await,
+        None => apply_side(&app, state.inner(), side).await,
+    }
 }
 
 #[tauri::command]
@@ -277,6 +281,15 @@ pub async fn set_autostart(
 
 pub async fn apply_side(app: &AppHandle, state: &AppState, side: Side) -> Result<String, String> {
     let config = state.store.lock().await.value.config.clone();
+    apply_side_with_config(app, state, side, config).await
+}
+
+async fn apply_side_with_config(
+    app: &AppHandle,
+    state: &AppState,
+    side: Side,
+    config: Config,
+) -> Result<String, String> {
     config.validate().map_err(|e| format!("{e:#}"))?;
 
     let value = match side {

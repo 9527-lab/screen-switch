@@ -18,7 +18,8 @@ export const api = {
     invoke("test_input", { displayId, protocol, value }),
   save: (request: { config: Config; identity: string | null; name: string }) =>
     invoke("save", { request }),
-  switch: (target: Side) => invoke<string>("switch", { target }),
+  switch: (target: Side, config: Config) =>
+    invoke<string>("switch", { target, config }),
   setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   setTheme: (theme: ThemeMode) => invoke("set_theme", { theme }),
   dismissOverlay: () => invoke("dismiss_overlay"),

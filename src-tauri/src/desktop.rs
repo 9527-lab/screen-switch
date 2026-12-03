@@ -148,13 +148,23 @@ pub fn run() {
                 });
             }
 
-            // Register the configured switch shortcut (best effort).
+            // Register the configured switch shortcut in the background. The
+            // global-shortcut plugin dispatches its OS registration to the main
+            // thread, so it must run after the event loop has started; a
+            // synchronous `block_on` here can deadlock the setup thread on macOS.
             let shortcut = initial_shortcut;
-            let _ = tauri::async_runtime::block_on(commands::register_shortcut(
-                app.handle(),
-                app.state::<AppState>().inner(),
-                &shortcut,
-            ));
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = commands::register_shortcut(
+                    &handle,
+                    handle.state::<AppState>().inner(),
+                    &shortcut,
+                )
+                .await
+                {
+                    eprintln!("[screenswitch] 初始快捷键注册失败：{error}");
+                }
+            });
 
             Ok(())
         })

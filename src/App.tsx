@@ -396,7 +396,7 @@ export default function App() {
 
                 {currentInput != null && (
                   <p className="hint">
-                    {t("currentInput")}：<strong>{currentInput}</strong>
+                    {t("currentInput")}：<strong>{sourceLabel(sources, currentInput, t("notSet"))}</strong>
                   </p>
                 )}
                 {detection?.recommended && <p className="hint">{t("autoDetected")}</p>}

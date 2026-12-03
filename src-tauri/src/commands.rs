@@ -47,14 +47,22 @@ fn side_name(side: Side) -> &'static str {
 /// active input. This is intentionally fire-and-forget: a failed overlay must
 /// never make the actual DDC switch look like it failed.
 fn notify_switch(app: &AppHandle, side: Side) {
-    let _ = app.emit(
-        "side-changed",
-        SideChangedPayload {
-            side: side_name(side).to_string(),
-        },
-    );
+    let payload = SideChangedPayload {
+        side: side_name(side).to_string(),
+    };
+
     if let Some(window) = app.get_webview_window("overlay") {
+        // Keep the overlay floating above every other window without stealing
+        // keyboard focus from the app the user is currently typing in.
+        let _ = window.set_always_on_top(true);
         let _ = window.show();
+        let _ = window.unminimize();
+        // Emit after the native window is visible so the webview can play the
+        // pop animation while it is actually on screen.
+        let _ = app.emit("side-changed", payload);
+    } else {
+        eprintln!("[screenswitch] 找不到 overlay 窗口，无法显示切换动画");
+        let _ = app.emit("side-changed", payload);
     }
 }
 
@@ -321,8 +329,15 @@ pub async fn register_shortcut(
     let plugin = app.global_shortcut();
 
     let previous = state.shortcut.lock().await.clone();
+    let already_registered = state.shortcut_registered.load(Ordering::Acquire);
+
     if !previous.is_empty() && previous != shortcut {
         let _ = plugin.unregister(previous.as_str());
+    } else if already_registered && previous == shortcut {
+        // The handler is already installed for this exact combo. Calling
+        // `on_shortcut` again would try to register the same OS hotkey a
+        // second time and fail with `RegisterEventHotKey failed`.
+        return Ok(());
     }
 
     let side = state.side.clone();
@@ -435,12 +450,25 @@ pub async fn sync_state(
         return Ok(None);
     }
     let protocol = parse_protocol(&request.protocol)?;
-    let current = state
+    let mut current = state
         .platform
         .current_input_with_protocol(&request.display_id, protocol)
         .await
         .ok()
         .flatten();
+
+    // Several displays (including the user's U27G4) expose a readable value
+    // only through the standard DDC input-source register. `input-alt` often
+    // cannot be read back even though it can be written, so fall back to the
+    // standard register rather than silently treating the state as unknown.
+    if current.is_none() && protocol != InputProtocol::Standard {
+        current = state
+            .platform
+            .current_input_with_protocol(&request.display_id, InputProtocol::Standard)
+            .await
+            .ok()
+            .flatten();
+    }
 
     let side = if current == request.local_input {
         Some(Side::Local)

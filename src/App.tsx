@@ -20,6 +20,7 @@ import { api } from "./services/api";
 import { useTheme } from "./hooks/useTheme";
 import { usePairing } from "./hooks/usePairing";
 import { useLanPanel } from "./hooks/useLanPanel";
+import { useSharingSettings } from "./hooks/useSharingSettings";
 import { sameInputMapping } from "./services/pairing";
 import { useI18n, type Locale } from "./services/i18n";
 import {
@@ -53,6 +54,7 @@ export default function App() {
         : "main",
   );
   const lanPanel = useLanPanel(view === "main");
+  const sharingSettings = useSharingSettings();
   const [displayId, setDisplayId] = useState("");
   const [identity, setIdentity] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState("");
@@ -66,6 +68,7 @@ export default function App() {
   const [messageKind, setMessageKind] = useState<"info" | "error">("info");
   const [saving, setSaving] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [pasting, setPasting] = useState(false);
 
   const notify = useCallback(
     (text: string, kind: "info" | "error" = "info") => {
@@ -74,6 +77,19 @@ export default function App() {
     },
     [],
   );
+
+  async function pastePeerFiles() {
+    setPasting(true);
+    setMessage(null);
+    try {
+      const count = await api.pastePeerFiles();
+      if (count !== null) notify(t("clipboardPasteDone").replace("{count}", String(count)));
+    } catch (error) {
+      notify(String(error), "error");
+    } finally {
+      setPasting(false);
+    }
+  }
 
   useEffect(() => {
     void api.setTheme(resolved).catch(() => undefined);
@@ -286,13 +302,13 @@ export default function App() {
             <h1>{view === "main" ? t("switchTitle") : t("settingsTitle")}</h1>
             <p>{view === "main" ? t("switchSubtitle") : t("settingsSubtitle")}</p>
           </div>
-          <span className={`status-pill ${binding ? "ok" : "idle"}`}>
+          {pairing && <span className={`status-pill ${binding ? "ok" : "idle"}`}>
             <span className="status-dot" />
             {binding ? t("lanBound") : t("lanNotPaired")}
-          </span>
+          </span>}
         </header>
 
-        {!snapshot?.available && <div className="notice">{t("bridgeUnavailable")}</div>}
+        {snapshot && !snapshot.available && <div className="notice">{t("bridgeUnavailable")}</div>}
 
         <div className="content-scroll">
           {view === "main" ? (
@@ -343,14 +359,16 @@ export default function App() {
                 </div>
               </GlassCard>
               <PeerPairing pairing={pairing} {...lanPanel} switching={switching || saving}
-                unsavedMapping={!!unsavedMapping} onSwitch={(side) => void switchSide(side)} />
+                unsavedMapping={!!unsavedMapping} onSwitch={(side) => void switchSide(side)}
+                pasteAction={binding && <GlassButton size="sm" disabled={pasting || !sharingSettings.sharing?.canPasteFiles}
+                  onClick={() => void pastePeerFiles()}>{t(pasting ? "clipboardPasting" : "clipboardPaste")}</GlassButton>} />
             </>
           ) : (
             <>
               <GlassCard title={t("shortcutTitle")}>
                 <GlassField
                   label={t("shortcutLabel")}
-                  hint={snapshot?.shortcutRegistered ? t("shortcutRegistered") : t("shortcutNotRegistered")}
+                  hint={snapshot && t(snapshot.shortcutRegistered ? "shortcutRegistered" : "shortcutNotRegistered") || undefined}
                 >
                   <ShortcutRecorder
                     value={shortcut}
@@ -361,11 +379,11 @@ export default function App() {
               </GlassCard>
 
               <GlassCard title={t("generalTitle")}>
-                <GlassSwitch
+                {snapshot && <GlassSwitch
                   checked={autostart}
                   onChange={toggleAutostart}
                   label={t("autostartLabel")}
-                />
+                />}
                 <GlassField label={t("languageLabel")}>
                   <SegmentedControl
                     ariaLabel={t("languageLabel")}
@@ -379,7 +397,7 @@ export default function App() {
                 </GlassField>
               </GlassCard>
 
-              <SharingOptions />
+              <SharingOptions {...sharingSettings} />
 
               <GlassCard title={t("advancedTitle")}>
                 <GlassField label={t("protocolLabel")}>

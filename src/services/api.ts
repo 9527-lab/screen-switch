@@ -26,6 +26,8 @@ export const api = {
   sharingSettings: () => invoke<SharingSnapshot>("sharing_settings"),
   setSharingSetting: (setting: SharingSetting, enabled: boolean) =>
     invoke<SharingSnapshot>("set_sharing_setting", { setting, enabled }),
+  setClipboardFiles: (enabled: boolean) => invoke<SharingSnapshot>("set_clipboard_files", { enabled }),
+  pastePeerFiles: () => invoke<number | null>("paste_peer_files"),
   peerDiagnostics: () => invoke<string>("peer_diagnostics"),
   lanPanel: () => invoke<LanPanel>("lan_panel"),
   requestPairing: (id: string) => invoke("request_pairing", { id }),

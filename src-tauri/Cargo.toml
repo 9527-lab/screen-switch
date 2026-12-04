@@ -19,6 +19,7 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-dialog = "2"
 window-vibrancy = "0.8"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
@@ -37,6 +38,7 @@ if-addrs = "0.14"
 rcgen = "0.13.2"
 snow = "0.10"
 arboard = { version = "3.6", default-features = false }
+tempfile = "3"
 
 [features]
 diagnostic = []
@@ -52,4 +54,7 @@ panic = "abort"
 name = "ddc-switcher"
 path = "src/main.rs"
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

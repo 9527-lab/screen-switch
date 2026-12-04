@@ -11,22 +11,11 @@ pub fn platform() -> &'static str {
     }
 }
 
-const LEGACY_DEFAULT_SHORTCUT: &str = "Cmd+Shift+ArrowRight";
-const WINDOWS_DEFAULT_SHORTCUT: &str = "Ctrl+Shift+ArrowRight";
-
 fn default_shortcut() -> String {
     if cfg!(target_os = "windows") {
-        WINDOWS_DEFAULT_SHORTCUT.into()
+        "Ctrl+Shift+ArrowRight".into()
     } else {
-        LEGACY_DEFAULT_SHORTCUT.into()
-    }
-}
-
-pub(crate) fn migrate_legacy_shortcut(shortcut: &mut String, is_windows: bool) {
-    // Older versions used the macOS default on all platforms. Don't rewrite
-    // shortcuts with other keys or modifiers.
-    if is_windows && shortcut == LEGACY_DEFAULT_SHORTCUT {
-        *shortcut = WINDOWS_DEFAULT_SHORTCUT.into();
+        "Cmd+Shift+ArrowRight".into()
     }
 }
 
@@ -95,7 +84,7 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{migrate_legacy_shortcut, Config};
+    use super::Config;
     use serde_json::json;
 
     #[test]
@@ -111,25 +100,13 @@ mod tests {
     }
 
     #[test]
-    fn migrates_only_the_old_windows_default() {
-        let mut old_default = "Cmd+Shift+ArrowRight".to_owned();
-        migrate_legacy_shortcut(&mut old_default, false);
-        assert_eq!(old_default, "Cmd+Shift+ArrowRight");
-        migrate_legacy_shortcut(&mut old_default, true);
-        assert_eq!(old_default, "Ctrl+Shift+ArrowRight");
-
-        let mut custom = "Ctrl+Alt+ArrowRight".to_owned();
-        migrate_legacy_shortcut(&mut custom, true);
-        assert_eq!(custom, "Ctrl+Alt+ArrowRight");
-    }
-
-    #[test]
     fn reads_existing_settings_and_round_trips_custom_labels() {
         let mut config: Config = serde_json::from_value(json!({
             "displayId": "display1", "localInput": 17, "peerInput": 15,
             "shortcut": "Cmd+Shift+ArrowRight"
         }))
         .unwrap();
+        assert_eq!(config.shortcut, "Cmd+Shift+ArrowRight");
         assert_eq!(config.local_input_label, None);
         config.local_input_label = Some("工作电脑".into());
         config.validate().unwrap();

@@ -1,5 +1,7 @@
 //! Paired-device data plane. Noise encrypts each connection; both parties sign
 //! its fresh transcript with the device key already trusted by the pairing.
+pub(crate) mod files;
+
 use crate::{
     commands::AppState,
     device::DeviceIdentity,
@@ -32,6 +34,8 @@ const DEADLINE: Duration = Duration::from_secs(4);
 pub struct Clipboard {
     // Serialize system clipboard writes with polling and track only a digest.
     seen: Mutex<Option<((uuid::Uuid, Option<uuid::Uuid>), [u8; 32])>>,
+    sending_files: tokio::sync::Mutex<()>,
+    pasting_files: tokio::sync::Mutex<()>,
 }
 
 impl Clipboard {
@@ -250,7 +254,7 @@ pub async fn run(app: AppHandle) {
         let app = app.clone();
         tokio::spawn(async move {
             let _slot = slot;
-            let _ = timeout(DEADLINE, serve(&app, stream)).await;
+            let _ = serve(&app, stream).await;
         });
     }
 }
@@ -265,15 +269,25 @@ async fn serve(app: &AppHandle, stream: TcpStream) -> Result<()> {
         .peer_binding
         .clone()
         .context("no pairing")?;
-    let mut channel = Channel::open(stream, &state.lan, &binding, false).await?;
-    let request = channel.read(MAX_CLIPBOARD + 1).await?;
+    let (mut channel, request) = timeout(DEADLINE, async {
+        let mut channel = Channel::open(stream, &state.lan, &binding, false).await?;
+        let request = channel.read(MAX_CLIPBOARD + 1).await?;
+        Ok::<_, anyhow::Error>((channel, request))
+    }).await??;
     let (&service, payload) = request.split_first().context("empty request")?;
+    if service == files::SERVICE && payload.is_empty() {
+        return files::serve(&state, &binding, &mut channel).await;
+    }
+    timeout(DEADLINE, serve_short(app, &state, &binding, &mut channel, service, payload)).await?
+}
+
+async fn serve_short(app: &AppHandle, state: &AppState, binding: &PeerBinding, channel: &mut Channel, service: u8, payload: &[u8]) -> Result<()> {
     let response = match service {
         DIAGNOSTICS if payload.is_empty() => {
             ensure!(authorized(
                 &state.lan,
                 &state.store.lock().await.value,
-                &binding,
+                binding,
                 service
             ));
             let dir = app.path().app_log_dir()?;
@@ -285,15 +299,16 @@ async fn serve(app: &AppHandle, stream: TcpStream) -> Result<()> {
         CLIPBOARD => {
             let text = std::str::from_utf8(payload)?.to_owned();
             let store = state.store.lock().await;
-            ensure!(authorized(&state.lan, &store.value, &binding, service));
+            ensure!(authorized(&state.lan, &store.value, binding, service));
             let clipboard = state.clipboard.clone();
+            let binding = binding.clone();
             tokio::task::spawn_blocking(move || clipboard.apply(&binding, &text)).await??;
             return channel.write(&[1]).await;
         }
         _ => anyhow::bail!("unknown service"),
     };
     let store = state.store.lock().await;
-    ensure!(authorized(&state.lan, &store.value, &binding, service));
+    ensure!(authorized(&state.lan, &store.value, binding, service));
     channel.write(&response).await
 }
 
@@ -307,6 +322,23 @@ mod tests {
         let result = Lan::new(DeviceIdentity::load_or_create(&path).unwrap()).unwrap();
         std::fs::remove_file(path).unwrap();
         result
+    }
+
+    pub(super) async fn connected_channels() -> (Channel, Channel) {
+        let a = device();
+        let b = device();
+        let mut ab = PeerBinding::new(b.local().clone());
+        let mut ba = PeerBinding::new(a.local().clone());
+        ab.pairing_id = Some(Uuid::new_v4());
+        ba.pairing_id = ab.pairing_id;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (client, server) = tokio::join!(async {
+            Channel::open(TcpStream::connect(address).await.unwrap(), &a, &ab, true).await
+        }, async {
+            Channel::open(listener.accept().await.unwrap().0, &b, &ba, false).await
+        });
+        (client.unwrap(), server.unwrap())
     }
 
     #[tokio::test]
@@ -349,11 +381,12 @@ mod tests {
     }
 
     #[test]
-    fn new_preferences_are_opt_in_for_logs_only() {
+    fn file_access_and_logs_are_opt_in() {
         let stored: crate::store::Stored = serde_json::from_str(r#"{"shareInput":false}"#).unwrap();
         assert!(enabled(stored.sharing, CLIPBOARD));
         assert!(stored.sharing.input);
         assert!(!enabled(stored.sharing, DIAGNOSTICS));
+        assert!(!stored.clipboard_files);
         assert!(!enabled(stored.sharing, 0));
     }
 }

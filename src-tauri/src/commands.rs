@@ -873,6 +873,8 @@ mod tests {
 #[serde(rename_all = "camelCase")]
 pub struct SharingSnapshot {
     local: crate::store::SharingSettings,
+    clipboard_files: bool,
+    can_paste_files: bool,
     logs_available: bool,
     peer_name: Option<String>,
 }
@@ -880,13 +882,26 @@ pub struct SharingSnapshot {
 async fn current_sharing(state: &AppState) -> SharingSnapshot {
     let store = state.store.lock().await;
     let binding = store.value.peer_binding.as_ref();
+    let peer = binding.and_then(|b| state.lan.peer_services(b)).map(|(_, settings)| settings);
     SharingSnapshot {
         local: store.value.sharing,
-        logs_available: store.value.sharing.diagnostics && binding
-            .and_then(|b| state.lan.peer_services(b))
-            .is_some_and(|(_, settings)| settings.diagnostics),
+        clipboard_files: store.value.clipboard_files,
+        can_paste_files: store.value.sharing.clipboard && peer.is_some_and(|settings| settings.clipboard),
+        logs_available: store.value.sharing.diagnostics && peer.is_some_and(|settings| settings.diagnostics),
         peer_name: binding.map(|b| b.peer.name.clone()),
     }
+}
+
+#[tauri::command]
+pub async fn set_clipboard_files(state: State<'_, AppState>, enabled: bool) -> Result<SharingSnapshot, String> {
+    state.store.lock().await.set_clipboard_files(enabled).map_err(|error| format!("{error:#}"))?;
+    Ok(current_sharing(&state).await)
+}
+
+#[tauri::command]
+pub async fn paste_peer_files(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Result<Option<usize>, String> {
+    if window.label() != "main" { return Err("invalid window".into()); }
+    crate::peer_services::files::paste(&state, window).await.map_err(|error| format!("{error:#}"))
 }
 
 #[tauri::command]

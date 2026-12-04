@@ -37,6 +37,8 @@ The LAN panel always shows the paired device, even if discovery no longer sees i
 
 After a successful DDC write, the computer whose video is **not** selected forwards its physical keyboard and mouse through the bundled Deskflow engine. The selected computer’s own keyboard and mouse still work natively. If the engine cannot establish the route, video remains switched and ScreenSwitch reports that only local input is available. The keyboard/mouse and plain-text clipboard switches are independent and default to on; a change on either paired computer updates the other, including after it reconnects. Diagnostics still require consent on both computers.
 
+**Clipboard files:** On the sender, enable **Allow peer to paste files** under **Settings → Device sharing**, then copy regular files in Finder or Explorer. On the receiver, select **Paste peer files…** under **LAN devices** on the Switch page and choose a destination folder. This uses the paired encrypted connection and streams files only after that action. It does not intercept system Paste. Both devices must be running this version with clipboard sharing enabled. A paste supports up to 32 regular files and 20 GiB total, without overwriting existing files.
+
 Discovery and notifications use IPv4 on the same LAN (UDP `48219`); allow ScreenSwitch under macOS **Privacy & Security → Local Network** and Windows firewall access on your **Private** network. Discovery is only advertised while the LAN panel is open. During the monitor's black-screen interval, an animation cannot be visible on that display. **Last switch target** is not a reading of the actual video input. Changes made on the monitor itself aren't detected.
 
 
@@ -149,6 +151,8 @@ ScreenSwitch 通过显示器的 **DDC/CI**（Display Data Channel / Command Inte
 局域网面板会一直显示已绑定设备，不依赖扫描结果。绿线表示对端最近有应答，红线表示离线。点击独立的「解除绑定」按钮可解绑；对端离线时，本机会保存解除操作并持续重试，直到对端完成解除并确认。在线状态和同步解绑要求两端更新到同一版本。
 
 DDC 写入成功后，由**没在显示画面的电脑**把物理键鼠通过内置 Deskflow 转发给当前画面的电脑。当前画面那台电脑自己的键鼠仍由系统直接处理。共享连接失败时保留画面切换结果，并提示使用当前画面那台电脑的键鼠。键鼠和纯文本剪切板开关相互独立、默认开启；配对后任一端改动都会同步到对端，对端离线时在重连后同步。诊断仍需两端分别开启。
+
+**剪切板文件：** 在发送端的「设置 → 设备间共享」开启「允许对端粘贴文件」，然后在 Finder 或资源管理器复制普通文件。接收端在切换页的「局域网设备」里点击「粘贴对端文件…」并选择目标文件夹，才通过配对加密连接分块传输。不会接管系统粘贴快捷键。两端都需更新且开启剪切板共享；一次最多 32 个普通文件、总计 20 GiB，不覆盖同名文件。
 
 发现和通知使用同一局域网的 IPv4（UDP `48219`），请允许 ScreenSwitch 访问 macOS **隐私与安全性 → 本地网络**，并允许它通过 Windows **专用网络**防火墙。仅在打开局域网设备面板时广播发现信息。显示器切换时的黑屏阶段看不到动画。**最近切换目标**不是实际画面状态；用显示器按键手动切换不会被应用检测到。
 

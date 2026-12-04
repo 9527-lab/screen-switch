@@ -30,6 +30,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::state,
             commands::scan_displays,
@@ -43,6 +44,8 @@ pub fn run() {
             commands::lan_panel,
             commands::sharing_settings,
             commands::set_sharing_setting,
+            commands::set_clipboard_files,
+            commands::paste_peer_files,
             commands::peer_diagnostics,
             commands::request_pairing,
             commands::confirm_pairing,

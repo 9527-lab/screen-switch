@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../services/api";
 import { useI18n } from "../services/i18n";
 import { PLATFORM_LABELS, type LanDevice, type LanPanel, type PairingSnapshot, type PeerBinding, type Side } from "../types";
@@ -33,9 +33,10 @@ function DeviceIcon({ device, caption, scanning }: { device?: LanDevice; caption
   </>;
 }
 
-export function PeerPairing({ pairing, panel, scanError, switching, unsavedMapping, onSwitch }: {
+export function PeerPairing({ pairing, panel, scanError, switching, unsavedMapping, onSwitch, pasteAction }: {
   pairing: PairingSnapshot | null; panel: LanPanel | null; scanError: string | null;
   switching: boolean; unsavedMapping: boolean; onSwitch: (side: Side) => void;
+  pasteAction?: ReactNode;
 }) {
   const { t } = useI18n();
   const [actionError, setActionError] = useState<string | null>(null);
@@ -102,6 +103,7 @@ export function PeerPairing({ pairing, panel, scanError, switching, unsavedMappi
       </div>
       {solo && scanning && <p className="lan-search-status hint" role="status">{t("lanSearching")}</p>}
       {binding && <div className="settings-actions">
+        {pasteAction}
         <GlassButton size="sm" disabled={busy || switching} aria-haspopup="dialog" onClick={() => {
           setActionError(null); setSelected(binding);
         }}>{t("lanUnbind")}</GlassButton>

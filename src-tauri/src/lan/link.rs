@@ -1,0 +1,209 @@
+//! Signed presence and durable unpairing for one specific pairing session.
+use super::{Lan, PeerBinding, SERVICE};
+use crate::device::DeviceIdentity;
+use anyhow::{ensure, Result};
+use serde::{Deserialize, Serialize};
+use std::{net::SocketAddr, time::Duration};
+use tokio::time::Instant;
+use uuid::Uuid;
+
+const ONLINE_FOR: Duration = Duration::from_secs(7);
+const REPLY_FOR: Duration = Duration::from_secs(4);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RevokedBinding {
+    pub binding: PeerBinding,
+    pub awaiting_ack: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Action {
+    Ping,
+    Pong,
+    Revoke,
+    Revoked,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct LinkMessage {
+    pub from: Uuid,
+    pub to: Uuid,
+    pub pairing_id: Option<Uuid>,
+    pub action: Action,
+    pub nonce: Uuid,
+}
+
+impl LinkMessage {
+    pub fn new(lan: &Lan, binding: &PeerBinding, action: Action, nonce: Uuid) -> Self {
+        Self {
+            from: lan.local().id,
+            to: binding.peer.id,
+            pairing_id: binding.pairing_id,
+            action,
+            nonce,
+        }
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(&(SERVICE, "link", self)).expect("serializable link message")
+    }
+
+    pub fn sign(&self, lan: &Lan) -> String {
+        lan.sign(&self.bytes())
+    }
+
+    pub fn addresses(&self, binding: &PeerBinding) -> bool {
+        self.from == binding.peer.id && self.pairing_id == binding.pairing_id
+    }
+
+    pub fn verify(&self, local: Uuid, binding: &PeerBinding, signature: &str) -> Result<()> {
+        ensure!(self.to == local && self.addresses(binding));
+        ensure!(match self.action {
+            Action::Ping | Action::Pong => !self.nonce.is_nil(),
+            Action::Revoke | Action::Revoked => self.nonce.is_nil(),
+        });
+        DeviceIdentity::verify(
+            &self.from.to_string(),
+            &binding.peer.public_key,
+            &self.bytes(),
+            signature,
+        )
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Presence {
+    binding: Option<PeerBinding>,
+    pending: Option<(Uuid, Instant)>,
+    last: Option<(SocketAddr, Instant)>,
+}
+
+impl Presence {
+    pub fn probe(&mut self, binding: &PeerBinding, now: Instant) -> Uuid {
+        if !self.matches(binding) {
+            self.binding = Some(binding.clone());
+            self.last = None;
+        }
+        let nonce = Uuid::new_v4();
+        self.pending = Some((nonce, now));
+        nonce
+    }
+
+    pub fn pong(&mut self, binding: &PeerBinding, nonce: Uuid, address: SocketAddr, now: Instant) {
+        if self.matches(binding)
+            && self
+                .pending
+                .is_some_and(|(sent, at)| sent == nonce && now.duration_since(at) < REPLY_FOR)
+        {
+            self.pending = None;
+            self.last = Some((address, now));
+        }
+    }
+
+    fn matches(&self, binding: &PeerBinding) -> bool {
+        self.binding
+            .as_ref()
+            .is_some_and(|current| current.same_pairing(binding))
+    }
+
+    pub fn address(&self, binding: &PeerBinding) -> Option<SocketAddr> {
+        if self.matches(binding) {
+            self.last.map(|(address, _)| address)
+        } else {
+            None
+        }
+    }
+
+    pub fn online(&self, binding: &PeerBinding, now: Instant) -> bool {
+        self.matches(binding)
+            && self
+                .last
+                .is_some_and(|(_, at)| now.duration_since(at) < ONLINE_FOR)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{lan::tests::pair, store::Store};
+
+    #[test]
+    fn presence_requires_a_matching_fresh_pong_and_expires_without_discovery() {
+        let (a, b, mut a_binding, mut b_binding) = pair();
+        let pairing = Uuid::new_v4();
+        a_binding.pairing_id = Some(pairing);
+        b_binding.pairing_id = Some(pairing);
+        let mut presence = Presence::default();
+        let now = Instant::now();
+        let addr = SocketAddr::from(([127, 0, 0, 1], 48219));
+        let nonce = presence.probe(&a_binding, now);
+        let pong = LinkMessage::new(&b, &b_binding, Action::Pong, nonce);
+        let signature = pong.sign(&b);
+        assert!(pong.verify(a.local().id, &a_binding, &signature).is_ok());
+        assert!(pong
+            .verify(a.local().id, &a_binding, &pong.sign(&a))
+            .is_err());
+        presence.pong(&a_binding, Uuid::new_v4(), addr, now);
+        assert!(!presence.online(&a_binding, now));
+        presence.pong(&a_binding, nonce, addr, now + REPLY_FOR);
+        assert!(!presence.online(&a_binding, now + REPLY_FOR));
+        let now = now + REPLY_FOR;
+        let nonce = presence.probe(&a_binding, now);
+        presence.pong(&a_binding, nonce, addr, now);
+        assert!(presence.online(&a_binding, now));
+        presence.pong(&a_binding, nonce, addr, now + ONLINE_FOR);
+        assert!(!presence.online(&a_binding, now + ONLINE_FOR));
+        a_binding.pairing_id = Some(Uuid::new_v4());
+        assert!(!presence.online(&a_binding, now));
+    }
+
+    #[test]
+    fn offline_unpair_survives_restarts_and_ack_cannot_revoke_a_new_pairing() {
+        let (a, b, mut a_binding, mut b_binding) = pair();
+        let pairing = Uuid::new_v4();
+        a_binding.pairing_id = Some(pairing);
+        b_binding.pairing_id = Some(pairing);
+        let dir = std::env::temp_dir().join(format!("screenswitch-unbind-{}", Uuid::new_v4()));
+        let (a_dir, b_dir) = (dir.join("a"), dir.join("b"));
+        let mut left = Store::load(a_dir.clone()).unwrap();
+        let mut right = Store::load(b_dir.clone()).unwrap();
+        left.value.peer_binding = Some(a_binding.clone());
+        left.value.share_input = true;
+        right.value.peer_binding = Some(b_binding.clone());
+        right.value.share_input = true;
+        right.save().unwrap();
+        assert!(left.save_revocation(a_binding.clone(), true).unwrap());
+        let mut left = Store::load(a_dir.clone()).unwrap();
+        assert!(left.value.peer_binding.is_none());
+        assert!(!left.value.share_input);
+        let entry = &left.value.revoked_bindings[0];
+        assert!(entry.awaiting_ack);
+        let revoke = LinkMessage::new(&a, &entry.binding, Action::Revoke, Uuid::nil());
+        let sig = revoke.sign(&a);
+        let mut right = Store::load(b_dir.clone()).unwrap();
+        let old = right.value.peer_binding.clone().unwrap();
+        assert!(revoke.verify(b.local().id, &old, &sig).is_ok());
+        let mut new = old.clone();
+        new.pairing_id = Some(Uuid::new_v4());
+        assert!(revoke.verify(b.local().id, &new, &sig).is_err());
+        assert!(right.save_revocation(old, false).unwrap());
+        let right = Store::load(b_dir.clone()).unwrap();
+        assert!(right.value.peer_binding.is_none());
+        assert!(!right.value.share_input);
+        let receipt = &right.value.revoked_bindings[0].binding;
+        assert!(revoke.verify(b.local().id, receipt, &sig).is_ok());
+        let ack = LinkMessage::new(&b, receipt, Action::Revoked, Uuid::nil());
+        let sig = ack.sign(&b);
+        assert!(ack.verify(a.local().id, &a_binding, &sig).is_ok());
+        assert!(left.confirm_revocation(&a_binding).unwrap());
+        let left = Store::load(a_dir.clone()).unwrap();
+        assert!(!left.value.revoked_bindings[0].awaiting_ack);
+        for path in [a_dir, b_dir] {
+            std::fs::remove_file(path.join("settings.json")).unwrap();
+            std::fs::remove_dir(path).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+}

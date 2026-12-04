@@ -25,7 +25,7 @@ export const api = {
   requestPairing: (id: string) => invoke("request_pairing", { id }),
   confirmPairing: (id: string) => invoke("confirm_pairing", { id }),
   cancelPairing: (id: string) => invoke("cancel_pairing", { id }),
-  unbindPeer: () => invoke("unbind_peer"),
+  unbindPeer: (peerId: string, pairingId: string | null) => invoke("unbind_peer", { peerId, pairingId }),
   setLocale: (locale: string) => invoke<string>("set_locale", { locale }),
   setShortcutPaused: (paused: boolean) =>
     invoke<boolean>("set_shortcut_paused", { paused }),

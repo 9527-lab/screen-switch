@@ -51,12 +51,16 @@ export interface LanPending {
 }
 
 export interface LanPanel {
+  onlinePeer: string | null;
+  onlinePairing: string | null;
+  unbindPending: boolean;
   devices: LanDevice[];
   pending: LanPending | null;
   issue: "bound" | "cancelled" | "expired" | "save" | null;
 }
 
 export interface PeerBinding {
+  pairingId: string | null;
   peer: LanDevice;
 }
 

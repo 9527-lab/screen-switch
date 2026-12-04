@@ -301,38 +301,8 @@ export default function App() {
         <div className="content-scroll">
           {view === "main" ? (
             <>
-              <GlassCard title={t("quickTitle")}>
-                {binding ? (
-                  <>
-                    <p className="hint">{t("quickHint")}</p>
-                    {unsavedMapping && <p className="hint">{t("quickSavedOnly")}</p>}
-                    <div className="quick-switch">
-                      <SwitchButton
-                        title={pairing?.local.name ?? t("switchLocal")}
-                        subtitle={`${t("switchLocal")} · ${savedLocalLabel}`}
-                        icon={<DesktopIcon size={22} />}
-                        active={lastTarget === "local"}
-                        disabled={switching || saving}
-                        onSwitch={() => void switchSide("local")}
-                      />
-                      <SwitchButton
-                        title={binding.peer.name}
-                        subtitle={t("quickChecksPeer")}
-                        icon={<LaptopIcon size={22} />}
-                        active={lastTarget === "peer"}
-                        disabled={switching || saving}
-                        onSwitch={() => void switchSide("peer")}
-                      />
-                    </div>
-                    {lastTarget && <p className="hint" role="status">{t("lanUnconfirmed")}</p>}
-                  </>
-                ) : <p className="hint">{t("quickBindHint")}</p>}
-                <p className="hint">{t("quickDisplayOnly")}</p>
-              </GlassCard>
-              <PeerPairing pairing={pairing} />
-
               <GlassCard
-                title={t("displayTitle")}
+                title={t("displaySetupTitle")}
                 action={
                   <GlassButton size="sm" onClick={scan} disabled={scanning || detecting}>
                     <RefreshIcon size={13} />
@@ -366,9 +336,7 @@ export default function App() {
                 )}
 
                 {detection?.recommended && <p className="hint">{t("autoDetected")}</p>}
-              </GlassCard>
 
-              <GlassCard title={t("inputTitle")}>
                 <GlassField label={t("localInput")}>
                   <SourcePicker draft={localSource} sources={sources} onChange={setLocalSource} sideLabel={t("localInput")} disabled={detecting} />
                 </GlassField>
@@ -379,8 +347,35 @@ export default function App() {
                   </GlassButton>
                 </div>
               </GlassCard>
-
-
+              <PeerPairing pairing={pairing} />
+              <GlassCard title={t("quickTitle")}>
+                {binding ? (
+                  <>
+                    <p className="hint">{t("quickHint")}</p>
+                    {unsavedMapping && <p className="hint">{t("quickSavedOnly")}</p>}
+                    <div className="quick-switch">
+                      <SwitchButton
+                        title={pairing?.local.name ?? t("switchLocal")}
+                        subtitle={`${t("switchLocal")} · ${savedLocalLabel}`}
+                        icon={<DesktopIcon size={22} />}
+                        active={lastTarget === "local"}
+                        disabled={switching || saving}
+                        onSwitch={() => void switchSide("local")}
+                      />
+                      <SwitchButton
+                        title={binding.peer.name}
+                        subtitle={t("quickChecksPeer")}
+                        icon={<LaptopIcon size={22} />}
+                        active={lastTarget === "peer"}
+                        disabled={switching || saving}
+                        onSwitch={() => void switchSide("peer")}
+                      />
+                    </div>
+                    {lastTarget && <p className="hint" role="status">{t("lanUnconfirmed")}</p>}
+                  </>
+                ) : <p className="hint">{t("quickBindHint")}</p>}
+                <p className="hint">{t("quickDisplayOnly")}</p>
+              </GlassCard>
             </>
           ) : (
             <>

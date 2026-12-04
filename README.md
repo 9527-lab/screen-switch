@@ -33,6 +33,8 @@ ScreenSwitch talks to the display's **DDC/CI** (Display Data Channel / Command I
 2. On each computer, select the shared display and save **only the input this computer is connected to** (for example, DP 1 on the Mac, HDMI 1 on Windows). Choose **Custom…** to enter a decimal (`17`) or hexadecimal (`0x11`) code and an optional label.
 3. Use **Quick Switch**, the tray, or the global shortcut. ScreenSwitch checks the paired computer and its saved input before issuing a monitor command. If either input is missing, the app identifies which computer to configure without switching the monitor. Saving an input does not require pairing again. An unavailable peer or conflicting inputs also block switching.
 
+The LAN panel always shows the paired device, even if discovery no longer sees it. A green line means the paired app responded recently; a red one means it is offline. Click the paired device to unpair. If it is offline, the local change is saved and retried until the other app acknowledges it. Update both devices to the same version for presence and synchronized unpairing.
+
 By default ScreenSwitch switches video only. The paired input-sharing preview uses a Mac as the physical keyboard/mouse host and a Windows PC as the receiver. Enable it in the ScreenSwitch tray menu on both devices; the switch is blocked unless input routing is acknowledged.
 
 Discovery and notifications use IPv4 on the same LAN (UDP `48219`); allow ScreenSwitch under macOS **Privacy & Security → Local Network** and Windows firewall access on your **Private** network. Discovery is only advertised while the LAN panel is open. During the monitor's black-screen interval, an animation cannot be visible on that display. **Last switch target** is not a reading of the actual video input. Changes made on the monitor itself aren't detected.
@@ -143,6 +145,8 @@ ScreenSwitch 通过显示器的 **DDC/CI**（Display Data Channel / Command Inte
 1. 在同一局域网内的两台电脑上运行兼容版本的 ScreenSwitch，打开 **切换 → 局域网设备**，选择对端设备，并在两端确认相同的四位配对码。可以先绑定，不必先设置信号源。两端升级后会保留已有的双向绑定；旧版局域网协议不能与新版互切。
 2. 两台电脑分别选择共享的显示器，只保存**本机实际连接的输入端口**（例如 Mac 填 DP 1、Windows 填 HDMI 1）。选择「自定义…」可填写十进制（如 `17`）或十六进制（如 `0x11`）代码及可选名称。
 3. 通过**快速切换**、托盘或全局快捷键切换。ScreenSwitch 会先检查绑定设备和两端保存的输入源。缺少信号源时会提示在哪台电脑配置，不会发送显示器切换指令；补好后不必重新绑定。对端不在线或端口冲突也不会切换。
+
+局域网面板会一直显示已绑定设备，不依赖扫描结果。绿线表示对端最近有应答，红线表示离线。点击已绑定设备可解除绑定；对端离线时，本机会保存解除操作并持续重试，直到对端完成解除并确认。在线状态和同步解绑要求两端更新到同一版本。
 
 默认仅切换画面。键鼠共享预览可从托盘开启：当前由 Mac 提供物理键鼠、Windows 接收，两端都必须开启；确认键鼠路由后才提交显示器输入切换。
 

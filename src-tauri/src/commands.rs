@@ -170,7 +170,15 @@ pub async fn lan_panel(app: AppHandle, state: State<'_, AppState>) -> Result<Pan
             .map_err(|error| format!("{error:#}"))?;
     }
     let store = state.store.lock().await;
-    Ok(state.lan.panel(visible, store.value.peer_binding.as_ref()))
+    Ok(state.lan.panel(
+        visible,
+        store.value.peer_binding.as_ref(),
+        store
+            .value
+            .revoked_bindings
+            .iter()
+            .any(|entry| entry.awaiting_ack),
+    ))
 }
 
 #[tauri::command]
@@ -211,27 +219,95 @@ pub async fn finish_pairing(app: &AppHandle, state: &AppState) {
 }
 
 #[tauri::command]
-pub async fn unbind_peer(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn unbind_peer(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    peer_id: Uuid,
+    pairing_id: Option<Uuid>,
+) -> Result<(), String> {
     let _access = state.ddc_access.lock().await;
     {
         let mut store = state.store.lock().await;
-        let previous = store.value.clone();
-        store.value.peer_binding = None;
-        store.value.share_input = false;
-        if let Err(error) = store.save() {
-            store.value = previous;
-            return Err(format!("{error:#}"));
-        }
+        let binding = store
+            .value
+            .peer_binding
+            .clone()
+            .filter(|binding| binding.peer.id == peer_id && binding.pairing_id == pairing_id)
+            .ok_or("当前绑定已变更 / The pairing has changed")?;
+        store
+            .save_revocation(state.lan.last_known_binding(binding), true)
+            .map_err(|error| format!("{error:#}"))?;
     }
-    tracing::info!(target: "screenswitch", event = "pairing_removed");
+    tracing::info!(target: "screenswitch", event = "pairing_removed", sync = "queued");
+    clear_pairing_runtime(&app, &state).await;
+    Ok(())
+}
+
+// The receiver retries if DDC is busy. Never stall the LAN listener while a
+// switch is waiting on its peer, and only acknowledge after persistence.
+pub(crate) async fn apply_peer_unbind(
+    app: &AppHandle,
+    state: &AppState,
+    binding: &PeerBinding,
+) -> bool {
+    let Ok(_access) = state.ddc_access.try_lock() else {
+        return false;
+    };
+    let was_active = {
+        let mut store = state.store.lock().await;
+        if store
+            .value
+            .revoked_bindings
+            .iter()
+            .any(|entry| entry.binding.same_pairing(binding))
+        {
+            return true;
+        }
+        let active = store
+            .value
+            .peer_binding
+            .as_ref()
+            .is_some_and(|current| current.same_pairing(binding));
+        let matching_pending = state
+            .lan
+            .pending_binding(binding.peer.id, binding.pairing_id)
+            .is_some_and(|current| current.same_pairing(binding));
+        if !active && !matching_pending {
+            return false;
+        }
+        match store.save_revocation(binding.clone(), false) {
+            Ok(active) => active,
+            Err(_) => {
+                tracing::warn!(target: "screenswitch", event = "pairing_remote_remove_save_failed");
+                return false;
+            }
+        }
+    };
+    if was_active {
+        clear_pairing_runtime(app, state).await;
+    } else if let Some(id) = binding.pairing_id {
+        state.lan.cancel(Some(id)).await;
+    }
+    tracing::info!(target: "screenswitch", event = "pairing_removed", sync = "received");
+    true
+}
+
+pub(crate) async fn acknowledge_unbind(state: &AppState, binding: &PeerBinding) {
+    match state.store.lock().await.confirm_revocation(binding) {
+        Ok(true) => tracing::info!(target: "screenswitch", event = "pairing_remove_acknowledged"),
+        Ok(false) => {}
+        Err(_) => tracing::warn!(target: "screenswitch", event = "pairing_remove_ack_save_failed"),
+    }
+}
+
+async fn clear_pairing_runtime(app: &AppHandle, state: &AppState) {
     state.sharing.stop().await;
     let locale = state.store.lock().await.value.locale.clone();
-    crate::desktop::refresh_tray_menu(&app, &locale, false);
+    crate::desktop::refresh_tray_menu(app, &locale, false);
     state.lan.cancel(None).await;
     *state.targets.lock().await = SwitchTargets::default();
-    hide_switch_overlay(&app, &state, None).await;
-    publish_pairing(&app, &state).await;
-    Ok(())
+    hide_switch_overlay(app, state, None).await;
+    publish_pairing(app, state).await;
 }
 
 pub async fn receive_lan_notice(

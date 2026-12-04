@@ -253,43 +253,64 @@ input {
   gap: 10px;
 }
 
-.lan-binding {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  justify-content: space-between;
-}
-
-.lan-radar {
-  position: relative;
+.lan-map {
   display: grid;
-  place-items: center;
-  height: 102px;
-  overflow: hidden;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  position: relative;
   isolation: isolate;
+  min-height: 112px;
 }
 
-.lan-radar__ring {
+.lan-map .lan-map__node {
+  position: relative;
+  align-self: start;
+  padding: 8px;
+  border: 1px solid transparent;
+  text-align: center;
+}
+
+.lan-map__node--placeholder { color: var(--text-secondary); }
+.lan-map__signal { display: none; }
+.lan-map__signal--scanning {
+  display: block;
   position: absolute;
-  z-index: -1;
-  width: 52px;
-  height: 52px;
+  inset: 9px auto auto calc(50% - 23px);
+  width: 46px;
+  height: 46px;
   border: 1px solid color-mix(in srgb, var(--accent), transparent 42%);
   border-radius: 50%;
-  animation: lan-pulse 3s ease-out infinite;
-  opacity: 0;
+  animation: lan-pulse 2.6s ease-out infinite;
+  pointer-events: none;
 }
-
-.lan-radar__ring:nth-child(2) { animation-delay: 1s; }
-.lan-radar__ring:nth-child(3) { animation-delay: 2s; }
 
 @keyframes lan-pulse {
-  from { opacity: 0.65; transform: scale(1); }
-  to { opacity: 0; transform: scale(1.95); }
+  from { opacity: 0.55; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.65); }
 }
 
-.lan-radar__label { text-align: center; overflow-wrap: anywhere; }
+.lan-link {
+  position: absolute;
+  z-index: -1;
+  inset-inline: calc(25% + 23px);
+  top: 31px;
+  height: 3px;
+  border-radius: 4px;
+  background: var(--lan-link-color);
+}
+
+.lan-link--online, .lan-status--online { --lan-link-color: var(--green); }
+.lan-link--offline, .lan-status--offline { --lan-link-color: var(--danger); }
+.lan-status { font-size: 11px; color: var(--text-primary); }
+.lan-status::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 4px;
+  border-radius: 50%;
+  vertical-align: 1px;
+  background: var(--lan-link-color);
+}
 
 .lan-devices {
   display: grid;
@@ -340,16 +361,31 @@ input {
   color: var(--accent-strong);
 }
 
+.lan-avatar.lan-avatar--placeholder {
+  color: var(--text-secondary);
+  background: transparent;
+  border-color: var(--glass-border-strong);
+  border-style: dashed;
+}
+
 .lan-avatar svg { width: 23px; height: 23px; }
 .lan-platform { font-size: 11px; color: var(--text-secondary); }
 .lan-name { font-size: 12px; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
-.lan-pending {
-  display: grid;
-  grid-template-columns: minmax(52px, 76px) minmax(0, 1fr);
-  gap: 10px;
-  align-items: start;
+.lan-dialog {
+  width: min(360px, calc(100% - 36px));
+  padding: 20px;
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-card);
+  background: var(--surface-primary);
+  color: var(--text-primary);
+  box-shadow: 0 12px 36px var(--shadow-color);
 }
+
+.lan-dialog::backdrop { background: rgba(0, 0, 0, 0.42); }
+.lan-dialog h2 { margin: 0 0 10px; font-size: 16px; }
+.lan-dialog__peer { display: block; margin-bottom: 6px; overflow-wrap: anywhere; }
+.lan-dialog .settings-actions { justify-content: flex-end; margin-top: 16px; }
 
 .lan-pending__details { display: grid; gap: 6px; overflow-wrap: anywhere; }
 
@@ -360,7 +396,7 @@ input {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lan-radar__ring, .lan-device--button { animation: none; }
+  .lan-map__signal, .lan-device--button { animation: none; }
 }
 
 .switch-tile {

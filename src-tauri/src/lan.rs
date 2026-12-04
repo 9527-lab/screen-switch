@@ -1,5 +1,6 @@
 //! Opt-in discovery, mutual pairing, and signed switch coordination. Only a
 //! local switch action can issue a DDC write. Pairing is independent of DDC.
+mod link;
 mod pairing;
 
 use crate::{
@@ -9,6 +10,8 @@ use crate::{
     model::Config,
 };
 use anyhow::{ensure, Context, Result};
+pub(crate) use link::RevokedBinding;
+use link::{Action, LinkMessage, Presence};
 pub use pairing::{Issue, Pending};
 use pairing::{Message, Room, Step};
 use serde::{Deserialize, Serialize};
@@ -87,6 +90,8 @@ impl Port {
 #[serde(rename_all = "camelCase")]
 pub struct PeerBinding {
     pub peer: LanDevice,
+    #[serde(default)]
+    pub pairing_id: Option<Uuid>,
     // Old installations can keep their mutually verified device identity. The
     // old input fields are ignored; the live v2 peer supplies its own input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,9 +99,14 @@ pub struct PeerBinding {
 }
 
 impl PeerBinding {
+    pub(crate) fn same_pairing(&self, other: &Self) -> bool {
+        self.pairing_id == other.pairing_id && self.peer.same_identity(&other.peer)
+    }
+
     pub fn new(peer: LanDevice) -> Self {
         Self {
             peer,
+            pairing_id: None,
             last_address: None,
         }
     }
@@ -124,6 +134,10 @@ enum Packet {
     },
     Notice {
         notice: Notice,
+        signature: String,
+    },
+    Link {
+        message: LinkMessage,
         signature: String,
     },
     Pair {
@@ -251,6 +265,7 @@ pub struct Lan {
     listener: OnceCell<std::sync::Arc<UdpSocket>>,
     input_listener: OnceCell<()>,
     discovery: Mutex<Discovery>,
+    presence: Mutex<Presence>,
     room: Mutex<Room>,
     replay: Mutex<ReplayGuard>,
 }
@@ -304,6 +319,7 @@ impl Lan {
             listener: OnceCell::new(),
             input_listener: OnceCell::new(),
             discovery: Mutex::default(),
+            presence: Mutex::default(),
             room: Mutex::default(),
             replay: Mutex::default(),
         })
@@ -347,7 +363,12 @@ impl Lan {
             .map(|_| ())
     }
 
-    pub fn panel(&self, visible: bool, binding: Option<&PeerBinding>) -> Panel {
+    pub fn panel(
+        &self,
+        visible: bool,
+        binding: Option<&PeerBinding>,
+        unbind_pending: bool,
+    ) -> Panel {
         let now = Instant::now();
         let mut discovery = self.discovery.lock().unwrap();
         if visible {
@@ -356,7 +377,11 @@ impl Lan {
         discovery.prune(now);
         let mut room = self.room.lock().unwrap();
         room.expire(now);
+        let online = binding.filter(|binding| self.presence.lock().unwrap().online(binding, now));
         Panel {
+            online_peer: online.map(|binding| binding.peer.id),
+            online_pairing: online.and_then(|binding| binding.pairing_id),
+            unbind_pending,
             devices: discovery
                 .peers
                 .values()
@@ -365,6 +390,83 @@ impl Lan {
                 .collect(),
             pending: room.pending(),
             issue: room.issue,
+        }
+    }
+
+    pub(crate) fn last_known_binding(&self, mut binding: PeerBinding) -> PeerBinding {
+        if let Some(address) = self.presence.lock().unwrap().address(&binding) {
+            binding.last_address = Some(address);
+        }
+        binding
+    }
+
+    pub(crate) fn pending_binding(
+        &self,
+        peer: Uuid,
+        pairing_id: Option<Uuid>,
+    ) -> Option<PeerBinding> {
+        self.room.lock().unwrap().matching_binding(peer, pairing_id)
+    }
+
+    fn link_packet(&self, binding: &PeerBinding, action: Action, nonce: Uuid) -> Packet {
+        let message = LinkMessage::new(self, binding, action, nonce);
+        let signature = message.sign(self);
+        Packet::Link { message, signature }
+    }
+
+    async fn send_link_updates(&self, socket: &UdpSocket, state: &AppState, now: Instant) {
+        let (binding, outbox) = {
+            let store = state.store.lock().await;
+            (
+                store.value.peer_binding.clone(),
+                store
+                    .value
+                    .revoked_bindings
+                    .iter()
+                    .filter(|entry| entry.awaiting_ack)
+                    .map(|entry| entry.binding.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        if binding.is_none() && outbox.is_empty() {
+            return;
+        }
+        let broadcasts = tokio::task::spawn_blocking(broadcast_addresses)
+            .await
+            .unwrap_or_else(|_| vec![BROADCAST.into()]);
+        for (binding, action) in binding
+            .into_iter()
+            .map(|b| (b, Action::Ping))
+            .chain(outbox.into_iter().map(|b| (b, Action::Revoke)))
+        {
+            let nonce = if action == Action::Ping {
+                self.presence.lock().unwrap().probe(&binding, now)
+            } else {
+                Uuid::nil()
+            };
+            let binding = self.last_known_binding(binding);
+            let discovered = self
+                .discovery
+                .lock()
+                .unwrap()
+                .peers
+                .get(&binding.peer.id)
+                .filter(|entry| {
+                    binding.peer.same_identity(&entry.device)
+                        && now.duration_since(entry.seen) < DEVICE_TTL
+                })
+                .map(|entry| entry.address);
+            let destinations = binding
+                .last_address
+                .into_iter()
+                .chain(discovered)
+                .chain(broadcasts.iter().copied())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            if let Ok(bytes) = packet_bytes(self.link_packet(&binding, action, nonce)) {
+                send_probe(socket, &bytes, &destinations).await;
+            }
         }
     }
 
@@ -607,6 +709,9 @@ fn broadcast_addresses() -> Vec<SocketAddr> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Panel {
+    online_peer: Option<Uuid>,
+    online_pairing: Option<Uuid>,
+    unbind_pending: bool,
     devices: Vec<LanDevice>,
     pending: Option<Pending>,
     issue: Option<Issue>,
@@ -722,6 +827,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
     let lan = &state.lan;
     let mut interval = tokio::time::interval(TICK_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut next_link = Instant::now();
     let mut bytes = [0; MAX_PACKET + 1];
     loop {
         let (size, address) = tokio::select! {
@@ -741,6 +847,10 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 };
                 if save { commands::finish_pairing(&app, &state).await; }
                 for (message, address) in frames { lan.send_pair(&socket, message, address).await; }
+                if now >= next_link {
+                    next_link = now + BEACON_INTERVAL;
+                    lan.send_link_updates(&socket, &state, now).await;
+                }
                 continue;
             }
             result = socket.recv_from(&mut bytes) => match result {
@@ -782,6 +892,12 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 let peer = message.from.id;
                 let reply = {
                     let store = state.store.lock().await;
+                    if store.value.revoked_bindings.iter().any(|entry| {
+                        entry.binding.pairing_id == Some(id)
+                            && entry.binding.peer.same_identity(&message.from)
+                    }) {
+                        continue;
+                    }
                     lan.room.lock().unwrap().receive(
                         lan.local(),
                         message,
@@ -798,6 +914,74 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         address,
                     )
                     .await;
+                }
+            }
+            Packet::Link { message, signature } => {
+                if message.to != lan.device.id {
+                    continue;
+                }
+                let binding = {
+                    let store = state.store.lock().await;
+                    let active = store
+                        .value
+                        .peer_binding
+                        .as_ref()
+                        .filter(|b| message.addresses(b));
+                    let revoked = store
+                        .value
+                        .revoked_bindings
+                        .iter()
+                        .find(|entry| message.addresses(&entry.binding));
+                    match message.action {
+                        Action::Ping | Action::Pong => active.cloned(),
+                        Action::Revoke => active
+                            .cloned()
+                            .or_else(|| revoked.map(|entry| entry.binding.clone()))
+                            .or_else(|| lan.pending_binding(message.from, message.pairing_id)),
+                        Action::Revoked => revoked
+                            .filter(|entry| entry.awaiting_ack)
+                            .map(|entry| entry.binding.clone()),
+                    }
+                };
+                let Some(binding) = binding else {
+                    continue;
+                };
+                if message.verify(lan.device.id, &binding, &signature).is_err() {
+                    continue;
+                }
+                match message.action {
+                    Action::Ping => {
+                        send_packet(
+                            &socket,
+                            lan.link_packet(&binding, Action::Pong, message.nonce),
+                            address,
+                        )
+                        .await
+                    }
+                    Action::Pong => lan.presence.lock().unwrap().pong(
+                        &binding,
+                        message.nonce,
+                        address,
+                        Instant::now(),
+                    ),
+                    Action::Revoke => {
+                        let app = app.clone();
+                        let socket = socket.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let state = app.state::<AppState>();
+                            if commands::apply_peer_unbind(&app, &state, &binding).await {
+                                send_packet(
+                                    &socket,
+                                    state
+                                        .lan
+                                        .link_packet(&binding, Action::Revoked, Uuid::nil()),
+                                    address,
+                                )
+                                .await;
+                            }
+                        });
+                    }
+                    Action::Revoked => commands::acknowledge_unbind(&state, &binding).await,
                 }
             }
             Packet::Notice { notice, signature } => {
@@ -863,7 +1047,7 @@ mod tests {
         Lan::new(identity).unwrap()
     }
 
-    fn pair() -> (Lan, Lan, PeerBinding, PeerBinding) {
+    pub(super) fn pair() -> (Lan, Lan, PeerBinding, PeerBinding) {
         let a = device();
         let b = device();
         let a_binding = PeerBinding::new(b.local().clone());

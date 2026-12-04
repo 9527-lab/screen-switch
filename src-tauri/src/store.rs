@@ -1,4 +1,8 @@
-use crate::{ddc::Profile, lan::PeerBinding, model::Config};
+use crate::{
+    ddc::Profile,
+    lan::{PeerBinding, RevokedBinding},
+    model::Config,
+};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -14,6 +18,7 @@ pub struct Stored {
     pub profiles: Vec<Profile>,
     pub peer_binding: Option<PeerBinding>,
     pub share_input: bool,
+    pub(crate) revoked_bindings: Vec<RevokedBinding>,
     #[serde(default = "default_locale")]
     pub locale: String,
 }
@@ -30,6 +35,7 @@ impl Default for Stored {
             profiles: vec![],
             peer_binding: None,
             share_input: false,
+            revoked_bindings: vec![],
             locale: default_locale(),
         }
     }
@@ -57,6 +63,49 @@ impl Store {
     pub fn save(&self) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(&self.value).context("无法序列化配置")?;
         atomic_write(&self.directory.join("settings.json"), &bytes)
+    }
+
+    pub(crate) fn save_revocation(
+        &mut self,
+        binding: PeerBinding,
+        awaiting_ack: bool,
+    ) -> Result<bool> {
+        let was_active = self
+            .value
+            .peer_binding
+            .as_ref()
+            .is_some_and(|current| current.same_pairing(&binding));
+        let previous = self.value.clone();
+        if was_active {
+            self.value.peer_binding = None;
+            self.value.share_input = false;
+        }
+        self.value.revoked_bindings.push(RevokedBinding {
+            binding,
+            awaiting_ack,
+        });
+        if let Err(error) = self.save() {
+            self.value = previous;
+            return Err(error);
+        }
+        Ok(was_active)
+    }
+
+    pub(crate) fn confirm_revocation(&mut self, binding: &PeerBinding) -> Result<bool> {
+        let Some(index) = self
+            .value
+            .revoked_bindings
+            .iter()
+            .position(|entry| entry.awaiting_ack && entry.binding.same_pairing(binding))
+        else {
+            return Ok(false);
+        };
+        self.value.revoked_bindings[index].awaiting_ack = false;
+        if let Err(error) = self.save() {
+            self.value.revoked_bindings[index].awaiting_ack = true;
+            return Err(error);
+        }
+        Ok(true)
     }
 
     pub fn profile_for(&self, identity: &str) -> Option<&Profile> {

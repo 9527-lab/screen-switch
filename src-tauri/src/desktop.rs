@@ -71,7 +71,9 @@ pub fn run() {
             let lan = Lan::new(DeviceIdentity::load_or_create(
                 &data_dir.join("device.json"),
             )?)?;
-            let paired = store.value.peer_binding.is_some();
+            // Keep answering retries even if we restarted after sending an ACK.
+            let listen_for_peers = store.value.peer_binding.is_some()
+                || !store.value.revoked_bindings.is_empty();
             let share_input = store.value.share_input;
             let initial_shortcut = store.value.config.shortcut.clone();
             let locale = store.value.locale.clone();
@@ -117,7 +119,7 @@ pub fn run() {
             let _ = overlay.set_ignore_cursor_events(true);
             apply_vibrancy(&overlay);
 
-            if paired {
+            if listen_for_peers {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let state = handle.state::<AppState>();

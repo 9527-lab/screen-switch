@@ -51,7 +51,10 @@ impl Message {
     }
 
     fn bytes(&self) -> Vec<u8> {
-        serde_json::to_vec(&(SERVICE, "pair", self)).expect("serializable pairing message")
+        // Only pair with versions that persist the shared session ID. Existing
+        // legacy bindings can still use their stored identity on both sides.
+        serde_json::to_vec(&(SERVICE, "pair-with-unbind", self))
+            .expect("serializable pairing message")
     }
 
     pub(super) fn sign(&self, identity: &DeviceIdentity) -> String {
@@ -111,6 +114,7 @@ fn commit(id: Uuid, salt: Uuid) -> [u8; 32] {
 impl Session {
     fn new(id: Uuid, mut binding: PeerBinding, address: SocketAddr, now: Instant) -> Self {
         binding.last_address = Some(address);
+        binding.pairing_id = Some(id);
         Self {
             id,
             binding,
@@ -245,6 +249,17 @@ impl Room {
         }
         let session = self.close(now, None)?;
         Some((session.id, session.binding.peer.id, session.address))
+    }
+
+    pub(super) fn matching_binding(
+        &self,
+        peer: Uuid,
+        pairing_id: Option<Uuid>,
+    ) -> Option<PeerBinding> {
+        self.active
+            .as_ref()
+            .filter(|s| s.binding.peer.id == peer && Some(s.id) == pairing_id && s.confirmed)
+            .map(|s| s.binding.clone())
     }
 
     pub(super) fn ready_to_save(&self) -> bool {

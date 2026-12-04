@@ -202,6 +202,7 @@ pub async fn finish_pairing(app: &AppHandle, state: &AppState) {
         state.lan.persist_pairing(&mut store)
     };
     if saved {
+        tracing::info!(target: "screenswitch", event = "pairing_saved");
         *state.targets.lock().await = SwitchTargets::default();
         hide_switch_overlay(app, state, None).await;
         publish_pairing(app, state).await;
@@ -219,6 +220,7 @@ pub async fn unbind_peer(app: AppHandle, state: State<'_, AppState>) -> Result<(
             return Err(format!("{error:#}"));
         }
     }
+    tracing::info!(target: "screenswitch", event = "pairing_removed");
     state.lan.cancel(None).await;
     *state.targets.lock().await = SwitchTargets::default();
     hide_switch_overlay(&app, &state, None).await;
@@ -243,6 +245,8 @@ pub async fn receive_lan_notice(
     if !state.lan.accept_ui_notice(&notice) {
         return;
     }
+    tracing::info!(target: "screenswitch", event = "switch_notice", transition = %notice.transition,
+        phase = ?notice.phase, sender_target = ?notice.side);
     let plan = SwitchPlan::new(Port::from_config(&config), notice.port);
     match notice.phase {
         Phase::Probe | Phase::Ready => {}
@@ -517,20 +521,26 @@ async fn apply_side_locked(
         let store = state.store.lock().await;
         (store.value.config.clone(), store.value.peer_binding.clone())
     };
-    let binding = binding.ok_or("switchUnbound")?;
-    let local_port = Port::from_config(&config);
     let transition = Uuid::new_v4();
+    tracing::info!(target: "screenswitch", event = "switch_requested", %transition, target_side = ?side);
+    let binding = binding.ok_or_else(|| {
+        tracing::warn!(target: "screenswitch", event = "switch_blocked", %transition, reason = "unbound");
+        "switchUnbound"
+    })?;
+    let local_port = Port::from_config(&config);
     // A signed live reply with no port means the peer is online but not set up.
     let (address, ready) = state
         .lan
         .ready_peer(&binding, transition, side)
         .await
-        .ok_or(if local_port.is_none() {
-            "switchOfflineMissingLocal"
-        } else {
-            "switchOffline"
+        .ok_or_else(|| {
+            tracing::warn!(target: "screenswitch", event = "switch_blocked", %transition, reason = "peer_no_signed_reply");
+            if local_port.is_none() { "switchOfflineMissingLocal" } else { "switchOffline" }
         })?;
-    let plan = SwitchPlan::new(local_port, ready.port)?;
+    let plan = SwitchPlan::new(local_port, ready.port).map_err(|reason| {
+        tracing::warn!(target: "screenswitch", event = "switch_blocked", %transition, reason);
+        reason
+    })?;
     let value = match side {
         Side::Local => plan.local.value,
         Side::Peer => plan.peer.value,
@@ -555,11 +565,13 @@ async fn apply_side_locked(
         tokio::time::sleep(Duration::from_millis(OVERLAY_PREVIEW_MS)).await;
     }
 
+    tracing::info!(target: "screenswitch", event = "ddc_write_requested", %transition);
     if let Err(error) = state
         .platform
         .input_with_protocol(&config.display_id, value, plan.local.protocol)
         .await
     {
+        tracing::warn!(target: "screenswitch", event = "ddc_write_failed", %transition);
         if side == Side::Local {
             state
                 .lan
@@ -571,6 +583,7 @@ async fn apply_side_locked(
         return Err(format!("{error:#}"));
     }
 
+    tracing::info!(target: "screenswitch", event = "ddc_write_returned_ok", %transition);
     state.targets.lock().await.paired = Some(side);
     state
         .lan
@@ -635,6 +648,7 @@ pub async fn register_shortcut(
         }
         Err(e) => {
             state.shortcut_registered.store(false, Ordering::Release);
+            tracing::warn!(target: "screenswitch", event = "shortcut_registration_failed");
             Err(format!("快捷键注册失败：{e:#}"))
         }
     }

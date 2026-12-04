@@ -221,3 +221,7 @@ DDC/CI 方案参考了 [deskflow-ddc](https://github.com/Fantasy1316/deskflow-dd
 ### 许可证
 
 MIT。详见 [LICENSE](./LICENSE)。
+
+### 双端诊断版
+
+Windows x64：`pnpm pack:win:diagnostic`。macOS Universal：在同一 Git 提交上运行 `pnpm pack:mac:universal:diagnostic`（运行时准备步骤同上）。诊断版会在托盘显示「打开诊断日志」。日志为按 UTC 日期轮转的 `screenswitch.jsonl.*`；请从发生问题的两台电脑分别复制当天的文件。两端用同一个 `transition` ID 关联一次切换；`ddc_write_returned_ok` 表示写入命令返回成功，不代表屏幕读回确认。日志只存在本机，不记录键盘、剪贴板、私钥或引擎的原始输出。普通打包不启用此功能。

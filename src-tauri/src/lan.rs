@@ -784,6 +784,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 match notice.phase {
                     // No DDC lock here: both machines may be waiting for a reply.
                     Phase::Probe => {
+                        tracing::info!(target: "screenswitch", event = "signed_probe_received", transition = %notice.transition, configured = port.is_some());
                         if let Ok(ready) = lan.signed_notice(
                             &binding,
                             notice.transition,

@@ -20,7 +20,9 @@
     "build:native:x64": "node scripts/build-native.mjs --arch x64",
     "prepare:engine:universal": "node scripts/prepare-engine.mjs --arch arm64 && node scripts/prepare-engine.mjs --arch x64 && node scripts/build-native.mjs && node scripts/prepare-engine-universal.mjs",
     "pack:mac:universal": "pnpm build:tauri --bundles app --target universal-apple-darwin",
-    "test:input": "node --test tests/*.test.mjs"
+    "test:input": "node --test tests/*.test.mjs",
+    "pack:win:diagnostic": "pnpm prepare:engine && node scripts/prepare-windows-bundler.mjs && node node_modules/@tauri-apps/cli/tauri.js build --no-binary-patching --features diagnostic --bundles nsis --target x86_64-pc-windows-msvc --config src-tauri/tauri.release.conf.json -- --locked",
+    "pack:mac:universal:diagnostic": "pnpm build:tauri --features diagnostic --bundles app --target universal-apple-darwin"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

@@ -49,6 +49,16 @@ pub fn run() {
             commands::set_shortcut_paused
         ])
         .setup(|app| {
+            #[cfg(feature = "diagnostic")]
+            match crate::diagnostics::init(&app.path().app_log_dir()?, "off,screenswitch=info") {
+                Ok(guard) => {
+                    app.manage(guard);
+                    tracing::info!(target: "screenswitch", event = "startup", build = env!("CARGO_PKG_VERSION"),
+                        platform = std::env::consts::OS, run = %uuid::Uuid::new_v4());
+                }
+                Err(error) => eprintln!("[screenswitch] 无法启动本地诊断：{error:#}"),
+            }
+
             let resource = if tauri::is_dev() {
                 std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources")
             } else {
@@ -110,6 +120,7 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     let state = handle.state::<AppState>();
                     if let Err(error) = state.lan.start(&handle).await {
+                        tracing::warn!(target: "screenswitch", event = "lan_start_failed");
                         eprintln!("[screenswitch] {error:#}");
                     }
                 });
@@ -278,6 +289,18 @@ async fn handle_menu_action(app: &AppHandle, id: &str) {
                 show_switch_error(app, error);
             }
         }
+        #[cfg(all(feature = "diagnostic", any(target_os = "macos", target_os = "windows")))]
+        "diagnostics" => {
+            if let Ok(path) = app.path().app_log_dir() {
+                #[cfg(target_os = "windows")]
+                let opener = "explorer.exe";
+                #[cfg(target_os = "macos")]
+                let opener = "/usr/bin/open";
+                if let Err(error) = std::process::Command::new(opener).arg(&path).spawn() {
+                    show_switch_error(app, format!("{}：{error}", path.display()));
+                }
+            }
+        }
         "quit" => app.exit(0),
         _ => {}
     }
@@ -329,6 +352,8 @@ fn build_tray_menu(app: &AppHandle, locale: &str) -> tauri::Result<Menu<tauri::W
             &local_item,
             &peer_item,
             &PredefinedMenuItem::separator(app)?,
+            #[cfg(all(feature = "diagnostic", any(target_os = "macos", target_os = "windows")))]
+            &MenuItem::with_id(app, "diagnostics", if zh { "打开诊断日志" } else { "Open Diagnostic Logs" }, true, None::<&str>)?,
             &quit_item,
         ],
     )

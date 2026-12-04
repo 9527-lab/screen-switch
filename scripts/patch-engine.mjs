@@ -21,6 +21,18 @@ export function patchEngine(source, root) {
     join(root, 'src-tauri/resources/vendor/deskflow/receiver-route.h'),
     join(source, 'src/lib/platform/DdcReceiverRoute.h'),
   )
+  // ScreenSwitch has its own opt-in clipboard protocol. An upstream client
+  // otherwise clears the OS clipboard on connect even when sharing is off.
+  for (const method of [
+    'void Computer::setClipboard(ClipboardID id, const IClipboard *clipboard)',
+    'void Computer::grabClipboard(ClipboardID id)',
+    'bool Computer::getClipboard(ClipboardID id, IClipboard *clipboard) const',
+  ]) {
+    const body = `${method}\n{`
+    const result = method.startsWith('bool') ? ' false' : ''
+    edit('src/lib/deskflow/Computer.cpp', body,
+      `${body}\n  if (qEnvironmentVariableIsSet("SCREENSWITCH_ROUTE_DIR")) return${result};`)
+  }
   edit(
     'src/lib/server/Server.cpp',
     '#include "server/PrimaryClient.h"',

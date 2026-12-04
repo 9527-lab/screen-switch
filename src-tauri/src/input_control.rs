@@ -35,8 +35,12 @@ enum Message {
         offer: Offer,
         expected_port: Port,
         own_port: Port,
+        active_host: Option<Uuid>,
     },
-    Accepted(Offer),
+    Accepted {
+        offer: Offer,
+        host: Uuid,
+    },
     Connected,
     Route,
     Routed,
@@ -50,6 +54,7 @@ struct ContextId {
     transition: Uuid,
     from: Uuid,
     to: Uuid,
+    pairing_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -62,7 +67,7 @@ struct Frame {
 impl Frame {
     fn canonical(&self) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&(
-            "screenswitch/input-control/v1",
+            "screenswitch/input-control/v2",
             &self.context,
             &self.message,
         ))?)
@@ -78,6 +83,7 @@ impl Frame {
         ensure!(
             self.context.from == binding.peer.id
                 && self.context.to == local
+                && self.context.pairing_id == binding.pairing_id
                 && self.context.nonce == nonce
                 && !self.context.transition.is_nil()
                 && transition.map_or(true, |value| value == self.context.transition),
@@ -97,6 +103,7 @@ pub struct Control {
     nonce: Uuid,
     transition: Uuid,
     binding: PeerBinding,
+    releases_host: bool,
 }
 
 impl Control {
@@ -107,6 +114,7 @@ impl Control {
                 transition: self.transition,
                 from: lan.local().id,
                 to: self.binding.peer.id,
+                pairing_id: self.binding.pairing_id,
             },
             message,
             signature: String::new(),
@@ -154,6 +162,9 @@ impl Control {
         expected_port: Port,
     ) -> Result<Self> {
         let offer = state.sharing.offer().await?;
+        let local = state.lan.local().id;
+        let peer_id = binding.peer.id;
+        let active_host = state.sharing.active_host(peer_id, local).await;
         let mut stream = timeout(
             NETWORK,
             TcpStream::connect(SocketAddr::new(address.ip(), CONTROL_PORT)),
@@ -166,6 +177,7 @@ impl Control {
             nonce: Uuid::from_bytes(nonce),
             transition,
             binding,
+            releases_host: false,
         };
         control
             .send(
@@ -175,13 +187,18 @@ impl Control {
                     offer: offer.clone(),
                     expected_port,
                     own_port,
+                    active_host,
                 },
             )
             .await?;
-        let Message::Accepted(peer) = control.recv(&state.lan, NETWORK).await? else {
+        let Message::Accepted { offer: peer, host } = control.recv(&state.lan, NETWORK).await?
+        else {
             anyhow::bail!("expected acceptance");
         };
-        let local_host = is_host(&offer, &peer).map_err(anyhow::Error::msg)?;
+        ensure!(host == local || host == peer_id, "invalid host");
+        control.releases_host = target == host;
+        let local_host = is_host(&offer, &peer, host == local).map_err(anyhow::Error::msg)?;
+        ensure!(local_host == (host == local), "unsupported host");
         state
             .sharing
             .prepare(
@@ -189,6 +206,7 @@ impl Control {
                 control.binding.peer.id,
                 address.ip(),
                 peer,
+                local_host,
                 transition,
             )
             .await?;
@@ -208,13 +226,13 @@ impl Control {
         Ok(control)
     }
 
-    pub async fn finish(mut self, lan: &Lan) -> Result<()> {
+    pub async fn finish(mut self, lan: &Lan) -> Result<bool> {
         self.send(lan, Message::Complete).await?;
         ensure!(
             self.recv(lan, NETWORK).await? == Message::Finished,
             "not committed on peer"
         );
-        Ok(())
+        Ok(self.releases_host)
     }
 }
 
@@ -251,7 +269,7 @@ async fn serve(state: &AppState, mut stream: TcpStream, address: SocketAddr) -> 
         .context("switch already in progress")?;
     let (binding, local_port) = {
         let store = state.store.lock().await;
-        ensure!(store.value.share_input, "sharing disabled");
+        ensure!(store.value.sharing.input, "sharing disabled");
         (
             store.value.peer_binding.clone().context("no peer")?,
             Port::from_config(&store.value.config).context("local source missing")?,
@@ -264,6 +282,7 @@ async fn serve(state: &AppState, mut stream: TcpStream, address: SocketAddr) -> 
         offer,
         expected_port,
         own_port,
+        active_host,
     } = frame.message
     else {
         anyhow::bail!("expected prepare");
@@ -278,16 +297,31 @@ async fn serve(state: &AppState, mut stream: TcpStream, address: SocketAddr) -> 
         "sources changed"
     );
     let own = state.sharing.offer().await?;
-    let local_host = is_host(&own, &offer).map_err(anyhow::Error::msg)?;
+    let peer = binding.peer.id;
+    ensure!(
+        active_host.map_or(true, |host| host == local || host == peer),
+        "invalid host"
+    );
+    let chosen = state
+        .sharing
+        .active_host(peer, local)
+        .await
+        .or(active_host)
+        .unwrap_or(peer);
+    let local_host = is_host(&own, &offer, chosen == local).map_err(anyhow::Error::msg)?;
+    let host = if local_host { local } else { peer };
     let mut control = Control {
         stream,
         transition,
         binding,
         nonce,
+        releases_host: target == host,
     };
     tracing::info!(target: "screenswitch", event = "input_prepare_verified", %transition, host = local_host);
     let result: Result<()> = async {
-        control.send(&state.lan, Message::Accepted(own)).await?;
+        control
+            .send(&state.lan, Message::Accepted { offer: own, host })
+            .await?;
         state
             .sharing
             .prepare(
@@ -295,6 +329,7 @@ async fn serve(state: &AppState, mut stream: TcpStream, address: SocketAddr) -> 
                 control.binding.peer.id,
                 address.ip(),
                 offer,
+                local_host,
                 transition,
             )
             .await?;
@@ -319,6 +354,8 @@ async fn serve(state: &AppState, mut stream: TcpStream, address: SocketAddr) -> 
     .await;
     if result.is_err() {
         tracing::warn!(target: "screenswitch", event = "input_switch_aborted", %transition);
+    }
+    if result.is_err() || control.releases_host {
         state.sharing.stop().await;
     }
     result
@@ -349,6 +386,7 @@ mod tests {
                 transition,
                 from: sender.local().id,
                 to: receiver.local().id,
+                pairing_id: binding.pairing_id,
             },
             message: Message::Route,
             signature: String::new(),

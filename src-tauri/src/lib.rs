@@ -8,6 +8,7 @@ mod input_control;
 pub mod input_router;
 mod lan;
 pub mod model;
+mod peer_services;
 pub mod platform;
 pub mod sharing;
 pub mod store;

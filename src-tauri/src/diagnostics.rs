@@ -1,61 +1,82 @@
-//! 开发诊断模式。
-//!
-//! 安全要求：正式发布版本默认不启用诊断模式，不提供远程调试入口。
-//! 本地结构化日志通过 `diagnostic` Cargo feature 隔离；未开启时 `init` 为空操作。
-//! 日志只记录事件类型 / 设备 ID / 延迟 / 路由目标 / 错误原因，
-//! **不记录**按键内容、剪贴板正文、文件正文、私钥等敏感信息。
+//! Opt-in JSON diagnostics. Only ScreenSwitch events are recorded.
+use std::{
+    io::{Read, Seek, SeekFrom},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use tracing_appender::non_blocking::WorkerGuard;
+use tracing_subscriber::{filter::filter_fn, layer::SubscriberExt, util::SubscriberInitExt, Layer};
 
-use std::path::Path;
+static ENABLED: AtomicBool = AtomicBool::new(false);
+pub const MAX_TAIL: usize = 24 * 1024;
 
-#[cfg(feature = "diagnostic")]
-mod imp {
-    use std::path::Path;
-
-    use anyhow::Context;
-    use tracing_appender::non_blocking::WorkerGuard;
-    use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
-
-    /// 持有 `tracing-appender` 的 flush guard，drop 时刷新剩余日志。
-    pub struct DiagnosticGuard(#[allow(dead_code)] WorkerGuard);
-
-    pub fn init(log_dir: &Path, level: &str) -> anyhow::Result<DiagnosticGuard> {
-        std::fs::create_dir_all(log_dir).with_context(|| "创建日志目录失败")?;
-        let file_appender = tracing_appender::rolling::daily(log_dir, "screenswitch.jsonl");
-        let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
-
-        let filter = tracing_subscriber::EnvFilter::try_new(level)
-            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-
-        tracing_subscriber::registry()
-            .with(filter)
-            .with(
-                tracing_subscriber::fmt::layer()
-                    .json()
-                    .with_writer(non_blocking)
-                    .with_ansi(false),
-            )
-            .try_init()
-            .context("初始化 tracing 订阅器失败")?;
-
-        Ok(DiagnosticGuard(guard))
-    }
+pub fn set_enabled(enabled: bool) {
+    ENABLED.store(enabled, Ordering::Release);
 }
 
-#[cfg(not(feature = "diagnostic"))]
-mod imp {
-    use std::path::Path;
-
-    /// 空实现，确保关闭 diagnostic feature 时发布包零诊断开销。
-    pub struct DiagnosticGuard;
-
-    pub fn init(_log_dir: &Path, _level: &str) -> anyhow::Result<DiagnosticGuard> {
-        Ok(DiagnosticGuard)
-    }
+pub fn init(log_dir: &Path, enabled: bool) -> anyhow::Result<WorkerGuard> {
+    let appender = tracing_appender::rolling::Builder::new()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("screenswitch.jsonl")
+        .max_log_files(7)
+        .build(log_dir)?;
+    let (writer, guard) = tracing_appender::non_blocking(appender);
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_ansi(false)
+                .with_writer(writer)
+                .with_filter(filter_fn(|meta| {
+                    meta.target() == "screenswitch" && *meta.level() <= tracing::Level::INFO
+                }))
+                .with_filter(tracing_subscriber::filter::dynamic_filter_fn(|_, _| {
+                    ENABLED.load(Ordering::Acquire)
+                })),
+        )
+        .try_init()?;
+    set_enabled(enabled);
+    Ok(guard)
 }
 
-pub use imp::DiagnosticGuard;
-
-/// 初始化本地结构化诊断日志。
-pub fn init(log_dir: &Path, level: &str) -> anyhow::Result<DiagnosticGuard> {
-    imp::init(log_dir, level)
+pub fn tail(directory: &Path) -> anyhow::Result<String> {
+    let mut newest = None;
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let valid = name
+            .strip_prefix("screenswitch.jsonl.")
+            .is_some_and(|date| {
+                date.len() == 10
+                    && date.bytes().enumerate().all(|(i, ch)| {
+                        if i == 4 || i == 7 {
+                            ch == b'-'
+                        } else {
+                            ch.is_ascii_digit()
+                        }
+                    })
+            });
+        if valid
+            && entry.file_type()?.is_file()
+            && newest.as_ref().map_or(true, |(old, _)| &name > old)
+        {
+            newest = Some((name, entry.path()));
+        }
+    }
+    let Some((_, path)) = newest else {
+        return Ok(String::new());
+    };
+    let mut file = std::fs::File::open(path)?;
+    let offset = file.metadata()?.len().saturating_sub(MAX_TAIL as u64);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_TAIL as u64).read_to_end(&mut bytes)?;
+    if offset != 0 {
+        let start = bytes
+            .iter()
+            .position(|&ch| ch == b'\n')
+            .map_or(bytes.len(), |i| i + 1);
+        bytes.drain(..start);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

@@ -33,6 +33,7 @@ pub struct AppState {
     pub targets: Mutex<SwitchTargets>,
     pub ddc_access: Mutex<()>,
     pub sharing: crate::sharing::Sharing,
+    pub clipboard: Arc<crate::peer_services::Clipboard>,
     pub overlay_transition: Mutex<Option<Uuid>>,
     pub shortcut: Arc<Mutex<String>>,
     pub shortcut_registered: Arc<AtomicBool>,
@@ -211,6 +212,9 @@ pub async fn finish_pairing(app: &AppHandle, state: &AppState) {
         state.lan.persist_pairing(&mut store)
     };
     if saved {
+        if state.lan.start_input(app).await.is_err() {
+            tracing::warn!(target: "screenswitch", event = "input_listener_failed");
+        }
         tracing::info!(target: "screenswitch", event = "pairing_saved");
         *state.targets.lock().await = SwitchTargets::default();
         hide_switch_overlay(app, state, None).await;
@@ -303,7 +307,7 @@ pub(crate) async fn acknowledge_unbind(state: &AppState, binding: &PeerBinding) 
 async fn clear_pairing_runtime(app: &AppHandle, state: &AppState) {
     state.sharing.stop().await;
     let locale = state.store.lock().await.value.locale.clone();
-    crate::desktop::refresh_tray_menu(app, &locale, false);
+    crate::desktop::refresh_tray_menu(app, &locale);
     state.lan.cancel(None).await;
     *state.targets.lock().await = SwitchTargets::default();
     hide_switch_overlay(app, state, None).await;
@@ -605,7 +609,7 @@ async fn apply_side_locked(
         (
             store.value.config.clone(),
             store.value.peer_binding.clone(),
-            store.value.share_input,
+            store.value.sharing.input,
         )
     };
     let transition = Uuid::new_v4();
@@ -687,9 +691,8 @@ async fn apply_side_locked(
             }
         }
         _ => {
-            hide_switch_overlay(app, state, Some(transition)).await;
-            tracing::warn!(target: "screenswitch", event = "input_settings_disagree", %transition);
-            return Err("shareEnableBoth".into());
+            state.sharing.stop().await;
+            None
         }
     };
     tracing::info!(target: "screenswitch", event = "ddc_write_requested", %transition);
@@ -716,10 +719,14 @@ async fn apply_side_locked(
 
     tracing::info!(target: "screenswitch", event = "ddc_write_returned_ok", %transition);
     if let Some(control) = control {
-        if control.finish(&state.lan).await.is_err() {
-            state.sharing.stop().await;
-            tracing::warn!(target: "screenswitch", event = "input_commit_unconfirmed", %transition);
-            return Err("shareCommitLost".into());
+        match control.finish(&state.lan).await {
+            Ok(true) => state.sharing.stop().await,
+            Ok(false) => {}
+            Err(_) => {
+                state.sharing.stop().await;
+                tracing::warn!(target: "screenswitch", event = "input_commit_unconfirmed", %transition);
+                return Err("shareCommitLost".into());
+            }
         }
     }
     state.targets.lock().await.paired = Some(side);
@@ -839,8 +846,7 @@ pub async fn set_locale(
         .await
         .save()
         .map_err(|e| format!("{e:#}"))?;
-    let share_input = state.store.lock().await.value.share_input;
-    crate::desktop::refresh_tray_menu(&app, &locale, share_input);
+    crate::desktop::refresh_tray_menu(&app, &locale);
     Ok(locale)
 }
 
@@ -891,4 +897,77 @@ mod tests {
             23
         );
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharingSnapshot {
+    local: crate::store::SharingSettings,
+    remote: Option<crate::store::SharingSettings>,
+    peer_name: Option<String>,
+}
+
+async fn current_sharing(state: &AppState) -> SharingSnapshot {
+    let store = state.store.lock().await;
+    let binding = store.value.peer_binding.as_ref();
+    SharingSnapshot {
+        local: store.value.sharing,
+        remote: binding.and_then(|b| state.lan.peer_services(b).map(|(_, settings)| settings)),
+        peer_name: binding.map(|b| b.peer.name.clone()),
+    }
+}
+
+#[tauri::command]
+pub async fn sharing_settings(state: State<'_, AppState>) -> Result<SharingSnapshot, String> {
+    Ok(current_sharing(&state).await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SharingSetting {
+    Input,
+    Clipboard,
+    Diagnostics,
+}
+
+#[tauri::command]
+pub async fn set_sharing_setting(
+    state: State<'_, AppState>,
+    setting: SharingSetting,
+    enabled: bool,
+) -> Result<SharingSnapshot, String> {
+    // Serialize only changes affecting an in-progress Deskflow/DDC switch.
+    let _input = if matches!(setting, SharingSetting::Input) {
+        Some(state.ddc_access.lock().await)
+    } else {
+        None
+    };
+    {
+        let mut store = state.store.lock().await;
+        let previous = store.value.sharing;
+        match setting {
+            SharingSetting::Input => store.value.sharing.input = enabled,
+            SharingSetting::Clipboard => store.value.sharing.clipboard = enabled,
+            SharingSetting::Diagnostics => store.value.sharing.diagnostics = enabled,
+        }
+        if let Err(error) = store.save() {
+            store.value.sharing = previous;
+            return Err(format!("{error:#}"));
+        }
+        if matches!(setting, SharingSetting::Diagnostics) {
+            crate::diagnostics::set_enabled(enabled);
+        }
+    }
+    if matches!(setting, SharingSetting::Input) && !enabled {
+        state.sharing.stop().await;
+    }
+    tracing::info!(target: "screenswitch", event = "sharing_settings_changed");
+    Ok(current_sharing(&state).await)
+}
+
+#[tauri::command]
+pub async fn peer_diagnostics(state: State<'_, AppState>) -> Result<String, String> {
+    crate::peer_services::diagnostics(&state)
+        .await
+        .map_err(|_| "peerLogsUnavailable".to_owned())
 }

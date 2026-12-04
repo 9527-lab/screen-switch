@@ -363,6 +363,16 @@ impl Lan {
             .map(|_| ())
     }
 
+    pub fn peer_services(
+        &self,
+        binding: &PeerBinding,
+    ) -> Option<(SocketAddr, crate::store::SharingSettings)> {
+        self.presence
+            .lock()
+            .unwrap()
+            .services(binding, Instant::now())
+    }
+
     pub fn panel(
         &self,
         visible: bool,
@@ -409,7 +419,18 @@ impl Lan {
     }
 
     fn link_packet(&self, binding: &PeerBinding, action: Action, nonce: Uuid) -> Packet {
-        let message = LinkMessage::new(self, binding, action, nonce);
+        self.link_packet_with_settings(binding, action, nonce, None)
+    }
+
+    fn link_packet_with_settings(
+        &self,
+        binding: &PeerBinding,
+        action: Action,
+        nonce: Uuid,
+        settings: Option<crate::store::SharingSettings>,
+    ) -> Packet {
+        let mut message = LinkMessage::new(self, binding, action, nonce);
+        message.settings = settings;
         let signature = message.sign(self);
         Packet::Link { message, signature }
     }
@@ -850,6 +871,14 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 if now >= next_link {
                     next_link = now + BEACON_INTERVAL;
                     lan.send_link_updates(&socket, &state, now).await;
+                    let allow = {
+                        let store = state.store.lock().await;
+                        store.value.sharing.input && store.value.peer_binding.as_ref()
+                            .and_then(|binding| lan.peer_services(binding)).is_some_and(|(_, peer)| peer.input)
+                    };
+                    if !allow {
+                        state.sharing.stop_if_idle(&state.ddc_access).await;
+                    }
                 }
                 continue;
             }
@@ -953,7 +982,12 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                     Action::Ping => {
                         send_packet(
                             &socket,
-                            lan.link_packet(&binding, Action::Pong, message.nonce),
+                            lan.link_packet_with_settings(
+                                &binding,
+                                Action::Pong,
+                                message.nonce,
+                                Some(state.store.lock().await.value.sharing),
+                            ),
                             address,
                         )
                         .await
@@ -963,6 +997,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         message.nonce,
                         address,
                         Instant::now(),
+                        message.settings,
                     ),
                     Action::Revoke => {
                         let app = app.clone();
@@ -990,7 +1025,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                     (
                         store.value.peer_binding.clone(),
                         Port::from_config(&store.value.config),
-                        store.value.share_input,
+                        store.value.sharing.input,
                     )
                 };
                 let Some(binding) = binding else {

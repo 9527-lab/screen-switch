@@ -35,6 +35,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tracing-appender = "0.2"
 if-addrs = "0.14"
 rcgen = "0.13.2"
+snow = "0.10"
+arboard = { version = "3.6", default-features = false }
 
 [features]
 diagnostic = []

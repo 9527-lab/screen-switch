@@ -1,14 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ReactNode } from "react";
 import {
-  CheckIcon,
-  DesktopIcon,
-  LaptopIcon,
   MonitorIcon,
   RefreshIcon,
   SettingsIcon,
 } from "./components/icons";
+import { SharingOptions } from "./components/SharingOptions";
 import { PeerPairing } from "./components/PeerPairing";
 import { ShortcutRecorder } from "./components/ShortcutRecorder";
 import {
@@ -27,7 +24,6 @@ import { useI18n, type Locale } from "./services/i18n";
 import {
   ALT_SOURCES,
   STANDARD_SOURCES,
-  sourceLabel,
   type Config,
   type Detection,
   type Display,
@@ -146,13 +142,6 @@ export default function App() {
     shortcut,
   }), [displayId, protocol, effectiveProtocol, localInput, localSource.label, shortcut]);
   const binding = pairing?.binding;
-  const lastTarget = pairing?.lastTarget;
-  const savedLocal = pairing?.localPort;
-  const savedLocalLabel = savedLocal?.label || sourceLabel(
-    savedLocal?.protocol === "input-alt" ? ALT_SOURCES : STANDARD_SOURCES,
-    savedLocal?.value ?? null,
-    t("notSet"),
-  );
   const unsavedMapping = snapshot && !sameInputMapping(snapshot.config, config);
 
   useEffect(() => {
@@ -292,7 +281,7 @@ export default function App() {
           </div>
           <span className={`status-pill ${binding ? "ok" : "idle"}`}>
             <span className="status-dot" />
-            {binding ? t("lanBound") : t("quickPairFirst")}
+            {binding ? t("lanBound") : t("lanNotPaired")}
           </span>
         </header>
 
@@ -347,35 +336,8 @@ export default function App() {
                   </GlassButton>
                 </div>
               </GlassCard>
-              <PeerPairing pairing={pairing} />
-              <GlassCard title={t("quickTitle")}>
-                {binding ? (
-                  <>
-                    <p className="hint">{t("quickHint")}</p>
-                    {unsavedMapping && <p className="hint">{t("quickSavedOnly")}</p>}
-                    <div className="quick-switch">
-                      <SwitchButton
-                        title={pairing?.local.name ?? t("switchLocal")}
-                        subtitle={`${t("switchLocal")} · ${savedLocalLabel}`}
-                        icon={<DesktopIcon size={22} />}
-                        active={lastTarget === "local"}
-                        disabled={switching || saving}
-                        onSwitch={() => void switchSide("local")}
-                      />
-                      <SwitchButton
-                        title={binding.peer.name}
-                        subtitle={t("quickChecksPeer")}
-                        icon={<LaptopIcon size={22} />}
-                        active={lastTarget === "peer"}
-                        disabled={switching || saving}
-                        onSwitch={() => void switchSide("peer")}
-                      />
-                    </div>
-                    {lastTarget && <p className="hint" role="status">{t("lanUnconfirmed")}</p>}
-                  </>
-                ) : <p className="hint">{t("quickBindHint")}</p>}
-                <p className="hint">{t("quickDisplayOnly")}</p>
-              </GlassCard>
+              <PeerPairing pairing={pairing} switching={switching || saving}
+                unsavedMapping={!!unsavedMapping} onSwitch={(side) => void switchSide(side)} />
             </>
           ) : (
             <>
@@ -410,6 +372,8 @@ export default function App() {
                   />
                 </GlassField>
               </GlassCard>
+
+              <SharingOptions />
 
               <GlassCard title={t("advancedTitle")}>
                 <GlassField label={t("protocolLabel")}>
@@ -563,39 +527,5 @@ function SourcePicker({ draft, sources, onChange, sideLabel, disabled }: {
         </>
       )}
     </div>
-  );
-}
-
-function SwitchButton(props: {
-  title: string;
-  subtitle: string;
-  icon: ReactNode;
-  active: boolean;
-  disabled: boolean;
-  onSwitch: () => void;
-}) {
-  const { title, subtitle, icon, active, disabled, onSwitch } = props;
-  const { t } = useI18n();
-
-  return (
-    <button
-      type="button"
-      className={`switch-tile${active ? " is-active" : ""}`}
-      onClick={onSwitch}
-      disabled={disabled}
-      aria-pressed={active}
-    >
-      <span className="switch-tile__icon">{icon}</span>
-      <span className="switch-tile__copy">
-        <strong>{title}</strong>
-        <em>{subtitle}</em>
-      </span>
-      {active && (
-        <span className="switch-tile__badge">
-          <CheckIcon size={11} />
-          {t("lanLastBadge")}
-        </span>
-      )}
-    </button>
   );
 }

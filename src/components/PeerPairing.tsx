@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../services/api";
 import { useI18n } from "../services/i18n";
-import { PLATFORM_LABELS, type LanDevice, type LanPanel, type PairingSnapshot, type PeerBinding } from "../types";
+import { PLATFORM_LABELS, type LanDevice, type LanPanel, type PairingSnapshot, type PeerBinding, type Side } from "../types";
 import { GlassButton, GlassCard } from "./ui/Glass";
 
 const issues = {
@@ -30,7 +30,9 @@ function DeviceIcon({ device, caption }: { device?: LanDevice; caption?: string 
   </>;
 }
 
-export function PeerPairing({ pairing }: { pairing: PairingSnapshot | null }) {
+export function PeerPairing({ pairing, switching, unsavedMapping, onSwitch }: {
+  pairing: PairingSnapshot | null; switching: boolean; unsavedMapping: boolean; onSwitch: (side: Side) => void;
+}) {
   const { t } = useI18n();
   const [panel, setPanel] = useState<LanPanel | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -82,19 +84,23 @@ export function PeerPairing({ pairing }: { pairing: PairingSnapshot | null }) {
 
   return (
     <GlassCard title={t("lanTitle")}>
-      <p className="hint">{t(binding ? "lanBound" : "lanHint")}</p>
+      <p className="hint">{t(binding ? "lanSwitchHint" : "lanHint")}</p>
+      {binding && unsavedMapping && <p className="hint">{t("lanSavedOnly")}</p>}
       <div className="lan-map">
         {binding && <span className={`lan-link ${online ? "lan-link--online" : "lan-link--offline"}`} aria-hidden="true" />}
-        <div className="lan-device lan-map__node">
+        {binding ? <button type="button" className="lan-device lan-device--button lan-map__node"
+          title={t("switchLocal")} disabled={switching || busy} onClick={() => onSwitch("local")}>
+          <DeviceIcon device={pairing?.local} caption={t("lanMe")} />
+        </button> : <div className="lan-device lan-map__node">
           <span className={`lan-map__signal ${!binding && !pending ? "lan-map__signal--scanning" : ""}`} aria-hidden="true" />
           <DeviceIcon device={pairing?.local} caption={t("lanMe")} />
-        </div>
+        </div>}
         {peer ? (
           pending ? <div className="lan-device lan-map__node"><DeviceIcon device={peer} /></div> : (
-            <button type="button" className="lan-device lan-device--button lan-map__node" disabled={!pairing || busy}
-              aria-haspopup={binding ? "dialog" : undefined} title={binding ? t("lanUnbind") : peer.name}
+            <button type="button" className="lan-device lan-device--button lan-map__node" disabled={!pairing || busy || switching}
+              title={binding ? t("switchPeer") : peer.name}
               onClick={() => {
-                if (binding) { setActionError(null); setSelected(binding); }
+                if (binding) onSwitch("peer");
                 else void run(() => api.requestPairing(peer.id));
               }}>
               <DeviceIcon device={peer} />
@@ -110,6 +116,12 @@ export function PeerPairing({ pairing }: { pairing: PairingSnapshot | null }) {
           </div>
         )}
       </div>
+      {binding && <div className="settings-actions">
+        <GlassButton size="sm" disabled={busy || switching} aria-haspopup="dialog" onClick={() => {
+          setActionError(null); setSelected(binding);
+        }}>{t("lanUnbind")}</GlassButton>
+      </div>}
+      {binding && pairing?.lastTarget && <p className="hint" role="status">{t("lanUnconfirmed")}</p>}
       {pending && (
         <div className="lan-pending__details" aria-live="polite">
           {pending.code && <output className="lan-code">{pending.code}</output>}

@@ -138,3 +138,11 @@ export function sourceLabel(
   const preset = sources.find((s) => s.value === value);
   return preset ? preset.label : String(value);
 }
+
+export type SharingSetting = "input" | "clipboard" | "diagnostics";
+export type SharingPreferences = Record<SharingSetting, boolean>;
+export interface SharingSnapshot {
+  local: SharingPreferences;
+  remote: SharingPreferences | null;
+  peerName: string | null;
+}

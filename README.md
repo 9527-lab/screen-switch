@@ -31,11 +31,11 @@ ScreenSwitch talks to the display's **DDC/CI** (Display Data Channel / Command I
 
 1. Run compatible versions of ScreenSwitch on both computers on the same local network. Open **Switch → LAN devices**, select the other computer, and confirm the same four-digit code on both sides. You can pair before choosing any input. Existing mutual bindings are retained when both computers upgrade, but the older LAN protocol cannot switch with this version.
 2. On each computer, select the shared display and save **only the input this computer is connected to** (for example, DP 1 on the Mac, HDMI 1 on Windows). Choose **Custom…** to enter a decimal (`17`) or hexadecimal (`0x11`) code and an optional label.
-3. Use **Quick Switch**, the tray, or the global shortcut. ScreenSwitch checks the paired computer and its saved input before issuing a monitor command. If either input is missing, the app identifies which computer to configure without switching the monitor. Saving an input does not require pairing again. An unavailable peer or conflicting inputs also block switching.
+3. Click a device icon under **LAN Devices**, or use the tray or global shortcut. ScreenSwitch checks the paired computer and its saved input before issuing a monitor command. If either input is missing, the app identifies which computer to configure without switching the monitor. Saving an input does not require pairing again. An unavailable peer or conflicting inputs also block switching.
 
-The LAN panel always shows the paired device, even if discovery no longer sees it. A green line means the paired app responded recently; a red one means it is offline. Click the paired device to unpair. If it is offline, the local change is saved and retried until the other app acknowledges it. Update both devices to the same version for presence and synchronized unpairing.
+The LAN panel always shows the paired device, even if discovery no longer sees it. A green line means the paired app responded recently; a red one means it is offline. Use the separate **Unpair** button to unpair. If it is offline, the local change is saved and retried until the other app acknowledges it. Update both devices to the same version for presence and synchronized unpairing.
 
-By default ScreenSwitch switches video only. The paired input-sharing preview uses a Mac as the physical keyboard/mouse host and a Windows PC as the receiver. Enable it in the ScreenSwitch tray menu on both devices; the switch is blocked unless input routing is acknowledged.
+Windows and macOS can both host a Deskflow keyboard/mouse session when using the patched bundled engine. The device initiating a new switch supplies the physical keyboard and mouse. Switching back to that device releases the session. If either side disables keyboard and mouse sharing in Settings, switches are video-only. Clipboard sharing is independent and currently supports plain text only. Both sides must enable each feature for it to work; both switches default to on.
 
 Discovery and notifications use IPv4 on the same LAN (UDP `48219`); allow ScreenSwitch under macOS **Privacy & Security → Local Network** and Windows firewall access on your **Private** network. Discovery is only advertised while the LAN panel is open. During the monitor's black-screen interval, an animation cannot be visible on that display. **Last switch target** is not a reading of the actual video input. Changes made on the monitor itself aren't detected.
 
@@ -69,7 +69,7 @@ pnpm prepare:engine:universal
 pnpm pack:mac:universal
 ```
 
-Per-architecture builds use `pnpm prepare:engine -- --arch arm64` (or `x64`) followed by `pnpm pack:mac`; on a Windows x64 host with the MSVC build tools, run `pnpm install --frozen-lockfile` and `pnpm pack:win`. This bundles the verified official Deskflow runtime and the local frontend; no Vite server is needed after installation. Use `pnpm tauri dev` only for development.
+Per-architecture builds use `pnpm prepare:engine -- --arch arm64` (or `x64`) followed by `pnpm pack:mac`; on Windows x64, open an x64 Visual Studio Developer PowerShell with MSVC, CMake, Ninja and Strawberry Perl available. Install the Qt **6.8.3 MSVC 2022 x64** SDK and set `$env:SCREENSWITCH_QT_WIN` to its directory. Run `pnpm install --frozen-lockfile` then `pnpm pack:win`. This builds the patched Deskflow core and bundles it and the local frontend; no Vite server is needed after installation. Use `pnpm tauri dev` only for development.
 
 Development mode:
 
@@ -144,11 +144,11 @@ ScreenSwitch 通过显示器的 **DDC/CI**（Display Data Channel / Command Inte
 
 1. 在同一局域网内的两台电脑上运行兼容版本的 ScreenSwitch，打开 **切换 → 局域网设备**，选择对端设备，并在两端确认相同的四位配对码。可以先绑定，不必先设置信号源。两端升级后会保留已有的双向绑定；旧版局域网协议不能与新版互切。
 2. 两台电脑分别选择共享的显示器，只保存**本机实际连接的输入端口**（例如 Mac 填 DP 1、Windows 填 HDMI 1）。选择「自定义…」可填写十进制（如 `17`）或十六进制（如 `0x11`）代码及可选名称。
-3. 通过**快速切换**、托盘或全局快捷键切换。ScreenSwitch 会先检查绑定设备和两端保存的输入源。缺少信号源时会提示在哪台电脑配置，不会发送显示器切换指令；补好后不必重新绑定。对端不在线或端口冲突也不会切换。
+3. 点击**局域网设备**中的设备图标，或通过托盘、全局快捷键切换。ScreenSwitch 会先检查绑定设备和两端保存的输入源。缺少信号源时会提示在哪台电脑配置，不会发送显示器切换指令；补好后不必重新绑定。对端不在线或端口冲突也不会切换。
 
-局域网面板会一直显示已绑定设备，不依赖扫描结果。绿线表示对端最近有应答，红线表示离线。点击已绑定设备可解除绑定；对端离线时，本机会保存解除操作并持续重试，直到对端完成解除并确认。在线状态和同步解绑要求两端更新到同一版本。
+局域网面板会一直显示已绑定设备，不依赖扫描结果。绿线表示对端最近有应答，红线表示离线。点击独立的「解除绑定」按钮可解绑；对端离线时，本机会保存解除操作并持续重试，直到对端完成解除并确认。在线状态和同步解绑要求两端更新到同一版本。
 
-默认仅切换画面。键鼠共享预览可从托盘开启：当前由 Mac 提供物理键鼠、Windows 接收，两端都必须开启；确认键鼠路由后才提交显示器输入切换。
+Windows 和 macOS 捆绑的 Deskflow 都可提供键鼠。新会话由发起切换的电脑提供物理键鼠，切回这台电脑会结束共享会话。在设置中，键鼠和纯文本剪切板各有独立开关，默认开启；两端均开启才共享。任一端关闭键鼠时，仍可只切画面。
 
 发现和通知使用同一局域网的 IPv4（UDP `48219`），请允许 ScreenSwitch 访问 macOS **隐私与安全性 → 本地网络**，并允许它通过 Windows **专用网络**防火墙。仅在打开局域网设备面板时广播发现信息。显示器切换时的黑屏阶段看不到动画。**最近切换目标**不是实际画面状态；用显示器按键手动切换不会被应用检测到。
 
@@ -182,7 +182,7 @@ pnpm prepare:engine:universal
 pnpm pack:mac:universal
 ```
 
-单架构构建使用 `pnpm prepare:engine -- --arch arm64`（或 `x64`），然后执行 `pnpm pack:mac`；Windows x64 打包需要在装有 MSVC 构建工具的 Windows 主机上先运行 `pnpm install --frozen-lockfile`，再运行 `pnpm pack:win`。安装包内置校验过的官方 Deskflow 运行时和前端页面，安装后不需要启动 Vite 服务。`pnpm tauri dev` 仅用于开发。
+单架构构建使用 `pnpm prepare:engine -- --arch arm64`（或 `x64`），然后执行 `pnpm pack:mac`；在 Windows x64 上，打开 Visual Studio x64 开发者 PowerShell，确保可用 MSVC、CMake、Ninja 和 Strawberry Perl。安装 Qt **6.8.3 MSVC 2022 x64**，将 `$env:SCREENSWITCH_QT_WIN` 设为该 SDK 目录，再运行 `pnpm install --frozen-lockfile` 和 `pnpm pack:win`。安装包内置从锁定源码构建的 Deskflow Core 和前端页面，安装后不需要启动 Vite 服务。`pnpm tauri dev` 仅用于开发。
 
 开发模式：
 
@@ -226,15 +226,12 @@ DDC/CI 方案参考了 [deskflow-ddc](https://github.com/Fantasy1316/deskflow-dd
 
 MIT。详见 [LICENSE](./LICENSE)。
 
-### 双端诊断版
+### 双端诊断与联测
 
-Windows x64：`pnpm pack:win:diagnostic`。macOS Universal：在同一 Git 提交上运行 `pnpm pack:mac:universal:diagnostic`（运行时准备步骤同上）。诊断版会在托盘显示「打开诊断日志」。日志为按 UTC 日期轮转的 `screenswitch.jsonl.*`；请从发生问题的两台电脑分别复制当天的文件。两端用同一个 `transition` ID 关联一次切换；`ddc_write_returned_ok` 表示写入命令返回成功，不代表屏幕读回确认。日志只存在本机，不记录键盘、剪贴板、私钥或引擎的原始输出。普通打包不启用此功能。
+从「设置 → 设备间共享」开启诊断模式（默认关闭，无需安装不同版本）。两端同时开启后，可点击「获取对端日志」，通过已配对设备的加密连接读取最近一段日志。按 UTC 日期轮转的本机日志名为 `screenswitch.jsonl.*`，最多保留七个日志文件。两端可用同一 `transition` ID 关联一次切换；`ddc_write_returned_ok` 仅表示写入返回成功，不代表读取确认。诊断不记录按键、剪切板内容、私钥或引擎原始输出。
 
-#### Mac → Windows 键鼠共享预览
+1. 两端安装同一提交。Mac 端执行 `pnpm prepare:engine:universal` 后用 `pnpm pack:mac:universal` 打包。先配对，再分别保存各自实际接入的显示器输入。
+2. 允许 Mac 的本地网络访问，并为应用使用的 Deskflow Core 授予辅助功能、输入监控权限。若要手动添加 Core，可在应用数据目录的 `input-engine` 下找到解包后的 `Deskflow.app`。如已运行其他 Deskflow Core，请先手动退出它。
+3. 从 Windows 点击 Mac，用 Windows 的键鼠操作 Mac；点回 Windows。再从 Mac 点击 Windows，用 Mac 的键鼠操作 Windows。使用空白窗口和无敏感内容的测试文本验证。画面未跟随时，可以通过显示器输入菜单手动切回，也可在当前物理键盘上按 Control+Alt/Option+Shift+F12 请求收回键鼠。
 
-1. 两端装同一提交的诊断版。Mac 端先执行 `pnpm prepare:engine:universal`，再执行 `pnpm pack:mac:universal:diagnostic`；旧的 universal 引擎没有路由确认接口，不能用于联测。
-2. Mac 的键鼠作为测试输入。先配对，然后分别保存各自实际接入的显示器输入。即使启用共享，缺少任一输入源也可以保持绑定，切换时才提示。
-3. 在两台电脑的 ScreenSwitch 托盘菜单勾选「键鼠共享预览（使用 Mac 上的键鼠）」。允许 macOS 的本地网络访问，并按系统提示为 ScreenSwitch 使用的 Deskflow Core 授予辅助功能、输入监控权限，重试切换。Mac 权限面板中若需手动添加 Deskflow，可在 Finder 中打开 ScreenSwitch 应用数据目录下 `input-engine` 内解包出的 `Deskflow.app`。若已运行其他 Deskflow Core，请先手动退出该 Core，避免两套程序同时捕获输入；ScreenSwitch 不会替你停止第三方 Deskflow。
-4. 从 Mac 点选 Windows，黑屏恢复后验证鼠标与键盘；从 Windows 快速切换或托盘点回 Mac。测试时打开工作文档前请先用空白窗口验证，不转发剪贴板。需要仅切画面时，两端都取消勾选共享。若画面未跟随，可用显示器输入菜单手动切回 Mac；在 Mac 键盘按 Control+Option+Shift+F12 可请求仅收回键鼠，也可退出任一端 ScreenSwitch。
-
-联测只需专用局域网：ScreenSwitch 发现 / 切换协商用 UDP/TCP `48219`，Deskflow 只接受配对签名交换的 TLS 指纹，流量走 TCP `48220`（Mac 监听）；不要在路由器上转发这些端口。任何连接失败都不要把防火墙整体关闭。
+本机网络使用 UDP/TCP `48219`（发现和切换协商）、TCP `48220`（Deskflow 双端证书认证）及 TCP `48221`（加密的诊断和剪切板）。只对可信专用局域网放行；不要在路由器转发端口或关闭整套防火墙。

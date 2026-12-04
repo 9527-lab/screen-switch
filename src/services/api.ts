@@ -7,6 +7,8 @@ import type {
   PairingSnapshot,
   Side,
   StateSnapshot,
+  SharingSnapshot,
+  SharingSetting,
   ThemeMode,
 } from "../types";
 
@@ -21,6 +23,10 @@ export const api = {
   setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   setTheme: (theme: ThemeMode) => invoke("set_theme", { theme }),
   pairingState: () => invoke<PairingSnapshot>("pairing_state"),
+  sharingSettings: () => invoke<SharingSnapshot>("sharing_settings"),
+  setSharingSetting: (setting: SharingSetting, enabled: boolean) =>
+    invoke<SharingSnapshot>("set_sharing_setting", { setting, enabled }),
+  peerDiagnostics: () => invoke<string>("peer_diagnostics"),
   lanPanel: () => invoke<LanPanel>("lan_panel"),
   requestPairing: (id: string) => invoke("request_pairing", { id }),
   confirmPairing: (id: string) => invoke("confirm_pairing", { id }),

@@ -40,12 +40,13 @@ impl Offer {
     }
 }
 
-/// Exactly one side must advertise the packaged routing extension.
-pub fn is_host(local: &Offer, peer: &Offer) -> Result<bool, &'static str> {
-    if !local.valid() || !peer.valid() || local.can_host == peer.can_host {
+/// The initiator is preferred for a new session; retain the physical host of
+/// an established session when switching from either side of the monitor.
+pub fn is_host(local: &Offer, peer: &Offer, prefer_local: bool) -> Result<bool, &'static str> {
+    if !local.valid() || !peer.valid() || (!local.can_host && !peer.can_host) {
         return Err("shareUnsupportedPair");
     }
-    Ok(local.can_host)
+    Ok(local.can_host && (prefer_local || !peer.can_host))
 }
 
 struct Identity {
@@ -124,6 +125,21 @@ impl Sharing {
         Ok(self.identity().await?.offer.clone())
     }
 
+    pub async fn active_host(&self, peer: Uuid, local: Uuid) -> Option<Uuid> {
+        let mut running = self.engine.lock().await;
+        let engine = running.as_mut()?;
+        (engine.peer.id == peer
+            && engine.connected.load(Ordering::Acquire)
+            && engine.child.try_wait().ok()?.is_none())
+        .then_some(if engine.local_is_host { local } else { peer })
+    }
+
+    pub async fn stop_if_idle(&self, access: &Mutex<()>) {
+        if let Ok(_guard) = access.try_lock() {
+            self.stop().await;
+        }
+    }
+
     pub async fn stop(&self) {
         if let Some(mut engine) = self.engine.lock().await.take() {
             let _ = engine.child.kill().await;
@@ -138,6 +154,7 @@ impl Sharing {
         peer_id: Uuid,
         address: IpAddr,
         offer: Offer,
+        local_is_host: bool,
         transition: Uuid,
     ) -> Result<()> {
         ensure!(
@@ -145,7 +162,14 @@ impl Sharing {
             "invalid address"
         );
         let identity = self.identity().await?;
-        let local_is_host = is_host(&identity.offer, &offer).map_err(|reason| anyhow!(reason))?;
+        ensure!(
+            if local_is_host {
+                identity.offer.can_host
+            } else {
+                offer.can_host
+            },
+            "unsupported host"
+        );
         let peer = Peer {
             id: peer_id,
             address,
@@ -153,7 +177,10 @@ impl Sharing {
         };
         let mut running = self.engine.lock().await;
         if let Some(engine) = running.as_mut() {
-            if engine.peer == peer && engine.child.try_wait()?.is_none() {
+            if engine.peer == peer
+                && engine.local_is_host == local_is_host
+                && engine.child.try_wait()?.is_none()
+            {
                 return Ok(());
             }
             let _ = engine.child.kill().await;
@@ -186,15 +213,9 @@ impl Sharing {
         if local_is_host {
             fs::write(
                 &server,
-                crate::deskflow::ServerConfig {
-                    screens: vec![own.clone(), remote.clone()],
-                    links: vec![],
-                    options: vec![
-                        "clipboardSharing = false".into(),
-                        format!("keystroke(Control+Alt+Shift+F12) = switchToScreen({own})"),
-                    ],
-                }
-                .render(),
+                format!(
+                    "section: options\n    clipboardSharing = false\n    keystroke(Control+Alt+Shift+F12) = switchToScreen({own})\nend\n"
+                ),
             )?;
         }
         let _ = fs::remove_file(base.join("route"));
@@ -206,7 +227,10 @@ impl Sharing {
                 ("core/port", &PORT.to_string()),
                 ("client/remoteHost", &address.to_string()),
                 ("client/languageSync", "false"),
-                ("daemon/logLevel", "Debug"),
+                // Deskflow 1.27 reads screen names from these INI groups.
+                ("computer_local/name", &own),
+                ("computer_peer/name", &remote),
+                ("log/level", "Debug"),
                 ("security/tlsEnabled", "true"),
                 ("security/checkPeerFingerprints", "true"),
                 ("security/certificate", &qt_path(&cert)?),
@@ -231,6 +255,9 @@ impl Sharing {
             #[cfg(windows)]
             command.creation_flags(0x08000000);
         }
+        // Allow two isolated cores on the same machine only for tests.
+        #[cfg(test)]
+        command.arg("--new-instance");
         let mut child = command
             .spawn()
             .context("could not start packaged Deskflow")?;
@@ -466,13 +493,14 @@ mod tests {
             can_host: false,
         };
         let receiver = candidate.clone();
-        assert!(is_host(&candidate, &receiver).is_err());
+        assert!(is_host(&candidate, &receiver, true).is_err());
         candidate.can_host = true;
-        assert_eq!(is_host(&candidate, &receiver), Ok(true));
-        assert_eq!(is_host(&receiver, &candidate), Ok(false));
-        assert!(is_host(&candidate, &candidate).is_err());
+        assert_eq!(is_host(&candidate, &receiver, true), Ok(true));
+        assert_eq!(is_host(&receiver, &candidate, true), Ok(false));
+        assert_eq!(is_host(&candidate, &candidate, true), Ok(true));
+        assert_eq!(is_host(&candidate, &candidate, false), Ok(false));
         candidate.certificate.insert(0, '\n');
-        assert!(is_host(&candidate, &receiver).is_err());
+        assert!(is_host(&candidate, &receiver, true).is_err());
     }
 
     #[tokio::test]
@@ -509,6 +537,97 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
+    #[ignore = "requires the patched Windows runtime and an interactive desktop"]
+    async fn bundled_host_listens_on_deskflow_port() {
+        let sharing = Sharing::new(
+            std::env::temp_dir().join(format!("screenswitch-host-smoke-{}", Uuid::new_v4())),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/deskflow"),
+        );
+        let mut peer = sharing.offer().await.unwrap();
+        assert!(peer.can_host);
+        peer.instance = Uuid::new_v4();
+        peer.certificate = "a".repeat(64);
+        let local = Uuid::new_v4();
+        let remote = Uuid::new_v4();
+        sharing
+            .prepare(
+                local,
+                remote,
+                std::net::Ipv4Addr::LOCALHOST.into(),
+                peer,
+                true,
+                Uuid::new_v4(),
+            )
+            .await
+            .unwrap();
+        let listening = tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                if tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, PORT))
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        sharing.stop().await;
+        assert!(
+            listening.is_ok(),
+            "patched Deskflow did not start the server"
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires the patched Windows runtime and an interactive desktop"]
+    async fn bundled_engines_connect_and_acknowledge_a_local_route() {
+        use std::net::{IpAddr, Ipv4Addr};
+        let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/deskflow");
+        let root = std::env::temp_dir().join(format!("screenswitch-tls-smoke-{}", Uuid::new_v4()));
+        let server = Sharing::new(root.join("server"), resources.clone());
+        let client = Sharing::new(root.join("client"), resources);
+        let server_id = Uuid::new_v4();
+        let client_id = Uuid::new_v4();
+        let address: IpAddr = Ipv4Addr::LOCALHOST.into();
+        let transition = Uuid::new_v4();
+        let result: Result<()> = async {
+            server
+                .prepare(
+                    server_id,
+                    client_id,
+                    address,
+                    client.offer().await?,
+                    true,
+                    transition,
+                )
+                .await?;
+            client
+                .prepare(
+                    client_id,
+                    server_id,
+                    address,
+                    server.offer().await?,
+                    false,
+                    transition,
+                )
+                .await?;
+            tokio::try_join!(
+                server.wait_connected(transition),
+                client.wait_connected(transition)
+            )?;
+            // Exercise the patched route/ack without detaching the real cursor.
+            server.route(transition, server_id).await
+        }
+        .await;
+        client.stop().await;
+        server.stop().await;
+        result.unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     #[ignore = "requires a prepared Windows Deskflow resource; starts an isolated loopback client"]
     async fn bundled_client_starts_without_trusting_global_deskflow() {
         let root = std::env::temp_dir().join(format!("screenswitch-smoke-{}", Uuid::new_v4()));
@@ -530,6 +649,7 @@ mod tests {
                 Uuid::new_v4(),
                 std::net::Ipv4Addr::LOCALHOST.into(),
                 fake_host,
+                false,
                 transition,
             )
             .await

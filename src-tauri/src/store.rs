@@ -10,6 +10,24 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SharingSettings {
+    pub input: bool,
+    pub clipboard: bool,
+    pub diagnostics: bool,
+}
+
+impl Default for SharingSettings {
+    fn default() -> Self {
+        Self {
+            input: true,
+            clipboard: true,
+            diagnostics: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Stored {
@@ -17,7 +35,7 @@ pub struct Stored {
     pub config: Config,
     pub profiles: Vec<Profile>,
     pub peer_binding: Option<PeerBinding>,
-    pub share_input: bool,
+    pub sharing: SharingSettings,
     pub(crate) revoked_bindings: Vec<RevokedBinding>,
     #[serde(default = "default_locale")]
     pub locale: String,
@@ -34,7 +52,7 @@ impl Default for Stored {
             config: Config::default(),
             profiles: vec![],
             peer_binding: None,
-            share_input: false,
+            sharing: SharingSettings::default(),
             revoked_bindings: vec![],
             locale: default_locale(),
         }
@@ -78,7 +96,6 @@ impl Store {
         let previous = self.value.clone();
         if was_active {
             self.value.peer_binding = None;
-            self.value.share_input = false;
         }
         self.value.revoked_bindings.push(RevokedBinding {
             binding,

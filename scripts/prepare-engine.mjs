@@ -1,4 +1,5 @@
 import { prepareMacCore } from './prepare-engine-macos.mjs'
+import { prepareWindowsCore } from './prepare-engine-windows.mjs'
 import { prepareLinux } from './prepare-engine-linux.mjs'
 import { downloadVerified } from './download-verified.mjs'
 import { macArchitecture, verifyMacArchitecture } from './macos-architecture.mjs'
@@ -40,20 +41,6 @@ mkdirSync(cache, { recursive: true })
 mkdirSync(destination, { recursive: true })
 const version = '1.27.0'
 const sourceRevision = '081f6478e654a112168879e67a41ce7d7e4ae3af'
-const assets = {
-  'darwin-arm64': {
-    name: `deskflow-${version}-macos-arm64.dmg`,
-    sha256: 'dd21e79e566314394214906d3338c505d337af536fc580c022ee3fadffad0c97',
-  },
-  'darwin-x64': {
-    name: `deskflow-${version}-macos-x86_64.dmg`,
-    sha256: '8aca3c77a1b16b9a3d6b8a380e5e38a0e6abf6d241bb32dcf3cf8b67abbff5d8',
-  },
-  win32: {
-    name: `deskflow-${version}-win-x64-portable.zip`,
-    sha256: '8d19004cc3625623489d96580c1b58fd13ee78185689907fd4478595f93fab9a',
-  },
-}
 const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
 function download(name, url, expected) {
   return downloadVerified({ cache, name, url, sha256: expected })
@@ -70,19 +57,9 @@ if (platform === 'linux') {
   prepareLinux({ root, cache, destination, source, sourceRevision, version, digest, download })
   process.exit(0)
 }
-const asset = assets[platform === 'darwin' ? `darwin-${arch}` : platform]
-const archive =
-  platform === 'darwin'
-    ? null
-    : download(
-        asset.name,
-        `https://github.com/deskflow/deskflow/releases/download/v${version}/${asset.name}`,
-        asset.sha256,
-      )
 const staging = mkdtempSync(join(tmpdir(), 'ddc-engine-'))
 const target = join(destination, 'deskflow')
 try {
-  mkdirSync(join(staging, 'content'))
   rmSync(target, { recursive: true, force: true })
   mkdirSync(target)
   let patched = null
@@ -93,10 +70,7 @@ try {
     const nativeFiles = verifyMacArchitecture(join(target, 'Deskflow.app'), arch)
     console.log(`Verified ${nativeFiles} native engine files for macOS/${arch}`)
   } else {
-    if (process.platform === 'win32') {
-      execFileSync(tar, ['-xf', archive, '-C', join(staging, 'content')], { stdio: 'inherit', windowsHide: true })
-    } else execFileSync('unzip', ['-q', archive, '-d', join(staging, 'content')])
-    cpSync(join(staging, 'content'), join(target, 'runtime'), { recursive: true })
+    patched = prepareWindowsCore({ root, cache, source, sourceRevision, target, tar })
   }
   function findBinary(directory, prefix = '') {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -146,7 +120,7 @@ try {
         archiveSha256,
         sourceRevision,
         sourceSha256: digest(source),
-        upstreamArchiveSha256: platform === 'darwin' ? digest(source) : asset.sha256,
+        upstreamArchiveSha256: digest(source),
         ...(patched
           ? {
               inputRoute: true,

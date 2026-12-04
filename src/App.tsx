@@ -19,6 +19,7 @@ import { inputDraft, inputValue, type InputDraft } from "./services/inputSources
 import { api } from "./services/api";
 import { useTheme } from "./hooks/useTheme";
 import { usePairing } from "./hooks/usePairing";
+import { useLanPanel } from "./hooks/useLanPanel";
 import { sameInputMapping } from "./services/pairing";
 import { useI18n, type Locale } from "./services/i18n";
 import {
@@ -51,13 +52,14 @@ export default function App() {
         ? "settings"
         : "main",
   );
+  const lanPanel = useLanPanel(view === "main");
   const [displayId, setDisplayId] = useState("");
   const [identity, setIdentity] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState("");
   const [protocol, setProtocol] = useState<ProtocolChoice>("auto");
   const [localSource, setLocalSource] = useState(() => inputDraft(null));
   const localInput = inputValue(localSource.code);
-  const [shortcut, setShortcut] = useState("Cmd+Shift+ArrowRight");
+  const [shortcut, setShortcut] = useState("");
   const [autostart, setAutostart] = useState(false);
 
   const [message, setMessage] = useState<string | null>(null);
@@ -104,7 +106,7 @@ export default function App() {
       setDisplayId(s.config.displayId);
       setProtocol(s.config.ddcProtocol);
       setLocalSource(inputDraft(s.config.localInput, s.config.localInputLabel));
-      setShortcut(s.shortcut || s.config.shortcut || "Cmd+Shift+ArrowRight");
+      setShortcut(s.shortcut || s.config.shortcut);
       setAutostart(s.autostart);
       setLocale(s.locale === "en-US" ? "en-US" : "zh-CN");
 
@@ -340,7 +342,7 @@ export default function App() {
                   </GlassButton>
                 </div>
               </GlassCard>
-              <PeerPairing pairing={pairing} switching={switching || saving}
+              <PeerPairing pairing={pairing} {...lanPanel} switching={switching || saving}
                 unsavedMapping={!!unsavedMapping} onSwitch={(side) => void switchSide(side)} />
             </>
           ) : (

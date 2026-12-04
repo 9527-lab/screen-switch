@@ -395,10 +395,12 @@ impl Lan {
         discovery.prune(now);
         let mut room = self.room.lock().unwrap();
         room.expire(now);
-        let online = binding.filter(|binding| self.presence.lock().unwrap().online(binding, now));
         Panel {
-            online_peer: online.map(|binding| binding.peer.id),
-            online_pairing: online.and_then(|binding| binding.pairing_id),
+            peer_presence: binding.map(|binding| PeerPresence {
+                peer_id: binding.peer.id,
+                pairing_id: binding.pairing_id,
+                online: self.presence.lock().unwrap().online(binding, now),
+            }),
             devices: discovery
                 .peers
                 .values()
@@ -739,11 +741,18 @@ fn broadcast_addresses() -> Vec<SocketAddr> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Panel {
-    online_peer: Option<Uuid>,
-    online_pairing: Option<Uuid>,
+    peer_presence: Option<PeerPresence>,
     devices: Vec<LanDevice>,
     pending: Option<Pending>,
     issue: Option<Issue>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerPresence {
+    peer_id: Uuid,
+    pairing_id: Option<Uuid>,
+    online: bool,
 }
 
 struct Discovered {

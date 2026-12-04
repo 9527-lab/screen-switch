@@ -105,6 +105,8 @@ pub fn run() {
                     .min_inner_size(320.0, 128.0)
                     .visible(false)
                     .decorations(false)
+                    // On Windows, WebView2 supplies the transparent backing;
+                    // the renderer paints only the rounded card.
                     .transparent(true)
                     .always_on_top(true)
                     .skip_taskbar(true)
@@ -234,22 +236,9 @@ pub fn apply_theme(window: &tauri::WebviewWindow, theme: &str) {
             Some(14.0),
         );
     }
-    #[cfg(target_os = "windows")]
-    {
-        // Acrylic on a large, moving window is expensive on some Windows builds.
-        // Keep it only on the small switch overlay.
-        if window.label() != "overlay" {
-            return;
-        }
-        use window_vibrancy::apply_acrylic;
-        let tint = if theme == "light" {
-            (235, 235, 240, 180)
-        } else {
-            (24, 24, 24, 160)
-        };
-        let _ = apply_acrylic(window, Some(tint));
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    // Windows Acrylic fills the entire HWND, including the transparent area
+    // outside the overlay card. Leave the native material disabled there.
+    #[cfg(not(target_os = "macos"))]
     {
         let _ = (window, theme);
     }

@@ -12,7 +12,7 @@
 
 - 🖥️ **DDC/CI input switching** — switch a monitor's input source in software, no extra hardware or KVM needed.
 - 🚀 **Silent, tray-only launch** — the app lives in the macOS menu bar / Windows system tray; the settings window opens only when you ask for it.
-- ⌨️ **Global shortcut** — default `Command + Shift + Right Arrow` (macOS) / `Win + Shift + Right Arrow` (Windows); fully rebindable.
+- ⌨️ **Global shortcut** — default `Command + Shift + Right Arrow` (macOS) / `Ctrl + Shift + Right Arrow` (Windows); fully rebindable.
 - 🪟 **Command-Tab style overlay** — paired computers show a departure animation before the switch and an arrival animation after the command succeeds.
 - 🍎 **Apple Liquid Glass aesthetic** — native vibrancy / acrylic, light & dark themes, follow-system option.
 - 🌐 **Bilingual UI** — Chinese (Simplified) and English, switchable in Settings → General.
@@ -125,7 +125,7 @@ MIT. See [LICENSE](./LICENSE).
 
 - 🖥️ **DDC/CI 输入切换** — 纯软件切换显示器的输入源，无需额外硬件或 KVM。
 - 🚀 **静默托盘启动** — 常驻 macOS 菜单栏 / Windows 系统托盘，设置窗口仅在需要时打开。
-- ⌨️ **全局快捷键** — 默认 `Command + Shift + 右方向键`（macOS）/ `Win + Shift + 右方向键`（Windows），可自由重新录制。
+- ⌨️ **全局快捷键** — 默认 `Command + Shift + 右方向键`（macOS）/ `Ctrl + Shift + 右方向键`（Windows），可自由重新录制。
 - 🪟 **Command-Tab 风格切换动画** — 设备互绑后，切出前预告，切入后提示。
 - 🍎 **苹果毛玻璃质感** — 原生 vibrancy / acrylic，浅色 / 深色 / 跟随系统三种主题。
 - 🌐 **中英双语界面** — 设置 → 通用 中可切换简体中文 / English。

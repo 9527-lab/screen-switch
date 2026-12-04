@@ -301,6 +301,7 @@ input {
 
 .lan-link--online, .lan-status--online { --lan-link-color: var(--green); }
 .lan-link--offline, .lan-status--offline { --lan-link-color: var(--danger); }
+.lan-link--unknown { --lan-link-color: var(--glass-border-strong); }
 .lan-status { font-size: 11px; color: var(--text-primary); }
 .lan-status::before {
   content: "";
@@ -330,12 +331,6 @@ input {
   border-radius: 12px;
   background: transparent;
   cursor: pointer;
-  animation: lan-appear 220ms ease-out both;
-}
-
-@keyframes lan-appear {
-  from { opacity: 0; transform: scale(0.9); }
-  to { opacity: 1; transform: scale(1); }
 }
 
 .lan-device--button:focus-visible { outline: none; }
@@ -383,7 +378,6 @@ input {
 
 @media (prefers-reduced-motion: reduce) {
   .lan-map__local { transition: none; }
-  .lan-device--button { animation: none; }
   .lan-radar i { display: none; }
 }
 
@@ -1150,6 +1144,14 @@ input {
     inset 0 1px 0 var(--glass-highlight);
   animation: overlay-pop 0.22s cubic-bezier(0.16, 1, 0.3, 1);
   transform-origin: center;
+}
+
+/* Windows has no native material behind the WebView2 overlay. Tint only the
+   rounded card for contrast, leaving the window margins and corners clear. */
+[data-window-chrome="windows-overlay"] .overlay-bar {
+  background: color-mix(in srgb, var(--window-bg) 92%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .overlay-item {

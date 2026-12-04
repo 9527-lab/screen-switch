@@ -128,8 +128,6 @@ const zhCN: Record<string, string> = {
   lanIssueExpired: "配对已超时，请再次点击设备图标。",
   lanIssueSave: "无法保存绑定，请检查配置目录是否可写。",
   lanWorking: "处理中…",
-  lanRecent: "最近切换目标",
-  lanUnconfirmed: "未验证物理输入",
   overlayArriving: "已切入",
   overlaySwitching: "切换中…",
 };
@@ -250,8 +248,6 @@ const enUS: Record<string, string> = {
   lanIssueExpired: "Pairing timed out. Select the device icon to try again.",
   lanIssueSave: "Couldn't save the pairing. Check that the settings folder is writable.",
   lanWorking: "Working…",
-  lanRecent: "Last switch target",
-  lanUnconfirmed: "Physical input not verified",
   overlayArriving: "Switched",
   overlaySwitching: "Switching…",
 };

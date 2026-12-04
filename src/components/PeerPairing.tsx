@@ -33,23 +33,11 @@ function DeviceIcon({ device, caption, scanning }: { device?: LanDevice; caption
   </>;
 }
 
-// Keep existing devices in place when a newly discovered ID sorts ahead of them.
-function orderDevices(previous: LanPanel | null, next: LanPanel): LanPanel {
-  const unseen = new Map(next.devices.map((device) => [device.id, device]));
-  const retained = previous?.devices.flatMap(({ id }) => {
-    const device = unseen.get(id);
-    unseen.delete(id);
-    return device ? [device] : [];
-  }) ?? [];
-  return { ...next, devices: [...retained, ...unseen.values()] };
-}
-
-export function PeerPairing({ pairing, switching, unsavedMapping, onSwitch }: {
-  pairing: PairingSnapshot | null; switching: boolean; unsavedMapping: boolean; onSwitch: (side: Side) => void;
+export function PeerPairing({ pairing, panel, scanError, switching, unsavedMapping, onSwitch }: {
+  pairing: PairingSnapshot | null; panel: LanPanel | null; scanError: string | null;
+  switching: boolean; unsavedMapping: boolean; onSwitch: (side: Side) => void;
 }) {
   const { t } = useI18n();
-  const [panel, setPanel] = useState<LanPanel | null>(null);
-  const [scanError, setScanError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<PeerBinding | null>(null);
@@ -60,28 +48,11 @@ export function PeerPairing({ pairing, switching, unsavedMapping, onSwitch }: {
   const peers = counterpart ? [counterpart] : panel?.devices.filter((device) => device.id !== pairing?.local.id) ?? [];
   const scanning = !binding && !pending && !scanError;
   const solo = peers.length === 0;
-  const online = !!binding && !scanError && panel?.onlinePeer === binding.peer.id
-    && panel.onlinePairing === binding.pairingId;
+  const presence = panel?.peerPresence;
+  const online = binding && presence?.peerId === binding.peer.id && presence.pairingId === binding.pairingId
+    ? presence.online : null;
+  const connection = online === null ? "unknown" : online ? "online" : "offline";
   const confirmUnbind = !!selected && selected.peer.id === binding?.peer.id && selected.pairingId === binding?.pairingId;
-
-  useEffect(() => {
-    let live = true;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      try {
-        if (!document.hidden) {
-          const next = await api.lanPanel();
-          if (live) { setPanel((previous) => orderDevices(previous, next)); setScanError(null); }
-        }
-      } catch (error) {
-        if (live) setScanError(String(error));
-      } finally {
-        if (live) timer = setTimeout(poll, 950);
-      }
-    }
-    void poll();
-    return () => { live = false; clearTimeout(timer); };
-  }, []);
 
   useEffect(() => {
     const modal = dialog.current;
@@ -102,7 +73,7 @@ export function PeerPairing({ pairing, switching, unsavedMapping, onSwitch }: {
       <p className="hint">{t(binding ? "lanSwitchHint" : "lanHint")}</p>
       {binding && unsavedMapping && <p className="hint">{t("lanSavedOnly")}</p>}
       <div className={`lan-map${solo ? " lan-map--solo" : ""}${peers.length > 1 ? " lan-map--many" : ""}`}>
-        {binding && <span className={`lan-link ${online ? "lan-link--online" : "lan-link--offline"}`} aria-hidden="true" />}
+        {binding && <span className={`lan-link lan-link--${connection}`} aria-hidden="true" />}
         <div className="lan-map__slot lan-map__local">
           {binding ? <button type="button" className="lan-device lan-device--button"
             title={t("switchLocal")} disabled={switching || busy} onClick={() => onSwitch("local")}>
@@ -121,7 +92,7 @@ export function PeerPairing({ pairing, switching, unsavedMapping, onSwitch }: {
                   else void run(() => api.requestPairing(peer.id));
                 }}>
                 <DeviceIcon device={peer} />
-                {binding && <span className={`lan-status ${online ? "lan-status--online" : "lan-status--offline"}`}>
+                {binding && online !== null && <span className={`lan-status lan-status--${connection}`}>
                   {t(online ? "lanOnline" : "lanOffline")}
                 </span>}
               </button>
@@ -135,7 +106,6 @@ export function PeerPairing({ pairing, switching, unsavedMapping, onSwitch }: {
           setActionError(null); setSelected(binding);
         }}>{t("lanUnbind")}</GlassButton>
       </div>}
-      {binding && pairing?.lastTarget && <p className="hint" role="status">{t("lanUnconfirmed")}</p>}
       {pending && (
         <div className="lan-pending__details" aria-live="polite">
           <p className="hint">{t(!pending.incoming ? "lanWaitingPeer" : pending.confirmed ? "lanPairSaving" : "lanPairIncoming")}</p>

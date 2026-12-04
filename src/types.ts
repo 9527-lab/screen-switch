@@ -52,8 +52,7 @@ export interface LanPending {
 }
 
 export interface LanPanel {
-  onlinePeer: string | null;
-  onlinePairing: string | null;
+  peerPresence: { peerId: string; pairingId: string | null; online: boolean } | null;
   devices: LanDevice[];
   pending: LanPending | null;
   issue: "bound" | "cancelled" | "expired" | "save" | null;
@@ -67,7 +66,6 @@ export interface PeerBinding {
 export interface PairingSnapshot {
   local: LanDevice;
   binding: PeerBinding | null;
-  lastTarget: Side | null;
   localPort: { protocol: InputProtocol; value: number; label: string | null } | null;
 }
 

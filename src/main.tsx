@@ -23,8 +23,9 @@ document.documentElement.dataset.theme =
 // lightweight switch animation instead of the full settings UI.
 const isOverlay = (window as unknown as { __DDC_OVERLAY__?: boolean }).__DDC_OVERLAY__ === true;
 
-const windowsMain = !isOverlay && isTauri() && /\bWindows\b/i.test(navigator.userAgent);
-if (windowsMain) document.documentElement.dataset.windowChrome = "windows";
+const isWindows = isTauri() && /\bWindows\b/i.test(navigator.userAgent);
+const windowsMain = !isOverlay && isWindows;
+if (isWindows) document.documentElement.dataset.windowChrome = isOverlay ? "windows-overlay" : "windows";
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

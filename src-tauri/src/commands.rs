@@ -138,22 +138,14 @@ async fn hide_switch_overlay(app: &AppHandle, state: &AppState, transition: Opti
 pub struct PairingSnapshot {
     local: LanDevice,
     binding: Option<PeerBinding>,
-    last_target: Option<Side>,
     local_port: Option<Port>,
 }
 
 async fn pairing_snapshot(state: &AppState) -> PairingSnapshot {
     let store = state.store.lock().await;
-    let binding = store.value.peer_binding.clone();
-    let last_target = if binding.is_some() {
-        state.targets.lock().await.paired
-    } else {
-        None
-    };
     PairingSnapshot {
         local: state.lan.local().clone(),
-        binding,
-        last_target,
+        binding: store.value.peer_binding.clone(),
         local_port: Port::from_config(&store.value.config),
     }
 }

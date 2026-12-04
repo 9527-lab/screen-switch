@@ -1,7 +1,7 @@
 use crate::{
     ddc::Profile,
     lan::{PeerBinding, RevokedBinding},
-    model::Config,
+    model::{migrate_legacy_shortcut, Config},
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -125,12 +125,13 @@ impl Store {
         fs::create_dir_all(&directory)
             .with_context(|| format!("无法创建配置目录 {}", directory.display()))?;
         let path = directory.join("settings.json");
-        let value = if path.is_file() {
+        let mut value: Stored = if path.is_file() {
             let bytes = fs::read(&path).with_context(|| "无法读取配置文件")?;
             serde_json::from_slice(&bytes).unwrap_or_default()
         } else {
             Stored::default()
         };
+        migrate_legacy_shortcut(&mut value.config.shortcut, cfg!(target_os = "windows"));
         Ok(Self { directory, value })
     }
 

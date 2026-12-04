@@ -149,6 +149,7 @@ try {
         upstreamArchiveSha256: platform === 'darwin' ? digest(source) : asset.sha256,
         ...(patched
           ? {
+              inputRoute: true,
               patchSha256: patched.patchSha256,
               qtVersion: patched.qtVersion,
               opensslVersion: patched.opensslVersion,

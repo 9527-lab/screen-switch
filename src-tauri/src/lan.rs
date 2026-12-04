@@ -166,6 +166,12 @@ pub struct Notice {
     pub phase: Phase,
     pub side: Side,
     pub port: Option<Port>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub share_input: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn now_ms() -> u64 {
@@ -243,6 +249,7 @@ pub struct Lan {
     identity: DeviceIdentity,
     device: LanDevice,
     listener: OnceCell<std::sync::Arc<UdpSocket>>,
+    input_listener: OnceCell<()>,
     discovery: Mutex<Discovery>,
     room: Mutex<Room>,
     replay: Mutex<ReplayGuard>,
@@ -295,6 +302,7 @@ impl Lan {
             identity,
             device,
             listener: OnceCell::new(),
+            input_listener: OnceCell::new(),
             discovery: Mutex::default(),
             room: Mutex::default(),
             replay: Mutex::default(),
@@ -303,6 +311,21 @@ impl Lan {
 
     pub fn local(&self) -> &LanDevice {
         &self.device
+    }
+
+    pub(crate) fn sign(&self, bytes: &[u8]) -> String {
+        self.identity.sign_hex(bytes)
+    }
+
+    pub async fn start_input(&self, app: &AppHandle) -> Result<()> {
+        self.input_listener
+            .get_or_try_init(|| async {
+                let listener = crate::input_control::listener().await?;
+                tokio::spawn(crate::input_control::run(app.clone(), listener));
+                Ok::<_, std::io::Error>(())
+            })
+            .await?;
+        Ok(())
     }
 
     pub async fn start(&self, app: &AppHandle) -> Result<()> {
@@ -412,6 +435,18 @@ impl Lan {
         side: Side,
         port: Option<Port>,
     ) -> Result<Vec<u8>> {
+        self.signed_notice_with_input(binding, transition, phase, side, port, false)
+    }
+
+    fn signed_notice_with_input(
+        &self,
+        binding: &PeerBinding,
+        transition: Uuid,
+        phase: Phase,
+        side: Side,
+        port: Option<Port>,
+        share_input: bool,
+    ) -> Result<Vec<u8>> {
         let notice = Notice {
             from: self.device.id,
             to: binding.peer.id,
@@ -420,6 +455,7 @@ impl Lan {
             phase,
             side,
             port,
+            share_input,
         };
         let signature = self.identity.sign_hex(&notice.signed_bytes()?);
         Ok(packet_bytes(Packet::Notice { notice, signature })?)
@@ -765,11 +801,12 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 }
             }
             Packet::Notice { notice, signature } => {
-                let (binding, port) = {
+                let (binding, port, share_input) = {
                     let store = state.store.lock().await;
                     (
                         store.value.peer_binding.clone(),
                         Port::from_config(&store.value.config),
+                        store.value.share_input,
                     )
                 };
                 let Some(binding) = binding else {
@@ -785,12 +822,13 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                     // No DDC lock here: both machines may be waiting for a reply.
                     Phase::Probe => {
                         tracing::info!(target: "screenswitch", event = "signed_probe_received", transition = %notice.transition, configured = port.is_some());
-                        if let Ok(ready) = lan.signed_notice(
+                        if let Ok(ready) = lan.signed_notice_with_input(
                             &binding,
                             notice.transition,
                             Phase::Ready,
                             notice.side,
                             port,
+                            share_input,
                         ) {
                             let _ = socket.send_to(&ready, address).await;
                         }
@@ -1058,6 +1096,7 @@ mod tests {
             transition: Uuid::new_v4(),
             sent_ms: now,
             phase: Phase::Preview,
+            share_input: false,
             side: Side::Local,
             port: None,
         };

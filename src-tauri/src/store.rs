@@ -13,6 +13,7 @@ pub struct Stored {
     pub config: Config,
     pub profiles: Vec<Profile>,
     pub peer_binding: Option<PeerBinding>,
+    pub share_input: bool,
     #[serde(default = "default_locale")]
     pub locale: String,
 }
@@ -28,6 +29,7 @@ impl Default for Stored {
             config: Config::default(),
             profiles: vec![],
             peer_binding: None,
+            share_input: false,
             locale: default_locale(),
         }
     }

@@ -1,11 +1,13 @@
 pub mod commands;
+pub mod ddc;
 pub mod deskflow;
+pub mod desktop;
 pub mod device;
 pub mod diagnostics;
+mod input_control;
 pub mod input_router;
-pub mod ddc;
-pub mod desktop;
-pub mod model;
 mod lan;
+pub mod model;
 pub mod platform;
+pub mod sharing;
 pub mod store;

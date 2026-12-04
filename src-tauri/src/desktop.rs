@@ -65,13 +65,14 @@ pub fn run() {
                 app.path().resource_dir()?.join("resources")
             };
 
-            let platform = Arc::new(Platform::new(resource));
+            let platform = Arc::new(Platform::new(resource.clone()));
             let data_dir = app.path().app_data_dir()?;
             let store = Store::load(data_dir.clone())?;
             let lan = Lan::new(DeviceIdentity::load_or_create(
                 &data_dir.join("device.json"),
             )?)?;
             let paired = store.value.peer_binding.is_some();
+            let share_input = store.value.share_input;
             let initial_shortcut = store.value.config.shortcut.clone();
             let locale = store.value.locale.clone();
             let store = Arc::new(Mutex::new(store));
@@ -82,6 +83,7 @@ pub fn run() {
                 lan,
                 targets: Mutex::default(),
                 ddc_access: Mutex::new(()),
+                sharing: crate::sharing::Sharing::new(data_dir.join("input-engine"), resource.join("deskflow")),
                 overlay_transition: Mutex::new(None),
                 shortcut: Arc::new(Mutex::new(initial_shortcut.clone())),
                 shortcut_registered: Arc::new(AtomicBool::new(false)),
@@ -123,6 +125,9 @@ pub fn run() {
                         tracing::warn!(target: "screenswitch", event = "lan_start_failed");
                         eprintln!("[screenswitch] {error:#}");
                     }
+                    if share_input && state.lan.start_input(&handle).await.is_err() {
+                        tracing::warn!(target: "screenswitch", event = "input_listener_failed");
+                    }
                 });
             }
 
@@ -133,7 +138,7 @@ pub fn run() {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             }
 
-            let menu = build_tray_menu(app.handle(), &locale)?;
+            let menu = build_tray_menu(app.handle(), &locale, share_input)?;
 
             #[cfg(target_os = "macos")]
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-macos.png"))?;
@@ -289,7 +294,10 @@ async fn handle_menu_action(app: &AppHandle, id: &str) {
                 show_switch_error(app, error);
             }
         }
-        #[cfg(all(feature = "diagnostic", any(target_os = "macos", target_os = "windows")))]
+        #[cfg(all(
+            feature = "diagnostic",
+            any(target_os = "macos", target_os = "windows")
+        ))]
         "diagnostics" => {
             if let Ok(path) = app.path().app_log_dir() {
                 #[cfg(target_os = "windows")]
@@ -301,12 +309,47 @@ async fn handle_menu_action(app: &AppHandle, id: &str) {
                 }
             }
         }
-        "quit" => app.exit(0),
+        "share-input" => {
+            let state = app.state::<AppState>();
+            let _access = state.ddc_access.lock().await;
+            let (enabled, locale) = {
+                let mut store = state.store.lock().await;
+                let enabled = !store.value.share_input;
+                if enabled && store.value.peer_binding.is_none() {
+                    show_switch_error(app, "switchUnbound".into());
+                    return;
+                }
+                if enabled && state.lan.start_input(app).await.is_err() {
+                    show_switch_error(app, "shareNotReady".into());
+                    return;
+                }
+                store.value.share_input = enabled;
+                if let Err(error) = store.save() {
+                    store.value.share_input = !enabled;
+                    show_switch_error(app, error.to_string());
+                    return;
+                }
+                (enabled, store.value.locale.clone())
+            };
+            if !enabled {
+                state.sharing.stop().await;
+            }
+            tracing::info!(target: "screenswitch", event = "input_sharing_setting", enabled);
+            refresh_tray_menu(app, &locale, enabled);
+        }
+        "quit" => {
+            app.state::<AppState>().sharing.stop().await;
+            app.exit(0);
+        }
         _ => {}
     }
 }
 
-fn build_tray_menu(app: &AppHandle, locale: &str) -> tauri::Result<Menu<tauri::Wry>> {
+fn build_tray_menu(
+    app: &AppHandle,
+    locale: &str,
+    share_input: bool,
+) -> tauri::Result<Menu<tauri::Wry>> {
     let zh = locale != "en-US";
 
     let show_item = MenuItem::with_id(
@@ -351,16 +394,41 @@ fn build_tray_menu(app: &AppHandle, locale: &str) -> tauri::Result<Menu<tauri::W
             &PredefinedMenuItem::separator(app)?,
             &local_item,
             &peer_item,
+            &tauri::menu::CheckMenuItem::with_id(
+                app,
+                "share-input",
+                if zh {
+                    "键鼠共享预览（使用 Mac 上的键鼠）"
+                } else {
+                    "Input sharing preview (use the Mac keyboard and mouse)"
+                },
+                true,
+                share_input,
+                None::<&str>,
+            )?,
             &PredefinedMenuItem::separator(app)?,
-            #[cfg(all(feature = "diagnostic", any(target_os = "macos", target_os = "windows")))]
-            &MenuItem::with_id(app, "diagnostics", if zh { "打开诊断日志" } else { "Open Diagnostic Logs" }, true, None::<&str>)?,
+            #[cfg(all(
+                feature = "diagnostic",
+                any(target_os = "macos", target_os = "windows")
+            ))]
+            &MenuItem::with_id(
+                app,
+                "diagnostics",
+                if zh {
+                    "打开诊断日志"
+                } else {
+                    "Open Diagnostic Logs"
+                },
+                true,
+                None::<&str>,
+            )?,
             &quit_item,
         ],
     )
 }
 
-pub(crate) fn refresh_tray_menu(app: &AppHandle, locale: &str) {
-    if let Ok(menu) = build_tray_menu(app, locale) {
+pub(crate) fn refresh_tray_menu(app: &AppHandle, locale: &str, share_input: bool) {
+    if let Ok(menu) = build_tray_menu(app, locale, share_input) {
         if let Some(tray) = app.tray_by_id("main-tray") {
             let _ = tray.set_menu(Some(menu));
         }

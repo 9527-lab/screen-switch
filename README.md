@@ -33,7 +33,7 @@ ScreenSwitch talks to the display's **DDC/CI** (Display Data Channel / Command I
 2. On each computer, select the shared display and save **only the input this computer is connected to** (for example, DP 1 on the Mac, HDMI 1 on Windows). Choose **Custom…** to enter a decimal (`17`) or hexadecimal (`0x11`) code and an optional label.
 3. Use **Quick Switch**, the tray, or the global shortcut. ScreenSwitch checks the paired computer and its saved input before issuing a monitor command. If either input is missing, the app identifies which computer to configure without switching the monitor. Saving an input does not require pairing again. An unavailable peer or conflicting inputs also block switching.
 
-This version switches video only. The bundled Deskflow runtime is not yet wired into switching, so the keyboard and mouse do not follow the picture automatically.
+By default ScreenSwitch switches video only. The paired input-sharing preview uses a Mac as the physical keyboard/mouse host and a Windows PC as the receiver. Enable it in the ScreenSwitch tray menu on both devices; the switch is blocked unless input routing is acknowledged.
 
 Discovery and notifications use IPv4 on the same LAN (UDP `48219`); allow ScreenSwitch under macOS **Privacy & Security → Local Network** and Windows firewall access on your **Private** network. Discovery is only advertised while the LAN panel is open. During the monitor's black-screen interval, an animation cannot be visible on that display. **Last switch target** is not a reading of the actual video input. Changes made on the monitor itself aren't detected.
 
@@ -144,7 +144,7 @@ ScreenSwitch 通过显示器的 **DDC/CI**（Display Data Channel / Command Inte
 2. 两台电脑分别选择共享的显示器，只保存**本机实际连接的输入端口**（例如 Mac 填 DP 1、Windows 填 HDMI 1）。选择「自定义…」可填写十进制（如 `17`）或十六进制（如 `0x11`）代码及可选名称。
 3. 通过**快速切换**、托盘或全局快捷键切换。ScreenSwitch 会先检查绑定设备和两端保存的输入源。缺少信号源时会提示在哪台电脑配置，不会发送显示器切换指令；补好后不必重新绑定。对端不在线或端口冲突也不会切换。
 
-此版本只切换画面。打包的 Deskflow 运行时尚未接入切换流程，键鼠不会自动跟随画面。
+默认仅切换画面。键鼠共享预览可从托盘开启：当前由 Mac 提供物理键鼠、Windows 接收，两端都必须开启；确认键鼠路由后才提交显示器输入切换。
 
 发现和通知使用同一局域网的 IPv4（UDP `48219`），请允许 ScreenSwitch 访问 macOS **隐私与安全性 → 本地网络**，并允许它通过 Windows **专用网络**防火墙。仅在打开局域网设备面板时广播发现信息。显示器切换时的黑屏阶段看不到动画。**最近切换目标**不是实际画面状态；用显示器按键手动切换不会被应用检测到。
 
@@ -225,3 +225,12 @@ MIT。详见 [LICENSE](./LICENSE)。
 ### 双端诊断版
 
 Windows x64：`pnpm pack:win:diagnostic`。macOS Universal：在同一 Git 提交上运行 `pnpm pack:mac:universal:diagnostic`（运行时准备步骤同上）。诊断版会在托盘显示「打开诊断日志」。日志为按 UTC 日期轮转的 `screenswitch.jsonl.*`；请从发生问题的两台电脑分别复制当天的文件。两端用同一个 `transition` ID 关联一次切换；`ddc_write_returned_ok` 表示写入命令返回成功，不代表屏幕读回确认。日志只存在本机，不记录键盘、剪贴板、私钥或引擎的原始输出。普通打包不启用此功能。
+
+#### Mac → Windows 键鼠共享预览
+
+1. 两端装同一提交的诊断版。Mac 端先执行 `pnpm prepare:engine:universal`，再执行 `pnpm pack:mac:universal:diagnostic`；旧的 universal 引擎没有路由确认接口，不能用于联测。
+2. Mac 的键鼠作为测试输入。先配对，然后分别保存各自实际接入的显示器输入。即使启用共享，缺少任一输入源也可以保持绑定，切换时才提示。
+3. 在两台电脑的 ScreenSwitch 托盘菜单勾选「键鼠共享预览（使用 Mac 上的键鼠）」。允许 macOS 的本地网络访问，并按系统提示为 ScreenSwitch 使用的 Deskflow Core 授予辅助功能、输入监控权限，重试切换。Mac 权限面板中若需手动添加 Deskflow，可在 Finder 中打开 ScreenSwitch 应用数据目录下 `input-engine` 内解包出的 `Deskflow.app`。若已运行其他 Deskflow Core，请先手动退出该 Core，避免两套程序同时捕获输入；ScreenSwitch 不会替你停止第三方 Deskflow。
+4. 从 Mac 点选 Windows，黑屏恢复后验证鼠标与键盘；从 Windows 快速切换或托盘点回 Mac。测试时打开工作文档前请先用空白窗口验证，不转发剪贴板。需要仅切画面时，两端都取消勾选共享。若画面未跟随，可用显示器输入菜单手动切回 Mac；在 Mac 键盘按 Control+Option+Shift+F12 可请求仅收回键鼠，也可退出任一端 ScreenSwitch。
+
+联测只需专用局域网：ScreenSwitch 发现 / 切换协商用 UDP/TCP `48219`，Deskflow 只接受配对签名交换的 TLS 指纹，流量走 TCP `48220`（Mac 监听）；不要在路由器上转发这些端口。任何连接失败都不要把防火墙整体关闭。

@@ -34,6 +34,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tracing-appender = "0.2"
 if-addrs = "0.14"
+rcgen = "0.13.2"
 
 [features]
 diagnostic = []
@@ -48,3 +49,5 @@ panic = "abort"
 [[bin]]
 name = "ddc-switcher"
 path = "src/main.rs"
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

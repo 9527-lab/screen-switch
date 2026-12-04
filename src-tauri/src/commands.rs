@@ -32,6 +32,7 @@ pub struct AppState {
     pub lan: Lan,
     pub targets: Mutex<SwitchTargets>,
     pub ddc_access: Mutex<()>,
+    pub sharing: crate::sharing::Sharing,
     pub overlay_transition: Mutex<Option<Uuid>>,
     pub shortcut: Arc<Mutex<String>>,
     pub shortcut_registered: Arc<AtomicBool>,
@@ -214,13 +215,18 @@ pub async fn unbind_peer(app: AppHandle, state: State<'_, AppState>) -> Result<(
     let _access = state.ddc_access.lock().await;
     {
         let mut store = state.store.lock().await;
-        let previous = store.value.peer_binding.take();
+        let previous = store.value.clone();
+        store.value.peer_binding = None;
+        store.value.share_input = false;
         if let Err(error) = store.save() {
-            store.value.peer_binding = previous;
+            store.value = previous;
             return Err(format!("{error:#}"));
         }
     }
     tracing::info!(target: "screenswitch", event = "pairing_removed");
+    state.sharing.stop().await;
+    let locale = state.store.lock().await.value.locale.clone();
+    crate::desktop::refresh_tray_menu(&app, &locale, false);
     state.lan.cancel(None).await;
     *state.targets.lock().await = SwitchTargets::default();
     hide_switch_overlay(&app, &state, None).await;
@@ -414,6 +420,7 @@ pub async fn save(
         }
         drop(store);
         if !same_inputs {
+            state.sharing.stop().await;
             *state.targets.lock().await = SwitchTargets::default();
             hide_switch_overlay(&app, &state, None).await;
         }
@@ -517,9 +524,13 @@ async fn apply_side_locked(
     state: &AppState,
     side: Side,
 ) -> Result<String, String> {
-    let (config, binding) = {
+    let (config, binding, share_input) = {
         let store = state.store.lock().await;
-        (store.value.config.clone(), store.value.peer_binding.clone())
+        (
+            store.value.config.clone(),
+            store.value.peer_binding.clone(),
+            store.value.share_input,
+        )
     };
     let transition = Uuid::new_v4();
     tracing::info!(target: "screenswitch", event = "switch_requested", %transition, target_side = ?side);
@@ -537,7 +548,8 @@ async fn apply_side_locked(
             tracing::warn!(target: "screenswitch", event = "switch_blocked", %transition, reason = "peer_no_signed_reply");
             if local_port.is_none() { "switchOfflineMissingLocal" } else { "switchOffline" }
         })?;
-    let plan = SwitchPlan::new(local_port, ready.port).map_err(|reason| {
+    let peer_port = ready.port;
+    let plan = SwitchPlan::new(local_port, peer_port.clone()).map_err(|reason| {
         tracing::warn!(target: "screenswitch", event = "switch_blocked", %transition, reason);
         reason
     })?;
@@ -565,6 +577,45 @@ async fn apply_side_locked(
         tokio::time::sleep(Duration::from_millis(OVERLAY_PREVIEW_MS)).await;
     }
 
+    let control = match (share_input, ready.share_input) {
+        (false, false) => None,
+        (true, true) => {
+            let target = if side == Side::Local {
+                state.lan.local().id
+            } else {
+                binding.peer.id
+            };
+            match crate::input_control::Control::prepare(
+                state,
+                binding.clone(),
+                address,
+                transition,
+                target,
+                plan.local.clone(),
+                peer_port.expect("validated by switch plan"),
+            )
+            .await
+            {
+                Ok(control) => Some(control),
+                Err(error) => {
+                    state.sharing.stop().await;
+                    hide_switch_overlay(app, state, Some(transition)).await;
+                    tracing::warn!(target: "screenswitch", event = "input_prepare_failed", %transition);
+                    return Err(if error.to_string() == "shareUnsupportedPair" {
+                        "shareUnsupportedPair"
+                    } else {
+                        "shareNotReady"
+                    }
+                    .into());
+                }
+            }
+        }
+        _ => {
+            hide_switch_overlay(app, state, Some(transition)).await;
+            tracing::warn!(target: "screenswitch", event = "input_settings_disagree", %transition);
+            return Err("shareEnableBoth".into());
+        }
+    };
     tracing::info!(target: "screenswitch", event = "ddc_write_requested", %transition);
     if let Err(error) = state
         .platform
@@ -572,6 +623,10 @@ async fn apply_side_locked(
         .await
     {
         tracing::warn!(target: "screenswitch", event = "ddc_write_failed", %transition);
+        if control.is_some() {
+            drop(control);
+            state.sharing.stop().await;
+        }
         if side == Side::Local {
             state
                 .lan
@@ -584,6 +639,13 @@ async fn apply_side_locked(
     }
 
     tracing::info!(target: "screenswitch", event = "ddc_write_returned_ok", %transition);
+    if let Some(control) = control {
+        if control.finish(&state.lan).await.is_err() {
+            state.sharing.stop().await;
+            tracing::warn!(target: "screenswitch", event = "input_commit_unconfirmed", %transition);
+            return Err("shareCommitLost".into());
+        }
+    }
     state.targets.lock().await.paired = Some(side);
     state
         .lan
@@ -701,7 +763,8 @@ pub async fn set_locale(
         .await
         .save()
         .map_err(|e| format!("{e:#}"))?;
-    crate::desktop::refresh_tray_menu(&app, &locale);
+    let share_input = state.store.lock().await.value.share_input;
+    crate::desktop::refresh_tray_menu(&app, &locale, share_input);
     Ok(locale)
 }
 

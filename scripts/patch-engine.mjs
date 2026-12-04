@@ -71,6 +71,66 @@ export function patchEngine(source, root) {
   // send the options
   client->resetOptions();`,
   )
+  // A private file mailbox; the event-loop thread owns m_active and m_clients.
+  // No new network listener or injection of synthetic hotkeys is needed.
+  edit('src/lib/server/Server.h', '  ClientList m_clients;', `  ClientList m_clients;
+  void handleScreenSwitchRoute();
+  EventQueueTimer *m_screenSwitchRouteTimer = nullptr;
+  std::string m_screenSwitchRouteRequest;`)
+  edit('src/lib/server/Server.cpp', '#include <cmath>', `#include <QByteArray>
+#include <QFile>
+#include <QSaveFile>
+#include <QString>
+#ifdef __APPLE__
+#include <unistd.h>
+#endif
+#include <cmath>`)
+  edit('src/lib/server/Server.cpp', 'Server::~Server()\n{', `void Server::handleScreenSwitchRoute()
+{
+#ifdef __APPLE__
+  const int owner = qEnvironmentVariableIntValue("SCREENSWITCH_PARENT_PID");
+  if (owner > 0 && owner != getppid()) {
+    m_events->addEvent(Event(EventTypes::Quit));
+    return;
+  }
+#endif
+  const auto base = QString::fromLocal8Bit(qgetenv("SCREENSWITCH_ROUTE_DIR"));
+  QFile file(base + QStringLiteral("/route"));
+  if (!file.open(QIODevice::ReadOnly) || file.size() > 96)
+    return;
+  const auto payload = file.readAll();
+  if (payload.toStdString() == m_screenSwitchRouteRequest)
+    return;
+  m_screenSwitchRouteRequest = payload.toStdString();
+  const auto parts = payload.split(' ');
+  if (parts.size() != 2 || parts[0].size() != 32 || m_clients.size() != 2)
+    return;
+  const auto target = m_clients.find(parts[1].toStdString());
+  if (target == m_clients.end())
+    return;
+  if (m_active != target->second)
+    jumpToComputer(target->second);
+  if (m_active == target->second) {
+    QSaveFile ack(base + QStringLiteral("/route-result"));
+    if (ack.open(QIODevice::WriteOnly) && ack.write(payload) == payload.size())
+      ack.commit();
+  }
+}
+
+Server::~Server()
+{
+  if (m_screenSwitchRouteTimer != nullptr) {
+    m_events->removeHandler(EventTypes::Timer, &m_screenSwitchRouteTimer);
+    m_events->deleteTimer(m_screenSwitchRouteTimer);
+  }`)
+  edit('src/lib/server/Server.cpp', '  // add connection', `  if (!qgetenv("SCREENSWITCH_ROUTE_DIR").isEmpty()) {
+    m_screenSwitchRouteTimer = m_events->newTimer(0.05, &m_screenSwitchRouteTimer);
+    m_events->addHandler(EventTypes::Timer, &m_screenSwitchRouteTimer, [this](const auto &) {
+      handleScreenSwitchRoute();
+    });
+  }
+
+  // add connection`)
   for (const method of ['enter', 'leave']) {
     edit(
       'src/lib/platform/OSXComputer.mm',

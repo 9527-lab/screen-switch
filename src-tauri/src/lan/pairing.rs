@@ -175,6 +175,7 @@ impl Room {
 
     pub(super) fn begin(
         &mut self,
+        local: Uuid,
         peer: LanDevice,
         address: SocketAddr,
         now: Instant,
@@ -184,7 +185,8 @@ impl Room {
             self.active.is_none(),
             "已在配对 / Pairing already in progress"
         );
-        let binding = PeerBinding::new(peer);
+        let mut binding = PeerBinding::new(peer);
+        binding.initiator = Some(local);
         self.active = Some(Session::new(Uuid::new_v4(), binding, address, now));
         self.issue = None;
         Ok(())
@@ -322,7 +324,9 @@ impl Room {
                     reason: Issue::Bound,
                 });
             }
-            let binding = PeerBinding::new(message.from);
+            let initiator = message.from.id;
+            let mut binding = PeerBinding::new(message.from);
+            binding.initiator = Some(initiator);
             self.close(now, None);
             let mut session = Session::new(message.session, binding, address, now);
             session.commitment = Some(*commitment);

@@ -54,7 +54,6 @@ export interface LanPending {
 export interface LanPanel {
   onlinePeer: string | null;
   onlinePairing: string | null;
-  unbindPending: boolean;
   devices: LanDevice[];
   pending: LanPending | null;
   issue: "bound" | "cancelled" | "expired" | "save" | null;
@@ -73,6 +72,9 @@ export interface PairingSnapshot {
 }
 
 interface OverlaySource {
+  device: string;
+  platform: string;
+  protocol: InputProtocol;
   value: number;
   label: string | null;
 }
@@ -81,7 +83,7 @@ export interface SwitchOverlayEvent {
   id: string;
   phase: "preview" | "applied";
   side: Side;
-  protocol: InputProtocol;
+  left: Side;
   local: OverlaySource;
   peer: OverlaySource;
 }

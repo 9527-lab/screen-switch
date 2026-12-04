@@ -334,7 +334,6 @@ export default function App() {
                 <GlassField label={t("localInput")}>
                   <SourcePicker draft={localSource} sources={sources} onChange={setLocalSource} sideLabel={t("localInput")} disabled={detecting} />
                 </GlassField>
-                <p className="hint">{t("inputHint")}</p>
                 <div className="settings-actions">
                   <GlassButton variant="primary" onClick={() => void save()} disabled={saving || detecting}>
                     {saving ? t("saving") : t("save")}

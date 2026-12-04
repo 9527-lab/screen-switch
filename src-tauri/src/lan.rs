@@ -92,6 +92,8 @@ pub struct PeerBinding {
     pub peer: LanDevice,
     #[serde(default)]
     pub pairing_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    initiator: Option<Uuid>,
     // Old installations can keep their mutually verified device identity. The
     // old input fields are ignored; the live v2 peer supplies its own input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,10 +105,21 @@ impl PeerBinding {
         self.pairing_id == other.pairing_id && self.peer.same_identity(&other.peer)
     }
 
+    pub(crate) fn local_is_left(&self, local: Uuid) -> bool {
+        match self.initiator {
+            Some(id) if id == local => true,
+            Some(id) if id == self.peer.id => false,
+            // Older pairings never recorded the initiator. Both devices can
+            // still agree on an order without changing the stored pairing.
+            _ => local < self.peer.id,
+        }
+    }
+
     pub fn new(peer: LanDevice) -> Self {
         Self {
             peer,
             pairing_id: None,
+            initiator: None,
             last_address: None,
         }
     }
@@ -373,12 +386,7 @@ impl Lan {
             .services(binding, Instant::now())
     }
 
-    pub fn panel(
-        &self,
-        visible: bool,
-        binding: Option<&PeerBinding>,
-        unbind_pending: bool,
-    ) -> Panel {
+    pub fn panel(&self, visible: bool, binding: Option<&PeerBinding>) -> Panel {
         let now = Instant::now();
         let mut discovery = self.discovery.lock().unwrap();
         if visible {
@@ -391,7 +399,6 @@ impl Lan {
         Panel {
             online_peer: online.map(|binding| binding.peer.id),
             online_pairing: online.and_then(|binding| binding.pairing_id),
-            unbind_pending,
             devices: discovery
                 .peers
                 .values()
@@ -504,7 +511,7 @@ impl Lan {
         self.room
             .lock()
             .unwrap()
-            .begin(peer.device.clone(), peer.address, now)
+            .begin(self.local().id, peer.device.clone(), peer.address, now)
     }
 
     pub fn confirm(&self, id: Uuid) -> Result<()> {
@@ -734,7 +741,6 @@ fn broadcast_addresses() -> Vec<SocketAddr> {
 pub struct Panel {
     online_peer: Option<Uuid>,
     online_pairing: Option<Uuid>,
-    unbind_pending: bool,
     devices: Vec<LanDevice>,
     pending: Option<Pending>,
     issue: Option<Issue>,
@@ -1175,13 +1181,13 @@ mod tests {
         a.room
             .lock()
             .unwrap()
-            .begin(b.local().clone(), b_addr, now)
+            .begin(a.local().id, b.local().clone(), b_addr, now)
             .unwrap();
         assert!(a
             .room
             .lock()
             .unwrap()
-            .begin(b.local().clone(), b_addr, now)
+            .begin(a.local().id, b.local().clone(), b_addr, now)
             .is_err());
         assert!(deliver_pairs(&a, &b, a_addr, b_addr, false, now).is_empty());
         assert!(deliver_pairs(&a, &b, a_addr, b_addr, false, now).is_empty());
@@ -1226,13 +1232,13 @@ mod tests {
             assert!(node.persist_pairing(&mut store));
             assert!(!node.persist_pairing(&mut store));
             let mut disk = crate::store::Store::load(directory.join(name)).unwrap();
-            assert!(disk
-                .value
-                .peer_binding
-                .as_ref()
-                .unwrap()
-                .peer
-                .same_identity(peer.local()));
+            let saved = disk.value.peer_binding.as_ref().unwrap();
+            assert!(saved.peer.same_identity(peer.local()));
+            assert_eq!(saved.initiator, Some(a.local().id));
+            assert_eq!(
+                saved.local_is_left(node.local().id),
+                node.local().id == a.local().id
+            );
             let verified = disk.value.peer_binding.clone();
             disk.value.config.display_id = "monitor".into();
             disk.value.config.local_input = Some(15);
@@ -1247,6 +1253,13 @@ mod tests {
     }
 
     #[test]
+    fn legacy_pairings_agree_on_overlay_order_without_rebinding() {
+        let (a, b, ab, ba) = pair();
+        assert!(ab.initiator.is_none() && ba.initiator.is_none());
+        assert_ne!(ab.local_is_left(a.local().id), ba.local_is_left(b.local().id));
+    }
+
+    #[test]
     fn pairing_declines_existing_bindings() {
         let (a, b, _, _) = pair();
         let a_addr = SocketAddr::from(([10, 1, 0, 1], PORT));
@@ -1255,7 +1268,7 @@ mod tests {
         a.room
             .lock()
             .unwrap()
-            .begin(b.local().clone(), b_addr, now)
+            .begin(a.local().id, b.local().clone(), b_addr, now)
             .unwrap();
         let replies = deliver_pairs(&a, &b, a_addr, b_addr, true, now);
         assert!(matches!(

@@ -244,45 +244,56 @@ input {
 }
 
 .lan-map {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  --lan-slot-width: 50%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  row-gap: 8px;
   position: relative;
   isolation: isolate;
-  min-height: 112px;
+  padding-block: 10px 0;
 }
 
-.lan-map .lan-map__node {
-  position: relative;
-  align-self: start;
+.lan-map--many { --lan-slot-width: 33.333%; }
+.lan-map--solo { justify-content: flex-start; }
+.lan-map__slot { flex: 0 0 var(--lan-slot-width); min-width: 0; }
+.lan-map__local { transition: transform 320ms cubic-bezier(.2, .75, .25, 1); }
+.lan-map--solo .lan-map__local { transform: translateX(50%); }
+
+.lan-map .lan-device {
+  width: 100%;
   padding: 8px;
   border: 1px solid transparent;
   text-align: center;
 }
 
-.lan-map__node--placeholder { color: var(--text-secondary); }
-.lan-map__signal { display: none; }
-.lan-map__signal--scanning {
-  display: block;
+.lan-search-status { margin: 4px 0 8px; text-align: center; }
+
+.lan-radar, .lan-radar i {
   position: absolute;
-  inset: 9px auto auto calc(50% - 23px);
-  width: 46px;
-  height: 46px;
-  border: 1px solid color-mix(in srgb, var(--accent), transparent 42%);
+  inset: 0;
   border-radius: 50%;
-  animation: lan-pulse 2.6s ease-out infinite;
   pointer-events: none;
 }
 
+.lan-radar i {
+  border: 1px solid var(--accent);
+  animation: lan-pulse 3s ease-out infinite;
+}
+
+.lan-radar i:nth-child(2) { animation-delay: -1s; }
+.lan-radar i:nth-child(3) { animation-delay: -2s; }
+
 @keyframes lan-pulse {
-  from { opacity: 0.55; transform: scale(1); }
-  to { opacity: 0; transform: scale(1.65); }
+  from { opacity: 0.48; transform: scale(1); }
+  to { opacity: 0; transform: scale(2.25); }
 }
 
 .lan-link {
   position: absolute;
   z-index: -1;
   inset-inline: calc(25% + 23px);
-  top: 31px;
+  top: 41px;
   height: 3px;
   border-radius: 4px;
   background: var(--lan-link-color);
@@ -300,12 +311,6 @@ input {
   border-radius: 50%;
   vertical-align: 1px;
   background: var(--lan-link-color);
-}
-
-.lan-devices {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(86px, 1fr));
-  gap: 8px;
 }
 
 .lan-device {
@@ -343,6 +348,7 @@ input {
 .lan-device--button:disabled { opacity: 0.6; cursor: default; animation: none; }
 
 .lan-avatar {
+  position: relative;
   width: 46px;
   height: 46px;
   display: grid;
@@ -351,13 +357,6 @@ input {
   border: 1px solid color-mix(in srgb, var(--accent), transparent 60%);
   background: color-mix(in srgb, var(--accent), transparent 85%);
   color: var(--accent-strong);
-}
-
-.lan-avatar.lan-avatar--placeholder {
-  color: var(--text-secondary);
-  background: transparent;
-  border-color: var(--glass-border-strong);
-  border-style: dashed;
 }
 
 .lan-avatar svg { width: 23px; height: 23px; }
@@ -383,7 +382,9 @@ input {
 
 
 @media (prefers-reduced-motion: reduce) {
-  .lan-map__signal, .lan-device--button { animation: none; }
+  .lan-map__local { transition: none; }
+  .lan-device--button { animation: none; }
+  .lan-radar i { display: none; }
 }
 
 .settings-header {
@@ -1186,7 +1187,7 @@ input {
   border: 1px solid var(--glass-border);
 }
 
-.overlay-icon.is-peer {
+.overlay-icon.is-right {
   color: var(--green);
 }
 
@@ -1198,6 +1199,9 @@ input {
 }
 
 .overlay-copy strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 14px;
   font-weight: 680;
   letter-spacing: -0.01em;

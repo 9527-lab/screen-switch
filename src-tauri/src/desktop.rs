@@ -265,7 +265,7 @@ pub(crate) fn show_switch_feedback(app: &AppHandle, result: Result<String, Strin
             show_window(app);
             let _ = app.emit_to("main", "switch-error", error);
         }
-        Ok(warning) if matches!(warning.as_str(), "shareVideoOnly" | "shareVideoOnlyMacPermission") => {
+        Ok(warning) if matches!(warning.as_str(), "shareVideoOnly" | "shareVideoOnlyMacPermission" | "shareVideoOnlyHandshake") => {
             // Don't steal focus just after switching to the other computer.
             let _ = app.emit_to("main", "switch-warning", warning);
         }

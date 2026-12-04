@@ -45,7 +45,6 @@ const zhCN: Record<string, string> = {
   inputLabel: "显示名称（可选）",
   inputCode: "输入源代码",
   errInputCode: "输入源代码须为 0–65535 的十进制整数，或 0x0–0xFFFF 的十六进制整数。",
-  inputHint: "只填写本机连接的端口。可以先绑定，之后在两台电脑上分别保存各自的输入源。",
   notSet: "未设置",
   custom: "自定义…",
 
@@ -107,6 +106,7 @@ const zhCN: Record<string, string> = {
   sharingDiagnostics: "诊断模式",
   sharingHint: "配对后，在任一端修改键鼠或剪切板开关都会同步到另一端；如果对方离线，会在重新连接后同步。",
   shareVideoOnlyMacPermission: "画面已切换，但 Mac 未授权 Deskflow。请在 Mac 的「系统设置 → 隐私与安全性 → 辅助功能」中允许内置 Deskflow.app，然后重试切换。",
+  shareVideoOnlyHandshake: "画面已切换，但未收到对端有效的键鼠共享应答。请确认两端运行的是同一构建版本，再重试。",
   shareVideoOnly: "画面已切换，但键鼠共享未连接。请先用当前画面电脑的键鼠，并检查两端日志、macOS 权限和防火墙。",
   sharingDiagHint: "诊断须在两端分别开启，之后才可通过局域网加密读取对端最近的日志。",
   peerLogs: "获取对端日志",
@@ -115,7 +115,6 @@ const zhCN: Record<string, string> = {
   lanUnbind: "解除绑定",
   lanUnbindTitle: "解除设备绑定？",
   lanUnbindHint: "将结束两端的键鼠共享。对端离线时，解除操作会在它重新上线后同步。",
-  lanUnbindPending: "本机已解除绑定，正在等待对端确认。",
   lanOnline: "在线",
   lanOffline: "离线",
   lanKeepPairing: "保留绑定",
@@ -131,11 +130,8 @@ const zhCN: Record<string, string> = {
   lanWorking: "处理中…",
   lanRecent: "最近切换目标",
   lanUnconfirmed: "未验证物理输入",
-  overlayArriving: "切入本机",
-
+  overlayArriving: "已切入",
   overlaySwitching: "切换中…",
-  overlayLocal: "本机",
-  overlayPeer: "另一输入",
 };
 
 const enUS: Record<string, string> = {
@@ -171,7 +167,6 @@ const enUS: Record<string, string> = {
   inputLabel: "Display label (optional)",
   inputCode: "Input source code",
   errInputCode: "Enter an input code from 0 to 65535 in decimal or 0x0 to 0xFFFF in hex.",
-  inputHint: "Set only the port this computer is connected to. You can pair first and save each computer's input later.",
   notSet: "Not set",
   custom: "Custom…",
 
@@ -233,6 +228,7 @@ const enUS: Record<string, string> = {
   sharingDiagnostics: "Diagnostics",
   sharingHint: "Keyboard/mouse and clipboard settings sync across paired devices, including when an offline device reconnects.",
   shareVideoOnlyMacPermission: "Video switched, but macOS denied Deskflow access. On the Mac, allow the bundled Deskflow.app under System Settings → Privacy & Security → Accessibility, then retry the switch.",
+  shareVideoOnlyHandshake: "Video switched, but the other computer did not return a valid input-sharing response. Make sure both computers are running the same build, then retry.",
   shareVideoOnly: "Video switched, but keyboard and mouse sharing did not connect. Use the displayed computer’s input and check both logs, macOS permissions, and the firewall.",
   sharingDiagHint: "Enable diagnostics separately on both devices to securely read the other device’s recent logs.",
   peerLogs: "Get peer logs",
@@ -241,7 +237,6 @@ const enUS: Record<string, string> = {
   lanUnbind: "Unpair",
   lanUnbindTitle: "Unpair this device?",
   lanUnbindHint: "Keyboard and mouse sharing will stop. If the other device is offline, it will unpair when it reconnects.",
-  lanUnbindPending: "Unpaired here. Waiting for the other device to confirm.",
   lanOnline: "Online",
   lanOffline: "Offline",
   lanKeepPairing: "Keep pairing",
@@ -257,11 +252,8 @@ const enUS: Record<string, string> = {
   lanWorking: "Working…",
   lanRecent: "Last switch target",
   lanUnconfirmed: "Physical input not verified",
-  overlayArriving: "Switching in",
-
+  overlayArriving: "Switched",
   overlaySwitching: "Switching…",
-  overlayLocal: "This computer",
-  overlayPeer: "Other input",
 };
 
 const STRINGS: Record<Locale, Record<string, string>> = {

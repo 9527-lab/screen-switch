@@ -27,6 +27,36 @@ const CONTROL_PORT: u16 = 48219; // TCP; discovery and display readiness use UDP
 const MAX_FRAME: usize = 2048;
 const NETWORK: Duration = Duration::from_secs(5);
 const FINISH: Duration = Duration::from_secs(18);
+const SWITCH_LOCK_GRACE: Duration = Duration::from_millis(350);
+
+/// Stable diagnostic stages; do not emit raw socket errors or Deskflow output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage {
+    LocalOffer,
+    ControlConnect,
+    Challenge,
+    PrepareWrite,
+    PeerAcceptance,
+    PrepareRead,
+    SwitchBusy,
+    PairingState,
+    PrepareVerify,
+    RoleAgreement,
+    EngineStart,
+    EngineConnect,
+    InputRoute,
+    Commit,
+}
+
+impl std::fmt::Display for Stage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+pub(crate) fn failure_stage(error: &anyhow::Error) -> Option<Stage> {
+    error.downcast_ref::<Stage>().copied()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Message {
@@ -163,7 +193,7 @@ impl Control {
         own_port: Port,
         expected_port: Port,
     ) -> Result<Self> {
-        let offer = state.sharing.offer().await?;
+        let offer = state.sharing.offer().await.context(Stage::LocalOffer)?;
         let local = state.lan.local().id;
         let peer_id = binding.peer.id;
         ensure!(target == local || target == peer_id, "invalid target");
@@ -171,9 +201,14 @@ impl Control {
             NETWORK,
             TcpStream::connect(SocketAddr::new(address.ip(), CONTROL_PORT)),
         )
-        .await??;
+        .await
+        .context(Stage::ControlConnect)?
+        .context(Stage::ControlConnect)?;
         let mut nonce = [0; 16];
-        timeout(NETWORK, stream.read_exact(&mut nonce)).await??;
+        timeout(NETWORK, stream.read_exact(&mut nonce))
+            .await
+            .context(Stage::Challenge)?
+            .context(Stage::Challenge)?;
         let mut control = Self {
             stream,
             nonce: Uuid::from_bytes(nonce),
@@ -190,25 +225,27 @@ impl Control {
                     own_port,
                 },
             )
-            .await?;
-        let Message::Accepted { offer: peer, host } = control.recv(&state.lan, NETWORK).await?
+            .await
+            .context(Stage::PrepareWrite)?;
+        let Message::Accepted { offer: peer, host } = control
+            .recv(&state.lan, NETWORK)
+            .await
+            .context(Stage::PeerAcceptance)?
         else {
-            anyhow::bail!("expected acceptance");
+            return Err(anyhow::anyhow!("expected acceptance").context(Stage::PeerAcceptance));
         };
-        ensure!(host == local || host == peer_id, "invalid host");
-        let local_host = host_for_target(&offer, &peer, target == local).map_err(anyhow::Error::msg)?;
-        ensure!(local_host == (host == local), "unsupported host");
+        let local_host = host_for_target(&offer, &peer, target == local)
+            .map_err(anyhow::Error::msg)
+            .context(Stage::RoleAgreement)?;
+        if host != if local_host { local } else { peer_id } {
+            return Err(anyhow::anyhow!("unexpected host").context(Stage::RoleAgreement));
+        }
+        tracing::info!(target: "screenswitch", event = "input_peer_accepted", %transition, host = local_host);
         state
             .sharing
-            .prepare(
-                state.lan.local().id,
-                control.binding.peer.id,
-                address.ip(),
-                peer,
-                local_host,
-                transition,
-            )
-            .await?;
+            .prepare(local, peer_id, address.ip(), peer, local_host, transition)
+            .await
+            .context(Stage::EngineStart)?;
         // Listen for authenticated peer failure even before the TLS session is up.
         tokio::try_join!(state.sharing.wait_connected(transition), async {
             ensure!(
@@ -216,24 +253,36 @@ impl Control {
                 "peer not connected"
             );
             Ok(())
-        })?;
-        if local_host {
-            state.sharing.route(transition, target).await?;
+        })
+        .context(Stage::EngineConnect)?;
+        async {
+            if local_host {
+                state.sharing.route(transition, target).await?;
+            }
+            control.send(&state.lan, Message::Route).await?;
+            ensure!(
+                control.recv(&state.lan, NETWORK).await? == Message::Routed,
+                "not routed"
+            );
+            Ok(())
         }
-        control.send(&state.lan, Message::Route).await?;
-        ensure!(
-            control.recv(&state.lan, NETWORK).await? == Message::Routed,
-            "not routed"
-        );
+        .await
+        .context(Stage::InputRoute)?;
         Ok(control)
     }
 
     pub async fn finish(mut self, lan: &Lan) -> Result<()> {
-        self.send(lan, Message::Complete).await?;
-        ensure!(
-            self.recv(lan, NETWORK).await? == Message::Finished,
-            "not committed on peer"
-        );
+        async {
+            self.send(lan, Message::Complete).await?;
+            ensure!(
+                self.recv(lan, NETWORK).await? == Message::Finished,
+                "not committed on peer"
+            );
+            Ok(())
+        }
+        .await
+        .context(Stage::Commit)?;
+        tracing::info!(target: "screenswitch", event = "input_switch_committed", transition = %self.transition);
         Ok(())
     }
 }
@@ -248,8 +297,9 @@ pub async fn run(app: AppHandle, listener: TcpListener) {
         tokio::spawn(async move {
             let _slot = slot;
             let state = app.state::<AppState>();
-            if serve(&state, stream, addr).await.is_err() {
-                tracing::warn!(target: "screenswitch", event = "input_control_ended_without_commit");
+            if let Err(error) = serve(&state, stream, addr).await {
+                tracing::warn!(target: "screenswitch", event = "input_control_ended_without_commit",
+                    stage = ?failure_stage(&error));
             }
         });
     }
@@ -261,24 +311,39 @@ pub async fn listener() -> std::io::Result<TcpListener> {
 
 async fn serve(state: &AppState, mut stream: TcpStream, address: SocketAddr) -> Result<()> {
     let nonce = Uuid::new_v4();
-    timeout(NETWORK, stream.write_all(nonce.as_bytes())).await??;
-    let frame = Control::frame(&mut stream, NETWORK).await?;
-    // Do not queue input setup behind a concurrent local switch. The initiator
-    // has already written DDC; if setup fails that video change still stands.
-    let _ddc = state
-        .ddc_access
-        .try_lock()
-        .context("switch already in progress")?;
+    timeout(NETWORK, stream.write_all(nonce.as_bytes()))
+        .await
+        .context(Stage::Challenge)?
+        .context(Stage::Challenge)?;
+    let frame = Control::frame(&mut stream, NETWORK)
+        .await
+        .context(Stage::PrepareRead)?;
+    // Allow the just-received Applied notice to release DDC access, but never
+    // wait for an entire independent local switch (it may be waiting for us).
+    let _ddc = timeout(SWITCH_LOCK_GRACE, state.ddc_access.lock())
+        .await
+        .context(Stage::SwitchBusy)?;
     let (binding, local_port) = {
         let store = state.store.lock().await;
-        ensure!(store.value.sharing.input, "sharing disabled");
+        if !store.value.sharing.input {
+            return Err(anyhow::anyhow!("sharing disabled").context(Stage::PairingState));
+        }
         (
-            store.value.peer_binding.clone().context("no peer")?,
-            Port::from_config(&store.value.config).context("local source missing")?,
+            store
+                .value
+                .peer_binding
+                .clone()
+                .context("no peer")
+                .context(Stage::PairingState)?,
+            Port::from_config(&store.value.config)
+                .context("local source missing")
+                .context(Stage::PairingState)?,
         )
     };
     let local = state.lan.local().id;
-    frame.verify(local, &binding, nonce, None)?;
+    frame
+        .verify(local, &binding, nonce, None)
+        .context(Stage::PrepareVerify)?;
     let Message::Prepare {
         target,
         offer,
@@ -286,20 +351,22 @@ async fn serve(state: &AppState, mut stream: TcpStream, address: SocketAddr) -> 
         own_port,
     } = frame.message
     else {
-        anyhow::bail!("expected prepare");
+        return Err(anyhow::anyhow!("expected prepare").context(Stage::PrepareRead));
     };
     let transition = frame.context.transition;
-    ensure!(
-        target == local || target == binding.peer.id,
-        "invalid target"
-    );
-    ensure!(
-        expected_port == local_port && own_port.value != 0,
-        "sources changed"
-    );
-    let own = state.sharing.offer().await?;
+    if (target != local && target != binding.peer.id)
+        || expected_port != local_port
+        || own_port.value == 0
+    {
+        return Err(
+            anyhow::anyhow!("invalid target or sources changed").context(Stage::PairingState)
+        );
+    }
+    let own = state.sharing.offer().await.context(Stage::LocalOffer)?;
     let peer = binding.peer.id;
-    let local_host = host_for_target(&own, &offer, target == local).map_err(anyhow::Error::msg)?;
+    let local_host = host_for_target(&own, &offer, target == local)
+        .map_err(anyhow::Error::msg)
+        .context(Stage::RoleAgreement)?;
     let host = if local_host { local } else { peer };
     let mut control = Control {
         stream,
@@ -311,39 +378,48 @@ async fn serve(state: &AppState, mut stream: TcpStream, address: SocketAddr) -> 
     let result: Result<()> = async {
         control
             .send(&state.lan, Message::Accepted { offer: own, host })
-            .await?;
+            .await
+            .context(Stage::PeerAcceptance)?;
         state
             .sharing
-            .prepare(
-                local,
-                control.binding.peer.id,
-                address.ip(),
-                offer,
-                local_host,
-                transition,
-            )
-            .await?;
-        state.sharing.wait_connected(transition).await?;
-        control.send(&state.lan, Message::Connected).await?;
-        ensure!(
-            control.recv(&state.lan, NETWORK).await? == Message::Route,
-            "expected route"
-        );
-        if local_host {
-            state.sharing.route(transition, target).await?;
+            .prepare(local, peer, address.ip(), offer, local_host, transition)
+            .await
+            .context(Stage::EngineStart)?;
+        state
+            .sharing
+            .wait_connected(transition)
+            .await
+            .context(Stage::EngineConnect)?;
+        async {
+            control.send(&state.lan, Message::Connected).await?;
+            ensure!(
+                control.recv(&state.lan, NETWORK).await? == Message::Route,
+                "expected route"
+            );
+            if local_host {
+                state.sharing.route(transition, target).await?;
+            }
+            control.send(&state.lan, Message::Routed).await?;
+            Ok(())
         }
-        control.send(&state.lan, Message::Routed).await?;
-        ensure!(
-            control.recv(&state.lan, FINISH).await? == Message::Complete,
-            "expected complete"
-        );
-        control.send(&state.lan, Message::Finished).await?;
+        .await
+        .context(Stage::InputRoute)?;
+        async {
+            ensure!(
+                control.recv(&state.lan, FINISH).await? == Message::Complete,
+                "expected complete"
+            );
+            control.send(&state.lan, Message::Finished).await
+        }
+        .await
+        .context(Stage::Commit)?;
         tracing::info!(target: "screenswitch", event = "input_switch_committed", %transition);
         Ok(())
     }
     .await;
     if let Err(error) = &result {
-        tracing::warn!(target: "screenswitch", event = "input_switch_aborted", %transition);
+        tracing::warn!(target: "screenswitch", event = "input_switch_aborted", %transition,
+            stage = ?failure_stage(error));
         if let Some(&reason) = error.downcast_ref::<RouteFailure>() {
             let _ = control.send(&state.lan, Message::Failed(reason)).await;
         }
@@ -361,6 +437,17 @@ mod tests {
         let identity = DeviceIdentity::load_or_create(&file).unwrap();
         std::fs::remove_file(file).unwrap();
         Lan::new(identity).unwrap()
+    }
+
+    #[test]
+    fn diagnostic_stage_preserves_the_accessibility_failure() {
+        let error =
+            anyhow::Error::new(RouteFailure::MacAccessibility).context(Stage::EngineConnect);
+        assert_eq!(failure_stage(&error), Some(Stage::EngineConnect));
+        assert_eq!(
+            error.downcast_ref::<RouteFailure>(),
+            Some(&RouteFailure::MacAccessibility)
+        );
     }
 
     #[test]

@@ -57,8 +57,10 @@ enum OverlayPhase {
 
 #[derive(Clone, Serialize)]
 struct OverlaySource {
-    value: u16,
-    label: Option<String>,
+    device: String,
+    platform: String,
+    #[serde(flatten)]
+    port: Port,
 }
 
 #[derive(Clone, Serialize)]
@@ -66,7 +68,7 @@ struct SwitchOverlayPayload {
     id: Uuid,
     phase: OverlayPhase,
     side: Side,
-    protocol: InputProtocol,
+    left: Side,
     local: OverlaySource,
     peer: OverlaySource,
 }
@@ -76,6 +78,7 @@ async fn show_switch_overlay(
     state: &AppState,
     transition: Uuid,
     phase: OverlayPhase,
+    binding: &PeerBinding,
     plan: &SwitchPlan,
 ) -> bool {
     let Some(window) = app.get_webview_window("overlay") else {
@@ -89,14 +92,20 @@ async fn show_switch_overlay(
         id: transition,
         phase,
         side,
-        protocol: plan.local.protocol,
+        left: if binding.local_is_left(state.lan.local().id) {
+            Side::Local
+        } else {
+            Side::Peer
+        },
         local: OverlaySource {
-            value: plan.local.value,
-            label: plan.local.label.clone(),
+            device: state.lan.local().name.clone(),
+            platform: state.lan.local().platform.clone(),
+            port: plan.local.clone(),
         },
         peer: OverlaySource {
-            value: plan.peer.value,
-            label: plan.peer.label.clone(),
+            device: binding.peer.name.clone(),
+            platform: binding.peer.platform.clone(),
+            port: plan.peer.clone(),
         },
     };
     let mut active = state.overlay_transition.lock().await;
@@ -171,15 +180,7 @@ pub async fn lan_panel(app: AppHandle, state: State<'_, AppState>) -> Result<Pan
             .map_err(|error| format!("{error:#}"))?;
     }
     let store = state.store.lock().await;
-    Ok(state.lan.panel(
-        visible,
-        store.value.peer_binding.as_ref(),
-        store
-            .value
-            .revoked_bindings
-            .iter()
-            .any(|entry| entry.awaiting_ack),
-    ))
+    Ok(state.lan.panel(visible, store.value.peer_binding.as_ref()))
 }
 
 #[tauri::command]
@@ -338,8 +339,10 @@ pub async fn receive_lan_notice(
         Phase::Probe | Phase::Ready => {}
         Phase::Preview => {
             if let Ok(plan) = plan {
-                show_switch_overlay(app, state, notice.transition, OverlayPhase::Preview, &plan)
-                    .await;
+                show_switch_overlay(
+                    app, state, notice.transition, OverlayPhase::Preview, &binding, &plan,
+                )
+                .await;
             }
         }
         Phase::Cancel => hide_switch_overlay(app, state, Some(notice.transition)).await,
@@ -352,8 +355,10 @@ pub async fn receive_lan_notice(
             state.targets.lock().await.paired = Some(local_target);
             publish_pairing(app, state).await;
             if local_target == Side::Local {
-                show_switch_overlay(app, state, notice.transition, OverlayPhase::Applied, &plan)
-                    .await;
+                show_switch_overlay(
+                    app, state, notice.transition, OverlayPhase::Applied, &binding, &plan,
+                )
+                .await;
             } else {
                 hide_switch_overlay(app, state, Some(notice.transition)).await;
             }
@@ -578,24 +583,28 @@ fn same_route(left: &Config, right: &Config) -> bool {
 struct SwitchPlan {
     local: Port,
     peer: Port,
+    peer_ddc_value: u16,
 }
 
 impl SwitchPlan {
     fn new(local: Option<Port>, peer: Option<Port>) -> Result<Self, &'static str> {
-        let (local, mut peer) = match (local, peer) {
+        let (local, peer) = match (local, peer) {
             (Some(local), Some(peer)) => (local, peer),
             (None, None) => return Err("switchMissingBoth"),
             (None, Some(_)) => return Err("switchMissingLocal"),
             (Some(_), None) => return Err("switchMissingPeer"),
         };
-        peer.value = peer
+        let peer_ddc_value = peer
             .for_protocol(local.protocol)
             .ok_or("switchProtocolMismatch")?;
-        peer.protocol = local.protocol;
-        if local.value == peer.value {
+        if local.value == peer_ddc_value {
             return Err("switchSourceConflict");
         }
-        Ok(Self { local, peer })
+        Ok(Self {
+            local,
+            peer,
+            peer_ddc_value,
+        })
     }
 }
 
@@ -629,17 +638,17 @@ async fn apply_side_locked(
             if local_port.is_none() { "switchOfflineMissingLocal" } else { "switchOffline" }
         })?;
     let peer_port = ready.port;
-    let plan = SwitchPlan::new(local_port, peer_port.clone()).map_err(|reason| {
+    let plan = SwitchPlan::new(local_port, peer_port).map_err(|reason| {
         tracing::warn!(target: "screenswitch", event = "switch_blocked", %transition, reason);
         reason
     })?;
     let value = match side {
         Side::Local => plan.local.value,
-        Side::Peer => plan.peer.value,
+        Side::Peer => plan.peer_ddc_value,
     };
 
     let preview = if side == Side::Peer {
-        show_switch_overlay(app, state, transition, OverlayPhase::Preview, &plan).await
+        show_switch_overlay(app, state, transition, OverlayPhase::Preview, &binding, &plan).await
     } else {
         state
             .lan
@@ -691,7 +700,7 @@ async fn apply_side_locked(
         )
         .await;
     if side == Side::Local {
-        show_switch_overlay(app, state, transition, OverlayPhase::Applied, &plan).await;
+        show_switch_overlay(app, state, transition, OverlayPhase::Applied, &binding, &plan).await;
     }
     publish_pairing(app, state).await;
     if share_input && ready.share_input {
@@ -701,16 +710,21 @@ async fn apply_side_locked(
         };
         let route = async {
             let control = crate::input_control::Control::prepare(
-                state, binding, address, transition, target, plan.local,
-                peer_port.expect("validated by switch plan"),
-            ).await?;
+                state, binding, address, transition, target, plan.local, plan.peer,
+            )
+            .await?;
             control.finish(&state.lan).await
-        }.await;
+        }
+        .await;
         if let Err(error) = route {
             state.sharing.stop().await;
-            tracing::warn!(target: "screenswitch", event = "input_route_unavailable_after_ddc", %transition);
+            let stage = crate::input_control::failure_stage(&error);
+            tracing::warn!(target: "screenswitch", event = "input_route_unavailable_after_ddc", %transition, ?stage);
             let warning = match error.downcast_ref::<crate::sharing::RouteFailure>() {
                 Some(crate::sharing::RouteFailure::MacAccessibility) => "shareVideoOnlyMacPermission",
+                None if stage == Some(crate::input_control::Stage::PeerAcceptance) => {
+                    "shareVideoOnlyHandshake"
+                }
                 None => "shareVideoOnly",
             };
             return Ok(warning.into());
@@ -843,13 +857,9 @@ mod tests {
     #[test]
     fn switch_only_translates_known_values_across_protocols() {
         use InputProtocol::{InputAlt, Standard};
-        assert_eq!(
-            SwitchPlan::new(port(Standard, 17), port(InputAlt, 208))
-                .unwrap()
-                .peer
-                .value,
-            15
-        );
+        let plan = SwitchPlan::new(port(Standard, 17), port(InputAlt, 208)).unwrap();
+        assert_eq!(plan.peer_ddc_value, 15);
+        assert_eq!(plan.peer, port(InputAlt, 208).unwrap());
         assert_eq!(
             SwitchPlan::new(port(Standard, 17), port(InputAlt, 144)),
             Err("switchSourceConflict")
@@ -861,8 +871,7 @@ mod tests {
         assert_eq!(
             SwitchPlan::new(port(Standard, 17), port(Standard, 23))
                 .unwrap()
-                .peer
-                .value,
+                .peer_ddc_value,
             23
         );
     }

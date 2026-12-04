@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { CheckIcon, MonitorIcon } from "./components/icons";
 import { useI18n } from "./services/i18n";
-import { ALT_SOURCES, STANDARD_SOURCES, sourceLabel, type SwitchOverlayEvent } from "./types";
+import { ALT_SOURCES, PLATFORM_LABELS, STANDARD_SOURCES, sourceLabel, type SwitchOverlayEvent } from "./types";
 
 export default function Overlay() {
   const { t } = useI18n();
@@ -20,23 +20,27 @@ export default function Overlay() {
   }, []);
 
   if (!transition) return null;
-  const { id, side, phase, protocol } = transition;
+  const { id, side, phase, left } = transition;
   const preview = phase === "preview";
-  const sources = protocol === "input-alt" ? ALT_SOURCES : STANDARD_SOURCES;
+  const right = left === "local" ? "peer" : "local";
+  const sameName = transition.local.device.toLowerCase() === transition.peer.device.toLowerCase();
   const animationKey = `${id}-${phase}`;
 
   const item = (target: "local" | "peer") => {
     const active = side === target;
-    const { value, label } = transition[target];
+    const { device, platform, protocol, value, label } = transition[target];
+    const platformLabel = PLATFORM_LABELS[platform];
+    const deviceTitle = sameName && platformLabel ? `${device} · ${platformLabel}` : device;
+    const sources = protocol === "input-alt" ? ALT_SOURCES : STANDARD_SOURCES;
     const name = label?.trim() || sourceLabel(sources, value);
     return (
       <div className={`overlay-item${active ? " is-active" : ""}`}>
-        <span className={`overlay-icon${target === "peer" ? " is-peer" : ""}`}>
+        <span className={`overlay-icon${target === right ? " is-right" : ""}`}>
           <MonitorIcon size={26} />
         </span>
         <span className="overlay-copy">
-          <strong>{t(active ? (preview ? "overlaySwitching" : "overlayArriving") : target === "local" ? "overlayLocal" : "overlayPeer")}</strong>
-          <em title={name}>{name}</em>
+          <strong title={deviceTitle}>{deviceTitle}</strong>
+          <em title={name}>{active ? `${t(preview ? "overlaySwitching" : "overlayArriving")} · ` : ""}{name}</em>
         </span>
         {active && !preview && (
           <span className="overlay-check">
@@ -50,9 +54,9 @@ export default function Overlay() {
   return (
     <div className="overlay-root">
       <div key={animationKey} className="overlay-bar" role="status">
-        {item("local")}
+        {item(left)}
         <div className="overlay-divider" />
-        {item("peer")}
+        {item(right)}
       </div>
     </div>
   );

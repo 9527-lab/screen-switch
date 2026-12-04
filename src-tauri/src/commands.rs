@@ -1,6 +1,6 @@
 use crate::{
     ddc::{Detection, InputProtocol, Profile, Reading},
-    lan::{Lan, LanDevice, Notice, Panel, PeerBinding, Phase},
+    lan::{Lan, LanDevice, Notice, Panel, PeerBinding, Phase, Port},
     model::{platform, Config},
     platform::Platform,
     store::Store,
@@ -39,8 +39,6 @@ pub struct AppState {
 
 #[derive(Default)]
 pub struct SwitchTargets {
-    // Standalone hotkeys alternate commands without assuming the active input.
-    hotkey: Option<Side>,
     paired: Option<Side>,
 }
 
@@ -76,13 +74,9 @@ async fn show_switch_overlay(
     state: &AppState,
     transition: Uuid,
     phase: OverlayPhase,
-    config: &Config,
+    plan: &SwitchPlan,
 ) -> bool {
-    let (Some(window), Some(local), Some(peer)) = (
-        app.get_webview_window("overlay"),
-        config.local_input,
-        config.peer_input,
-    ) else {
+    let Some(window) = app.get_webview_window("overlay") else {
         return false;
     };
     let (side, duration) = match phase {
@@ -93,14 +87,14 @@ async fn show_switch_overlay(
         id: transition,
         phase,
         side,
-        protocol: config.input_protocol(),
+        protocol: plan.local.protocol,
         local: OverlaySource {
-            value: local,
-            label: config.local_input_label.clone(),
+            value: plan.local.value,
+            label: plan.local.label.clone(),
         },
         peer: OverlaySource {
-            value: peer,
-            label: config.peer_input_label.clone(),
+            value: plan.peer.value,
+            label: plan.peer.label.clone(),
         },
     };
     let mut active = state.overlay_transition.lock().await;
@@ -134,15 +128,12 @@ pub struct PairingSnapshot {
     local: LanDevice,
     binding: Option<PeerBinding>,
     last_target: Option<Side>,
+    local_port: Option<Port>,
 }
 
 async fn pairing_snapshot(state: &AppState) -> PairingSnapshot {
     let store = state.store.lock().await;
-    let binding = store
-        .value
-        .peer_binding
-        .clone()
-        .filter(|binding| binding.matches(&store.value.config));
+    let binding = store.value.peer_binding.clone();
     let last_target = if binding.is_some() {
         state.targets.lock().await.paired
     } else {
@@ -152,6 +143,7 @@ async fn pairing_snapshot(state: &AppState) -> PairingSnapshot {
         local: state.lan.local().clone(),
         binding,
         last_target,
+        local_port: Port::from_config(&store.value.config),
     }
 }
 
@@ -181,32 +173,17 @@ pub async fn lan_panel(app: AppHandle, state: State<'_, AppState>) -> Result<Pan
 }
 
 #[tauri::command]
-pub async fn request_pairing(
-    state: State<'_, AppState>,
-    id: Uuid,
-    config: Config,
-) -> Result<(), String> {
-    config.validate().map_err(|error| format!("{error:#}"))?;
+pub async fn request_pairing(state: State<'_, AppState>, id: Uuid) -> Result<(), String> {
     let store = state.store.lock().await;
     if store.value.peer_binding.is_some() {
         return Err("请先解除现有绑定 / Unbind the current device first".into());
     }
-    if !same_route(&store.value.config, &config) {
-        return Err("请先保存显示器与输入源配置 / Save the display and input mapping first".into());
-    }
-    state
-        .lan
-        .begin(id, &store.value.config)
-        .map_err(|error| format!("{error:#}"))
+    state.lan.begin(id).map_err(|error| format!("{error:#}"))
 }
 
 #[tauri::command]
 pub async fn confirm_pairing(state: State<'_, AppState>, id: Uuid) -> Result<(), String> {
-    let store = state.store.lock().await;
-    state
-        .lan
-        .confirm(id, &store.value.config)
-        .map_err(|error| format!("{error:#}"))
+    state.lan.confirm(id).map_err(|error| format!("{error:#}"))
 }
 
 #[tauri::command]
@@ -258,9 +235,7 @@ pub async fn receive_lan_notice(
     let _access = state.ddc_access.lock().await;
     let config = {
         let store = state.store.lock().await;
-        if store.value.peer_binding.as_ref() != Some(&binding)
-            || !binding.matches(&store.value.config)
-        {
+        if store.value.peer_binding.as_ref() != Some(&binding) {
             return;
         }
         store.value.config.clone()
@@ -268,17 +243,14 @@ pub async fn receive_lan_notice(
     if !state.lan.accept_ui_notice(&notice) {
         return;
     }
+    let plan = SwitchPlan::new(Port::from_config(&config), notice.port);
     match notice.phase {
         Phase::Probe | Phase::Ready => {}
         Phase::Preview => {
-            show_switch_overlay(
-                app,
-                state,
-                notice.transition,
-                OverlayPhase::Preview,
-                &config,
-            )
-            .await;
+            if let Ok(plan) = plan {
+                show_switch_overlay(app, state, notice.transition, OverlayPhase::Preview, &plan)
+                    .await;
+            }
         }
         Phase::Cancel => hide_switch_overlay(app, state, Some(notice.transition)).await,
         Phase::Applied => {
@@ -286,20 +258,12 @@ pub async fn receive_lan_notice(
                 Side::Local => Side::Peer,
                 Side::Peer => Side::Local,
             };
-            *state.targets.lock().await = SwitchTargets {
-                hotkey: Some(local_target),
-                paired: Some(local_target),
-            };
+            let Ok(plan) = plan else { return };
+            state.targets.lock().await.paired = Some(local_target);
             publish_pairing(app, state).await;
             if local_target == Side::Local {
-                show_switch_overlay(
-                    app,
-                    state,
-                    notice.transition,
-                    OverlayPhase::Applied,
-                    &config,
-                )
-                .await;
+                show_switch_overlay(app, state, notice.transition, OverlayPhase::Applied, &plan)
+                    .await;
             } else {
                 hide_switch_overlay(app, state, Some(notice.transition)).await;
             }
@@ -408,27 +372,6 @@ pub async fn detect(
 }
 
 #[tauri::command]
-pub async fn test_input(
-    app: AppHandle,
-    display_id: String,
-    protocol: String,
-    value: u16,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    let protocol = parse_protocol(&protocol)?;
-    let _access = state.ddc_access.lock().await;
-    state
-        .platform
-        .input_with_protocol(&display_id, value, protocol)
-        .await
-        .map_err(|e| format!("{e:#}"))?;
-    *state.targets.lock().await = SwitchTargets::default();
-    hide_switch_overlay(&app, &state, None).await;
-    publish_pairing(&app, &state).await;
-    Ok(())
-}
-
-#[tauri::command]
 pub async fn save(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -443,22 +386,23 @@ pub async fn save(
         let previous = store.value.clone();
         let same_inputs = same_route(&previous.config, &config);
         store.value.config = config.clone();
-        if !same_inputs {
-            store.value.peer_binding = None;
-        }
 
         if let Some(identity) = request.identity.as_deref() {
-            let profile = Profile {
-                identity: identity.to_string(),
-                name: request.name.unwrap_or_default(),
-                platform: platform().to_string(),
-                protocol: config.input_protocol(),
-                local_input: config.local_input.unwrap_or_default(),
-                peer_input: config.peer_input.unwrap_or_default(),
-                local_input_label: config.local_input_label.clone(),
-                peer_input_label: config.peer_input_label.clone(),
-            };
-            store.upsert_profile(profile);
+            if let Some(local_input) = config.local_input {
+                store.upsert_profile(Profile {
+                    identity: identity.to_string(),
+                    name: request.name.unwrap_or_default(),
+                    platform: platform().to_string(),
+                    protocol: config.input_protocol(),
+                    local_input,
+                    local_input_label: config.local_input_label.clone(),
+                });
+            } else {
+                store
+                    .value
+                    .profiles
+                    .retain(|profile| !profile.identity.eq_ignore_ascii_case(identity));
+            }
         }
         if let Err(error) = store.save() {
             store.value = previous;
@@ -466,7 +410,6 @@ pub async fn save(
         }
         drop(store);
         if !same_inputs {
-            state.lan.cancel(None).await;
             *state.targets.lock().await = SwitchTargets::default();
             hide_switch_overlay(&app, &state, None).await;
         }
@@ -483,14 +426,13 @@ pub async fn switch(
     app: AppHandle,
     state: State<'_, AppState>,
     target: String,
-    config: Option<Config>,
 ) -> Result<String, String> {
     let side = match target.as_str() {
         "local" => Side::Local,
         "peer" => Side::Peer,
         _ => return Err("未知切换目标".into()),
     };
-    apply_side(&app, state.inner(), side, config).await
+    apply_side(&app, state.inner(), side).await
 }
 
 #[tauri::command]
@@ -500,12 +442,11 @@ pub async fn toggle(app: AppHandle, state: State<'_, AppState>) -> Result<String
 
 async fn toggle_side(app: &AppHandle, state: &AppState) -> Result<String, String> {
     let _access = state.ddc_access.lock().await;
-    let next = match state.targets.lock().await.hotkey {
+    let next = match state.targets.lock().await.paired {
         None | Some(Side::Local) => Side::Peer,
         Some(Side::Peer) => Side::Local,
     };
-    let config = state.store.lock().await.value.config.clone();
-    apply_side_locked(app, state, next, config).await
+    apply_side_locked(app, state, next).await
 }
 
 #[tauri::command]
@@ -531,111 +472,126 @@ pub async fn set_autostart(app: AppHandle, enabled: bool) -> Result<bool, String
     Ok(launcher.is_enabled().unwrap_or(false))
 }
 
-pub async fn apply_side(
-    app: &AppHandle,
-    state: &AppState,
-    side: Side,
-    config: Option<Config>,
-) -> Result<String, String> {
+pub async fn apply_side(app: &AppHandle, state: &AppState, side: Side) -> Result<String, String> {
     let _access = state.ddc_access.lock().await;
-    let config = match config {
-        Some(config) => config,
-        None => state.store.lock().await.value.config.clone(),
-    };
-    apply_side_locked(app, state, side, config).await
+    apply_side_locked(app, state, side).await
 }
 
 fn same_route(left: &Config, right: &Config) -> bool {
     left.display_id == right.display_id
         && left.input_protocol() == right.input_protocol()
         && left.local_input == right.local_input
-        && left.peer_input == right.peer_input
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SwitchPlan {
+    local: Port,
+    peer: Port,
+}
+
+impl SwitchPlan {
+    fn new(local: Option<Port>, peer: Option<Port>) -> Result<Self, &'static str> {
+        let (local, mut peer) = match (local, peer) {
+            (Some(local), Some(peer)) => (local, peer),
+            (None, None) => return Err("switchMissingBoth"),
+            (None, Some(_)) => return Err("switchMissingLocal"),
+            (Some(_), None) => return Err("switchMissingPeer"),
+        };
+        peer.value = peer
+            .for_protocol(local.protocol)
+            .ok_or("switchProtocolMismatch")?;
+        peer.protocol = local.protocol;
+        if local.value == peer.value {
+            return Err("switchSourceConflict");
+        }
+        Ok(Self { local, peer })
+    }
 }
 
 async fn apply_side_locked(
     app: &AppHandle,
     state: &AppState,
     side: Side,
-    config: Config,
 ) -> Result<String, String> {
-    config.validate().map_err(|e| format!("{e:#}"))?;
-    let value = match side {
-        Side::Local => config.local_input.unwrap(),
-        Side::Peer => config.peer_input.unwrap(),
-    };
-    let (saved_route, binding) = {
+    let (config, binding) = {
         let store = state.store.lock().await;
-        (
-            same_route(&store.value.config, &config),
-            store
-                .value
-                .peer_binding
-                .clone()
-                .filter(|binding| binding.matches(&config)),
-        )
+        (store.value.config.clone(), store.value.peer_binding.clone())
     };
+    let binding = binding.ok_or("switchUnbound")?;
+    let local_port = Port::from_config(&config);
     let transition = Uuid::new_v4();
-    let ready_peer = match &binding {
-        Some(binding) => state.lan.ready_peer(binding, transition, side).await,
-        None => None,
-    };
-    let paired = binding.as_ref().zip(ready_peer);
-    if let Some((binding, address)) = paired {
-        let preview = if side == Side::Peer {
-            show_switch_overlay(app, state, transition, OverlayPhase::Preview, &config).await
+    // A signed live reply with no port means the peer is online but not set up.
+    let (address, ready) = state
+        .lan
+        .ready_peer(&binding, transition, side)
+        .await
+        .ok_or(if local_port.is_none() {
+            "switchOfflineMissingLocal"
         } else {
-            state
-                .lan
-                .notify(binding, address, transition, Phase::Preview, side)
-                .await
-        };
-        if preview {
-            tokio::time::sleep(Duration::from_millis(OVERLAY_PREVIEW_MS)).await;
-        }
+            "switchOffline"
+        })?;
+    let plan = SwitchPlan::new(local_port, ready.port)?;
+    let value = match side {
+        Side::Local => plan.local.value,
+        Side::Peer => plan.peer.value,
+    };
+
+    let preview = if side == Side::Peer {
+        show_switch_overlay(app, state, transition, OverlayPhase::Preview, &plan).await
+    } else {
+        state
+            .lan
+            .notify(
+                &binding,
+                address,
+                transition,
+                Phase::Preview,
+                side,
+                Some(plan.local.clone()),
+            )
+            .await
+    };
+    if preview {
+        tokio::time::sleep(Duration::from_millis(OVERLAY_PREVIEW_MS)).await;
     }
 
     if let Err(error) = state
         .platform
-        .input_with_protocol(&config.display_id, value, config.input_protocol())
+        .input_with_protocol(&config.display_id, value, plan.local.protocol)
         .await
     {
-        if let Some((binding, address)) = paired {
-            if side == Side::Local {
-                state
-                    .lan
-                    .notify(binding, address, transition, Phase::Cancel, side)
-                    .await;
-            } else {
-                hide_switch_overlay(app, state, Some(transition)).await;
-            }
+        if side == Side::Local {
+            state
+                .lan
+                .notify(&binding, address, transition, Phase::Cancel, side, None)
+                .await;
+        } else {
+            hide_switch_overlay(app, state, Some(transition)).await;
         }
         return Err(format!("{error:#}"));
     }
 
-    {
-        let mut targets = state.targets.lock().await;
-        targets.hotkey = saved_route.then_some(side);
-        targets.paired = paired.is_some().then_some(side);
+    state.targets.lock().await.paired = Some(side);
+    state
+        .lan
+        .notify(
+            &binding,
+            address,
+            transition,
+            Phase::Applied,
+            side,
+            Some(plan.local.clone()),
+        )
+        .await;
+    if side == Side::Local {
+        show_switch_overlay(app, state, transition, OverlayPhase::Applied, &plan).await;
     }
-    if let Some((binding, address)) = paired {
-        state
-            .lan
-            .notify(binding, address, transition, Phase::Applied, side)
-            .await;
-        if side == Side::Local {
-            show_switch_overlay(app, state, transition, OverlayPhase::Applied, &config).await;
-        }
-    } else {
-        hide_switch_overlay(app, state, None).await;
-    }
-    if binding.is_some() || !saved_route {
-        publish_pairing(app, state).await;
-    }
+    publish_pairing(app, state).await;
     Ok(match side {
         Side::Local => "local",
         Side::Peer => "peer",
     }
-    .to_owned())
+    .into())
 }
 
 /// (Re)register the global switch shortcut. The previous binding is released
@@ -664,7 +620,9 @@ pub async fn register_shortcut(
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let state = app.state::<AppState>();
-                let _ = toggle_side(&app, state.inner()).await;
+                if let Err(error) = toggle_side(&app, state.inner()).await {
+                    crate::desktop::show_switch_error(&app, error);
+                }
             });
         }
     });
@@ -733,10 +691,51 @@ pub async fn set_locale(
     Ok(locale)
 }
 
-fn parse_protocol(value: &str) -> Result<InputProtocol, String> {
-    match value {
-        "standard" => Ok(InputProtocol::Standard),
-        "input-alt" => Ok(InputProtocol::InputAlt),
-        other => Err(format!("未知协议：{other}")),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn port(protocol: InputProtocol, value: u16) -> Option<Port> {
+        Some(Port {
+            protocol,
+            value,
+            label: None,
+        })
+    }
+
+    #[test]
+    fn switch_rejects_missing_sources_by_side() {
+        let local = port(InputProtocol::Standard, 17);
+        let peer = port(InputProtocol::Standard, 15);
+        assert_eq!(SwitchPlan::new(None, None), Err("switchMissingBoth"));
+        assert_eq!(SwitchPlan::new(None, peer), Err("switchMissingLocal"));
+        assert_eq!(SwitchPlan::new(local, None), Err("switchMissingPeer"));
+    }
+
+    #[test]
+    fn switch_only_translates_known_values_across_protocols() {
+        use InputProtocol::{InputAlt, Standard};
+        assert_eq!(
+            SwitchPlan::new(port(Standard, 17), port(InputAlt, 208))
+                .unwrap()
+                .peer
+                .value,
+            15
+        );
+        assert_eq!(
+            SwitchPlan::new(port(Standard, 17), port(InputAlt, 144)),
+            Err("switchSourceConflict")
+        );
+        assert_eq!(
+            SwitchPlan::new(port(Standard, 17), port(InputAlt, 23)),
+            Err("switchProtocolMismatch")
+        );
+        assert_eq!(
+            SwitchPlan::new(port(Standard, 17), port(Standard, 23))
+                .unwrap()
+                .peer
+                .value,
+            23
+        );
     }
 }

@@ -1,8 +1,8 @@
 //! A short-lived, mutually confirmed pairing session. The four digits are a
 //! comparison code, not a password: the initiator commits before the responder
 //! chooses a challenge, and the two people/screens compare the result in person.
-use super::{LanDevice, PeerBinding, Ports, SERVICE};
-use crate::{device::DeviceIdentity, model::Config};
+use super::{LanDevice, PeerBinding, SERVICE};
+use crate::device::DeviceIdentity;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,8 +16,8 @@ const RETRY_GRACE: Duration = Duration::from_secs(12);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "lowercase")]
 pub(super) enum Step {
-    Offer { commitment: [u8; 32], ports: Ports },
-    Answer { salt: Uuid, ports: Ports },
+    Offer { commitment: [u8; 32] },
+    Answer { salt: Uuid },
     Reveal { salt: Uuid },
     Confirm { saved: bool },
     Reject { reason: Issue },
@@ -26,7 +26,6 @@ pub(super) enum Step {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Issue {
-    Ports,
     Bound,
     Cancelled,
     Expired,
@@ -93,7 +92,6 @@ struct Session {
     commitment: Option<[u8; 32]>,
     salt: Uuid,
     peer_salt: Option<Uuid>,
-    peer_ports: Option<Ports>,
     code: Option<String>,
     confirmed: bool,
     peer_confirmed: bool,
@@ -104,7 +102,7 @@ struct Session {
 
 fn commit(id: Uuid, salt: Uuid) -> [u8; 32] {
     let mut hash = Sha256::new();
-    hash.update(b"screenswitch-pair-commit-v1");
+    hash.update(b"screenswitch-pair-commit-v2");
     hash.update(id.as_bytes());
     hash.update(salt.as_bytes());
     hash.finalize().into()
@@ -121,7 +119,6 @@ impl Session {
             commitment: None,
             salt: Uuid::new_v4(),
             peer_salt: None,
-            peer_ports: None,
             code: None,
             confirmed: false,
             peer_confirmed: false,
@@ -131,15 +128,14 @@ impl Session {
         }
     }
 
-    fn install_code(&mut self, local: &LanDevice, peer_salt: Uuid, peer_ports: Ports) {
+    fn install_code(&mut self, local: &LanDevice, peer_salt: Uuid) {
         // Both sides hash the same ordered transcript, including the exact keys
-        // and port mappings they'll pin. No PIN is sent over the wire.
-        let local = (local.id, &local.public_key, self.salt, &self.binding.ports);
+        // they'll pin. No PIN is sent over the wire.
+        let local = (local.id, &local.public_key, self.salt);
         let peer = (
             self.binding.peer.id,
             &self.binding.peer.public_key,
             peer_salt,
-            &peer_ports,
         );
         let (initiator, responder) = if self.commitment.is_none() {
             (local, peer)
@@ -152,20 +148,15 @@ impl Session {
         let value = u32::from_be_bytes(digest[..4].try_into().unwrap()) % 10_000;
         self.code = Some(format!("{value:04}"));
         self.peer_salt = Some(peer_salt);
-        self.peer_ports = Some(peer_ports);
     }
 
     fn frames(&self) -> Vec<Step> {
         let step = match (self.commitment, self.peer_salt) {
             (None, None) => Step::Offer {
                 commitment: commit(self.id, self.salt),
-                ports: self.binding.ports.clone(),
             },
             (None, Some(_)) => Step::Reveal { salt: self.salt },
-            (Some(_), _) => Step::Answer {
-                salt: self.salt,
-                ports: self.binding.ports.clone(),
-            },
+            (Some(_), _) => Step::Answer { salt: self.salt },
         };
         let mut frames = vec![step];
         if self.confirmed {
@@ -207,7 +198,6 @@ impl Room {
         &mut self,
         peer: LanDevice,
         address: SocketAddr,
-        config: &Config,
         now: Instant,
     ) -> Result<()> {
         self.expire(now);
@@ -215,7 +205,7 @@ impl Room {
             self.active.is_none(),
             "已在配对 / Pairing already in progress"
         );
-        let binding = PeerBinding::new(peer, config).context("Missing input mapping")?;
+        let binding = PeerBinding::new(peer);
         self.active = Some(Session::new(Uuid::new_v4(), binding, address, now));
         self.issue = None;
         Ok(())
@@ -233,17 +223,13 @@ impl Room {
             })
     }
 
-    pub(super) fn confirm(&mut self, id: Uuid, config: &Config, now: Instant) -> Result<()> {
+    pub(super) fn confirm(&mut self, id: Uuid, now: Instant) -> Result<()> {
         self.expire(now);
         let session = self
             .active
             .as_mut()
             .filter(|session| session.id == id && session.code.is_some())
             .context("配对已失效 / Pairing request is no longer active")?;
-        ensure!(
-            session.binding.matches(config),
-            "输入源已更改 / Input mapping changed"
-        );
         session.confirmed = true;
         Ok(())
     }
@@ -317,7 +303,6 @@ impl Room {
         local: &LanDevice,
         message: Message,
         address: SocketAddr,
-        config: &Config,
         accepting: bool,
         bound: bool,
         now: Instant,
@@ -326,7 +311,7 @@ impl Room {
         if !self.interested(&message, accepting) {
             return None;
         }
-        if let Step::Offer { commitment, ports } = &message.step {
+        if let Step::Offer { commitment } = &message.step {
             if let Some(s) = &self.active {
                 // If both users click at once, both sides converge on the lower
                 // session ID, but never replace a request that already has a PIN.
@@ -347,17 +332,10 @@ impl Room {
                     reason: Issue::Bound,
                 });
             }
-            let Some(binding) = PeerBinding::new(message.from, config)
-                .filter(|b| config.validate().is_ok() && b.ports.reciprocal(ports))
-            else {
-                return Some(Step::Reject {
-                    reason: Issue::Ports,
-                });
-            };
+            let binding = PeerBinding::new(message.from);
             self.close(now, None);
             let mut session = Session::new(message.session, binding, address, now);
             session.commitment = Some(*commitment);
-            session.peer_ports = Some(ports.clone());
             self.active = Some(session);
             self.issue = None;
             return None;
@@ -369,20 +347,14 @@ impl Room {
             return None;
         }
         match message.step {
-            Step::Answer { salt, ports }
-                if session.commitment.is_none() && session.code.is_none() =>
-            {
-                if session.binding.ports.reciprocal(&ports) {
-                    session.install_code(local, salt, ports);
-                } else {
-                    self.close(now, Some(Issue::Ports));
-                }
+            Step::Answer { salt } if session.commitment.is_none() && session.code.is_none() => {
+                session.install_code(local, salt);
             }
             Step::Reveal { salt }
                 if session.code.is_none()
                     && session.commitment == Some(commit(session.id, salt)) =>
             {
-                session.install_code(local, salt, session.peer_ports.clone().unwrap());
+                session.install_code(local, salt);
             }
             Step::Confirm { saved } if session.code.is_some() => {
                 session.peer_confirmed = true;

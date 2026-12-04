@@ -9,7 +9,7 @@ use std::sync::{atomic::AtomicBool, Arc};
 use tauri::{
     menu::{IconMenuItemBuilder, Menu, MenuItem, NativeIcon, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder,
 };
 
 type Mutex<T> = tokio::sync::Mutex<T>;
@@ -34,7 +34,6 @@ pub fn run() {
             commands::state,
             commands::scan_displays,
             commands::detect,
-            commands::test_input,
             commands::save,
             commands::switch,
             commands::toggle,
@@ -190,9 +189,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("无法启动 DDC Switcher");
 
-    app.run(|app, event| match event {
+    app.run(|_app, event| match event {
         #[cfg(target_os = "macos")]
-        tauri::RunEvent::Reopen { .. } => show_window(app),
+        tauri::RunEvent::Reopen { .. } => show_window(_app),
         _ => {}
     });
 }
@@ -218,6 +217,11 @@ pub fn apply_theme(window: &tauri::WebviewWindow, theme: &str) {
     }
     #[cfg(target_os = "windows")]
     {
+        // Acrylic on a large, moving window is expensive on some Windows builds.
+        // Keep it only on the small switch overlay.
+        if window.label() != "overlay" {
+            return;
+        }
         use window_vibrancy::apply_acrylic;
         let tint = if theme == "light" {
             (235, 235, 240, 180)
@@ -234,6 +238,11 @@ pub fn apply_theme(window: &tauri::WebviewWindow, theme: &str) {
 
 fn apply_vibrancy(window: &tauri::WebviewWindow) {
     apply_theme(window, "dark");
+}
+
+pub(crate) fn show_switch_error(app: &AppHandle, error: String) {
+    show_window(app);
+    let _ = app.emit_to("main", "switch-error", error);
 }
 
 fn show_window(app: &AppHandle) {
@@ -259,11 +268,15 @@ async fn handle_menu_action(app: &AppHandle, id: &str) {
         "show" => show_window(app),
         "switch-local" => {
             let state = app.state::<AppState>();
-            let _ = commands::apply_side(app, state.inner(), Side::Local, None).await;
+            if let Err(error) = commands::apply_side(app, state.inner(), Side::Local).await {
+                show_switch_error(app, error);
+            }
         }
         "switch-peer" => {
             let state = app.state::<AppState>();
-            let _ = commands::apply_side(app, state.inner(), Side::Peer, None).await;
+            if let Err(error) = commands::apply_side(app, state.inner(), Side::Peer).await {
+                show_switch_error(app, error);
+            }
         }
         "quit" => app.exit(0),
         _ => {}
@@ -293,9 +306,9 @@ fn build_tray_menu(app: &AppHandle, locale: &str) -> tauri::Result<Menu<tauri::W
     let peer_item = IconMenuItemBuilder::with_id(
         "switch-peer",
         if zh {
-            "切换到另一输入"
+            "切换到绑定设备"
         } else {
-            "Switch to Other Input"
+            "Switch to Paired Device"
         },
     )
     .native_icon(NativeIcon::Computer)

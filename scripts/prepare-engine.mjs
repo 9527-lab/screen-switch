@@ -58,6 +58,7 @@ const digest = (file) => createHash('sha256').update(readFileSync(file)).digest(
 function download(name, url, expected) {
   return downloadVerified({ cache, name, url, sha256: expected })
 }
+const tar = process.platform === 'win32' ? join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar'
 const source = download(
   `deskflow-${version}-source.tar.gz`,
   `https://codeload.github.com/deskflow/deskflow/tar.gz/${sourceRevision}`,
@@ -93,27 +94,7 @@ try {
     console.log(`Verified ${nativeFiles} native engine files for macOS/${arch}`)
   } else {
     if (process.platform === 'win32') {
-      const script = join(staging, 'extract.ps1')
-      writeFileSync(
-        script,
-        // Avoid loading a PowerShell 7 Archive module from Windows PowerShell
-        // 5.1: its three-argument overload is absent from .NET Framework.
-        'param([string]$Archive, [string]$Destination)\n$ErrorActionPreference="Stop"\nAdd-Type -AssemblyName System.IO.Compression.FileSystem\n[System.IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Destination)\n',
-      )
-      execFileSync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-File',
-          script,
-          '-Archive',
-          archive,
-          '-Destination',
-          join(staging, 'content'),
-        ],
-        { stdio: 'inherit', windowsHide: true },
-      )
+      execFileSync(tar, ['-xf', archive, '-C', join(staging, 'content')], { stdio: 'inherit', windowsHide: true })
     } else execFileSync('unzip', ['-q', archive, '-d', join(staging, 'content')])
     cpSync(join(staging, 'content'), join(target, 'runtime'), { recursive: true })
   }
@@ -137,7 +118,7 @@ try {
   const runtimeFolder = platform === 'darwin' ? 'Deskflow.app' : 'runtime'
   const runtimeArchive = join(target, 'runtime.tar.gz')
   // One archive preserves Qt framework symlinks through Tauri resource copying.
-  execFileSync('tar', ['-czf', runtimeArchive, '-C', target, runtimeFolder], {
+  execFileSync(tar, ['-czf', runtimeArchive, '-C', target, runtimeFolder], {
     // BSD tar otherwise writes AppleDouble ._* entries. Rust tar extracts
     // those as real files, invalidating the signed Qt framework resource seal.
     env: { ...process.env, COPYFILE_DISABLE: '1' },
@@ -146,8 +127,11 @@ try {
   rmSync(join(target, runtimeFolder), { recursive: true, force: true })
   mkdirSync(join(target, 'licenses'), { recursive: true })
   cpSync(source, join(target, `deskflow-${version}-source.tar.gz`))
-  execFileSync('tar', ['-xzf', source, '-C', staging])
-  const sourceDir = join(staging, `deskflow-${sourceRevision}`)
+  const sourceRoot = `deskflow-${sourceRevision}`
+  // Extract only the notices we bundle; the full source contains symlinks
+  // that cannot be created by an ordinary Windows user.
+  execFileSync(tar, ['-xzf', source, '-C', staging, `${sourceRoot}/LICENSE`, `${sourceRoot}/LICENSES`])
+  const sourceDir = join(staging, sourceRoot)
   cpSync(join(sourceDir, 'LICENSES'), join(target, 'licenses'), { recursive: true })
   cpSync(join(sourceDir, 'LICENSE'), join(target, 'licenses/DESKFLOW-LICENSE'))
   writeFileSync(

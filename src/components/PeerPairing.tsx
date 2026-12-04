@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
 import { api } from "../services/api";
 import { useI18n } from "../services/i18n";
-import { PLATFORM_LABELS, type Config, type LanDevice, type LanPanel, type PairingSnapshot } from "../types";
+import { PLATFORM_LABELS, type LanDevice, type LanPanel, type PairingSnapshot } from "../types";
 import { GlassButton, GlassCard } from "./ui/Glass";
 
 const issues = {
-  ports: "lanIssuePorts",
   bound: "lanIssueBound",
   cancelled: "lanIssueCancelled",
   expired: "lanIssueExpired",
@@ -31,13 +30,7 @@ function DeviceIcon({ device }: { device: LanDevice }) {
   </>;
 }
 
-export function PeerPairing({ pairing, config, canBind, localLabel, peerLabel }: {
-  pairing: PairingSnapshot | null;
-  config: Config;
-  canBind: boolean;
-  localLabel: string;
-  peerLabel: string;
-}) {
+export function PeerPairing({ pairing }: { pairing: PairingSnapshot | null }) {
   const { t } = useI18n();
   const [panel, setPanel] = useState<LanPanel | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -87,12 +80,9 @@ export function PeerPairing({ pairing, config, canBind, localLabel, peerLabel }:
           <div className="lan-pending__details">
             {pending.code && <output className="lan-code">{pending.code}</output>}
             <p className="hint">{t(pending.confirmed ? "lanWaitingPeer" : pending.code ? "lanCompare" : "lanWaitingCode")}</p>
-            <p className="hint">{pairing?.local.name ?? t("lanMe")} → <strong>{localLabel}</strong><br />
-              {pending.peer.name} → <strong>{peerLabel}</strong></p>
-            {!canBind && <p className="hint">{t("lanSaveInputs")}</p>}
             <div className="settings-actions">
               <GlassButton size="sm" disabled={busy} onClick={() => void run(() => api.cancelPairing(pending.id))}>{t("lanCancel")}</GlassButton>
-              {pending.code && !pending.confirmed && <GlassButton size="sm" variant="primary" disabled={busy || !canBind}
+              {pending.code && !pending.confirmed && <GlassButton size="sm" variant="primary" disabled={busy}
                 onClick={() => void run(() => api.confirmPairing(pending.id))}>{t("lanConfirm")}</GlassButton>}
             </div>
           </div>
@@ -109,7 +99,7 @@ export function PeerPairing({ pairing, config, canBind, localLabel, peerLabel }:
             <div className="lan-devices">
               {devices.map((device) => (
                 <button key={device.id} type="button" className="lan-device lan-device--button"
-                  disabled={!pairing || busy || !canBind} onClick={() => void run(() => api.requestPairing(device.id, config))}>
+                  disabled={!pairing || busy} onClick={() => void run(() => api.requestPairing(device.id))}>
                   <DeviceIcon device={device} />
                 </button>
               ))}
@@ -120,7 +110,6 @@ export function PeerPairing({ pairing, config, canBind, localLabel, peerLabel }:
               <p className="hint lan-radar__label">{t("lanNetworkHint")}</p>
             </>
           )}
-          {!canBind && <p className="hint">{t("lanSaveInputs")}</p>}
         </>
       )}
       {busy && <p className="hint" role="status">{t("lanWorking")}</p>}

@@ -1323,3 +1323,70 @@ input {
     transition-duration: 0.001ms !important;
   }
 }
+
+/* Keep the Windows main window opaque; macOS and the overlay keep their glass. */
+[data-window-chrome="windows"] {
+  --windows-titlebar-height: 36px;
+}
+
+[data-window-chrome="windows"] body,
+[data-window-chrome="windows"] .app {
+  background: var(--window-bg);
+}
+
+[data-window-chrome="windows"] .app {
+  height: calc(100vh - var(--windows-titlebar-height));
+}
+
+[data-window-chrome="windows"] :is(.app, .app *) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.windows-titlebar {
+  height: var(--windows-titlebar-height);
+  display: flex;
+  align-items: stretch;
+  background: var(--window-bg);
+  border-bottom: 1px solid var(--glass-border);
+}
+
+.windows-titlebar__drag {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  padding-inline: 14px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.windows-titlebar button {
+  flex: 0 0 46px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: var(--text-primary);
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+
+.windows-titlebar button:hover {
+  background: var(--glass-bg-strong);
+}
+
+.windows-titlebar .windows-titlebar__close:hover {
+  color: white;
+  background: #c42b1c;
+}
+
+.windows-titlebar button:focus-visible {
+  outline-offset: -3px;
+}
+
+.windows-titlebar svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+}

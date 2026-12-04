@@ -85,11 +85,8 @@ pub struct Profile {
     pub platform: String,
     pub protocol: InputProtocol,
     pub local_input: u16,
-    pub peer_input: u16,
     #[serde(default)]
     pub local_input_label: Option<String>,
-    #[serde(default)]
-    pub peer_input_label: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

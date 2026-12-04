@@ -1,0 +1,20 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "ScreenSwitch",
+        "visible": false,
+        "width": 820,
+        "height": 780,
+        "minWidth": 660,
+        "minHeight": 560,
+        "resizable": true,
+        "center": true,
+        "decorations": false,
+        "shadow": false,
+        "transparent": false
+      }
+    ]
+  }
+}

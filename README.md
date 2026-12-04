@@ -16,7 +16,7 @@
 - 🪟 **Command-Tab style overlay** — paired computers show a departure animation before the switch and an arrival animation after the command succeeds.
 - 🍎 **Apple Liquid Glass aesthetic** — native vibrancy / acrylic, light & dark themes, follow-system option.
 - 🌐 **Bilingual UI** — Chinese (Simplified) and English, switchable in Settings → General.
-- 🔄 **Opt-in LAN pairing** — binds computers to the two input ports and shows the last switch target, not a monitor readback.
+- 🔄 **LAN pairing** — pairs two ScreenSwitch installations and shows the last switch target, not a monitor readback.
 - 🍏 **Apple Silicon + Intel macOS** and **Windows** support.
 
 ### How it works
@@ -27,13 +27,13 @@ ScreenSwitch talks to the display's **DDC/CI** (Display Data Channel / Command I
 - `intel-ddc` — Intel macOS (x86_64)
 - `monitor.ps1` — Windows DXVA2 PowerShell bridge
 
-On first run, scan for your monitor, choose the two input sources, and save. Choose **Custom…** to enter a decimal (`17`) or hexadecimal (`0x11`) input code and an optional display label. Then switch with the tray icon or global shortcut.
+### Pair and switch
 
-### Optional: pair the two computers
+1. Run compatible versions of ScreenSwitch on both computers on the same local network. Open **Switch → LAN devices**, select the other computer, and confirm the same four-digit code on both sides. You can pair before choosing any input. Existing mutual bindings are retained when both computers upgrade, but the older LAN protocol cannot switch with this version.
+2. On each computer, select the shared display and save **only the input this computer is connected to** (for example, DP 1 on the Mac, HDMI 1 on Windows). Choose **Custom…** to enter a decimal (`17`) or hexadecimal (`0x11`) code and an optional label.
+3. Use **Quick Switch**, the tray, or the global shortcut. ScreenSwitch checks the paired computer and its saved input before issuing a monitor command. If either input is missing, the app identifies which computer to configure without switching the monitor. Saving an input does not require pairing again. An unavailable peer or conflicting inputs also block switching.
 
-1. Install this version on both computers on the same local network. On each computer, select the shared monitor and save its **Local input** and **Other input**. For example, if the Mac is on DP 1 and the Windows PC on HDMI 1, save **DP 1 → HDMI 1** on the Mac and **HDMI 1 → DP 1** on Windows (local → other).
-2. Open **Switch → LAN devices** on both computers. The device icons appear automatically under each computer’s system username. Click the other computer’s icon on either side. Compare the four digits shown on both screens, then confirm on both; the binding is saved on both computers. Unpair any old, one-sided binding before using this flow.
-3. Use the app to switch. Only when the two apps confirm matching bindings does the departing computer preview the switch and the receiving computer show an animation after a successful DDC write. With only one installation, a missing or mismatched binding, or an offline peer, the app still attempts the DDC switch without animations or a new device status.
+This version switches video only. The bundled Deskflow runtime is not yet wired into switching, so the keyboard and mouse do not follow the picture automatically.
 
 Discovery and notifications use IPv4 on the same LAN (UDP `48219`); allow ScreenSwitch under macOS **Privacy & Security → Local Network** and Windows firewall access on your **Private** network. Discovery is only advertised while the LAN panel is open. During the monitor's black-screen interval, an animation cannot be visible on that display. **Last switch target** is not a reading of the actual video input. Changes made on the monitor itself aren't detected.
 
@@ -127,7 +127,7 @@ MIT. See [LICENSE](./LICENSE).
 - 🪟 **Command-Tab 风格切换动画** — 设备互绑后，切出前预告，切入后提示。
 - 🍎 **苹果毛玻璃质感** — 原生 vibrancy / acrylic，浅色 / 深色 / 跟随系统三种主题。
 - 🌐 **中英双语界面** — 设置 → 通用 中可切换简体中文 / English。
-- 🔄 **可选局域网绑定** — 将设备与输入口关联，显示最近切换目标，不依赖显示器回读。
+- 🔄 **局域网绑定** — 绑定两台运行 ScreenSwitch 的电脑，显示最近切换目标，不依赖显示器回读。
 - 🍏 支持 **Apple Silicon / Intel macOS** 与 **Windows**。
 
 ### 工作原理
@@ -138,13 +138,13 @@ ScreenSwitch 通过显示器的 **DDC/CI**（Display Data Channel / Command Inte
 - `intel-ddc` — Intel macOS（x86_64）
 - `monitor.ps1` — Windows DXVA2 PowerShell 桥
 
-首次使用时扫描显示器，选择两个输入源（例如台式机用 `DP 1`、笔记本用 `HDMI 1`），保存后即可通过托盘图标或全局快捷键切换。
+### 绑定与切换
 
-### 可选：绑定两台电脑
+1. 在同一局域网内的两台电脑上运行兼容版本的 ScreenSwitch，打开 **切换 → 局域网设备**，选择对端设备，并在两端确认相同的四位配对码。可以先绑定，不必先设置信号源。两端升级后会保留已有的双向绑定；旧版局域网协议不能与新版互切。
+2. 两台电脑分别选择共享的显示器，只保存**本机实际连接的输入端口**（例如 Mac 填 DP 1、Windows 填 HDMI 1）。选择「自定义…」可填写十进制（如 `17`）或十六进制（如 `0x11`）代码及可选名称。
+3. 通过**快速切换**、托盘或全局快捷键切换。ScreenSwitch 会先检查绑定设备和两端保存的输入源。缺少信号源时会提示在哪台电脑配置，不会发送显示器切换指令；补好后不必重新绑定。对端不在线或端口冲突也不会切换。
 
-1. 在同一局域网的两台电脑上安装此版本，分别选择共享的显示器并保存**本机输入源**和**对端输入源**。例如 Mac 接 DP 1、Windows 接 HDMI 1：Mac 保存 **DP 1 → HDMI 1**，Windows 保存 **HDMI 1 → DP 1**（本机 → 对端）。
-2. 在两台电脑上打开 **切换 → 局域网设备**。应用会自动扫描，并在设备图标下显示系统用户名。在任意一端点对方的设备图标，核对两边出现的 4 位数字；一致时在两台电脑上都点确认，应用会分别保存绑定。如果有旧版留下的单边绑定，请先解除。
-3. 通过应用切换时，只有双方确认互绑且输入口匹配，离开端才会在切换前预告，进入端才会在 DDC 写入成功后显示动画。单机、未互绑、端口不匹配或对端离线时，仍会尝试发送 DDC 切换指令，但不播动画、不显示本次切换的设备状态。
+此版本只切换画面。打包的 Deskflow 运行时尚未接入切换流程，键鼠不会自动跟随画面。
 
 发现和通知使用同一局域网的 IPv4（UDP `48219`），请允许 ScreenSwitch 访问 macOS **隐私与安全性 → 本地网络**，并允许它通过 Windows **专用网络**防火墙。仅在打开局域网设备面板时广播发现信息。显示器切换时的黑屏阶段看不到动画。**最近切换目标**不是实际画面状态；用显示器按键手动切换不会被应用检测到。
 
@@ -198,7 +198,7 @@ pnpm tauri dev
 
 1. 启动 **ScreenSwitch**，应用静默启动，不显示 Dock 图标与窗口。
 2. 点击菜单栏 / 系统托盘图标打开设置（也可直接使用托盘里的切换项）。
-3. 扫描显示器并配置两个输入源。选择「自定义…」即可填写十进制（如 `17`）或十六进制（如 `0x11`）输入源代码，以及可选的显示名称。
+3. 扫描显示器，并在各自电脑上只配置本机的输入源。选择「自定义…」即可填写十进制（如 `17`）或十六进制（如 `0x11`）输入源代码，以及可选的显示名称。
 4. 使用全局快捷键或托盘菜单切换输入。
 5. 在 设置 → 通用 中切换语言，在 设置 → 快捷键 中重新录制热键。
 

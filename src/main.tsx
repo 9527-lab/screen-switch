@@ -1,7 +1,9 @@
+import { isTauri } from "@tauri-apps/api/core";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import Overlay from "./Overlay";
+import { WindowsTitleBar } from "./components/WindowsTitleBar";
 import { I18nProvider } from "./services/i18n";
 import "./style.css";
 
@@ -21,8 +23,13 @@ document.documentElement.dataset.theme =
 // lightweight switch animation instead of the full settings UI.
 const isOverlay = (window as unknown as { __DDC_OVERLAY__?: boolean }).__DDC_OVERLAY__ === true;
 
+const windowsMain = !isOverlay && isTauri() && /\bWindows\b/i.test(navigator.userAgent);
+if (windowsMain) document.documentElement.dataset.windowChrome = "windows";
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <I18nProvider>{isOverlay ? <Overlay /> : <App />}</I18nProvider>
+    <I18nProvider>
+      {isOverlay ? <Overlay /> : <>{windowsMain && <WindowsTitleBar />}<App /></>}
+    </I18nProvider>
   </React.StrictMode>,
 );

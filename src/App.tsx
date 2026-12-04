@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import {
@@ -21,7 +22,7 @@ import { inputDraft, inputValue, type InputDraft } from "./services/inputSources
 import { api } from "./services/api";
 import { useTheme } from "./hooks/useTheme";
 import { usePairing } from "./hooks/usePairing";
-import { boundToInputMapping, sameInputMapping } from "./services/pairing";
+import { sameInputMapping } from "./services/pairing";
 import { useI18n, type Locale } from "./services/i18n";
 import {
   ALT_SOURCES,
@@ -59,9 +60,7 @@ export default function App() {
   const [displayName, setDisplayName] = useState("");
   const [protocol, setProtocol] = useState<ProtocolChoice>("auto");
   const [localSource, setLocalSource] = useState(() => inputDraft(null));
-  const [peerSource, setPeerSource] = useState(() => inputDraft(null));
   const localInput = inputValue(localSource.code);
-  const peerInput = inputValue(peerSource.code);
   const [shortcut, setShortcut] = useState("Cmd+Shift+ArrowRight");
   const [autostart, setAutostart] = useState(false);
 
@@ -92,7 +91,6 @@ export default function App() {
 
         if (fillLocal && d.savedProfile) {
           setLocalSource(inputDraft(d.savedProfile.localInput, d.savedProfile.localInputLabel));
-          setPeerSource(inputDraft(d.savedProfile.peerInput, d.savedProfile.peerInputLabel));
         }
       } catch (e) {
         notify(String(e), "error");
@@ -110,7 +108,6 @@ export default function App() {
       setDisplayId(s.config.displayId);
       setProtocol(s.config.ddcProtocol);
       setLocalSource(inputDraft(s.config.localInput, s.config.localInputLabel));
-      setPeerSource(inputDraft(s.config.peerInput, s.config.peerInputLabel));
       setShortcut(s.shortcut || s.config.shortcut || "Cmd+Shift+ArrowRight");
       setAutostart(s.autostart);
       setLocale(s.locale === "en-US" ? "en-US" : "zh-CN");
@@ -136,27 +133,38 @@ export default function App() {
   }, [init]);
 
   const pairing = usePairing();
-  const pairedProtocol = pairing?.binding?.displayId === displayId ? pairing?.binding?.ports.protocol : undefined;
   const effectiveProtocol: InputProtocol = useMemo(() => {
     if (protocol === "standard" || protocol === "input-alt") return protocol;
-    return pairedProtocol ?? detection?.recommended ?? snapshot?.config.ddcAutoProtocol ?? "standard";
-  }, [protocol, pairedProtocol, detection, snapshot]);
+    return detection?.recommended ?? snapshot?.config.ddcAutoProtocol ?? "standard";
+  }, [protocol, detection, snapshot]);
 
   const sources = effectiveProtocol === "input-alt" ? ALT_SOURCES : STANDARD_SOURCES;
 
-  const configured =
-    Boolean(displayId) && localInput != null && peerInput != null && localInput !== peerInput;
-
   const config = useMemo<Config>(() => ({
-    displayId, ddcProtocol: protocol, ddcAutoProtocol: effectiveProtocol, localInput, peerInput,
+    displayId, ddcProtocol: protocol, ddcAutoProtocol: effectiveProtocol, localInput,
     localInputLabel: localSource.label?.trim() ?? null,
-    peerInputLabel: peerSource.label?.trim() ?? null,
     shortcut,
-  }), [displayId, protocol, effectiveProtocol, localInput, peerInput, localSource.label, peerSource.label, shortcut]);
-  const binding = boundToInputMapping(pairing?.binding, config) ? pairing?.binding : null;
-  const lastTarget = binding ? pairing?.lastTarget : null;
-  const localLabel = config.localInputLabel || sourceLabel(sources, localInput, t("notSet"));
-  const peerLabel = config.peerInputLabel || sourceLabel(sources, peerInput, t("notSet"));
+  }), [displayId, protocol, effectiveProtocol, localInput, localSource.label, shortcut]);
+  const binding = pairing?.binding;
+  const lastTarget = pairing?.lastTarget;
+  const savedLocal = pairing?.localPort;
+  const savedLocalLabel = savedLocal?.label || sourceLabel(
+    savedLocal?.protocol === "input-alt" ? ALT_SOURCES : STANDARD_SOURCES,
+    savedLocal?.value ?? null,
+    t("notSet"),
+  );
+  const unsavedMapping = snapshot && !sameInputMapping(snapshot.config, config);
+
+  useEffect(() => {
+    let live = true;
+    const subscription = listen<string>("switch-error", ({ payload }) => {
+      if (live) notify(t(payload), "error");
+    }, { target: "main" }).catch(() => undefined);
+    return () => {
+      live = false;
+      void subscription.then((off) => off?.());
+    };
+  }, [notify, t]);
 
   const scan = useCallback(async () => {
     setScanning(true);
@@ -188,7 +196,6 @@ export default function App() {
       setIdentity(display?.identity ?? null);
       setDisplayName(display?.name ?? "");
       setLocalSource(inputDraft(null));
-      setPeerSource(inputDraft(null));
       setDetection(null);
       if (display) await detectFor(id, display.identity ?? null, true);
     },
@@ -196,20 +203,12 @@ export default function App() {
   );
 
   const save = useCallback(async () => {
-    if (!displayId) {
+    if (localInput !== null && !displayId) {
       notify(t("errSelectDisplay"), "error");
       return;
     }
-    if (localInput == null) {
-      notify(t(localSource.code.trim() ? "errInputCode" : "errSetLocalInput"), "error");
-      return;
-    }
-    if (peerInput == null) {
-      notify(t(peerSource.code.trim() ? "errInputCode" : "errSetPeerInput"), "error");
-      return;
-    }
-    if (localInput === peerInput) {
-      notify(t("errSameInput"), "error");
+    if (localInput === null && localSource.code.trim()) {
+      notify(t("errInputCode"), "error");
       return;
     }
     if (!shortcut.trim()) {
@@ -222,29 +221,29 @@ export default function App() {
     try {
       await api.save({ config, identity, name: displayName });
       notify(t("toastSaved"));
-      const s = await api.state();
-      setSnapshot(s);
     } catch (e) {
       notify(String(e), "error");
     } finally {
+      // The source is saved even if shortcut registration failed.
+      await api.state().then(setSnapshot).catch(() => undefined);
       setSaving(false);
     }
-  }, [config, displayId, localInput, peerInput, localSource.code, peerSource.code, shortcut, identity, displayName, notify, t]);
+  }, [config, displayId, localInput, localSource.code, shortcut, identity, displayName, notify, t]);
 
   const switchSide = useCallback(
     async (target: Side) => {
       setSwitching(true);
       setMessage(null);
       try {
-        await api.switch(target, config);
+        await api.switch(target);
         notify(t("toastSwitchSent"));
       } catch (e) {
-        notify(String(e), "error");
+        notify(t(String(e)), "error");
       } finally {
         setSwitching(false);
       }
     },
-    [config, notify, t],
+    [notify, t],
   );
 
   const toggleAutostart = useCallback(async () => {
@@ -291,9 +290,9 @@ export default function App() {
             <h1>{view === "main" ? t("switchTitle") : t("settingsTitle")}</h1>
             <p>{view === "main" ? t("switchSubtitle") : t("settingsSubtitle")}</p>
           </div>
-          <span className={`status-pill ${configured ? "ok" : "idle"}`}>
+          <span className={`status-pill ${binding ? "ok" : "idle"}`}>
             <span className="status-dot" />
-            {configured ? t("ready") : t("pending")}
+            {binding ? t("lanBound") : t("quickPairFirst")}
           </span>
         </header>
 
@@ -302,6 +301,36 @@ export default function App() {
         <div className="content-scroll">
           {view === "main" ? (
             <>
+              <GlassCard title={t("quickTitle")}>
+                {binding ? (
+                  <>
+                    <p className="hint">{t("quickHint")}</p>
+                    {unsavedMapping && <p className="hint">{t("quickSavedOnly")}</p>}
+                    <div className="quick-switch">
+                      <SwitchButton
+                        title={pairing?.local.name ?? t("switchLocal")}
+                        subtitle={`${t("switchLocal")} · ${savedLocalLabel}`}
+                        icon={<DesktopIcon size={22} />}
+                        active={lastTarget === "local"}
+                        disabled={switching || saving}
+                        onSwitch={() => void switchSide("local")}
+                      />
+                      <SwitchButton
+                        title={binding.peer.name}
+                        subtitle={t("quickChecksPeer")}
+                        icon={<LaptopIcon size={22} />}
+                        active={lastTarget === "peer"}
+                        disabled={switching || saving}
+                        onSwitch={() => void switchSide("peer")}
+                      />
+                    </div>
+                    {lastTarget && <p className="hint" role="status">{t("lanUnconfirmed")}</p>}
+                  </>
+                ) : <p className="hint">{t("quickBindHint")}</p>}
+                <p className="hint">{t("quickDisplayOnly")}</p>
+              </GlassCard>
+              <PeerPairing pairing={pairing} />
+
               <GlassCard
                 title={t("displayTitle")}
                 action={
@@ -343,9 +372,6 @@ export default function App() {
                 <GlassField label={t("localInput")}>
                   <SourcePicker draft={localSource} sources={sources} onChange={setLocalSource} sideLabel={t("localInput")} disabled={detecting} />
                 </GlassField>
-                <GlassField label={t("peerInput")}>
-                  <SourcePicker draft={peerSource} sources={sources} onChange={setPeerSource} sideLabel={t("peerInput")} disabled={detecting} />
-                </GlassField>
                 <p className="hint">{t("inputHint")}</p>
                 <div className="settings-actions">
                   <GlassButton variant="primary" onClick={() => void save()} disabled={saving || detecting}>
@@ -354,36 +380,7 @@ export default function App() {
                 </div>
               </GlassCard>
 
-              <GlassCard title={t("quickTitle")}>
-                <p className="hint">{t("quickHint")}</p>
-                <div className="quick-switch">
-                  <SwitchButton
-                    title={t("switchLocal")}
-                    subtitle={localLabel}
-                    icon={<DesktopIcon size={22} />}
-                    active={lastTarget === "local"}
-                    disabled={switching || !configured}
-                    onSwitch={() => void switchSide("local")}
-                  />
-                  <SwitchButton
-                    title={binding?.peer.name ?? t("switchPeer")}
-                    subtitle={peerLabel}
-                    icon={<LaptopIcon size={22} />}
-                    active={lastTarget === "peer"}
-                    disabled={switching || !configured}
-                    onSwitch={() => void switchSide("peer")}
-                  />
-                </div>
-                {lastTarget && (
-                  <p className="hint" role="status">
-                    {t("lanRecent")}：<strong>{lastTarget === "local" ? pairing?.local.name : binding?.peer.name}
-                      {" · "}{lastTarget === "local" ? localLabel : peerLabel}</strong>{" · "}{t("lanUnconfirmed")}
-                  </p>
-                )}
-              </GlassCard>
 
-              <PeerPairing pairing={pairing} config={config} localLabel={localLabel} peerLabel={peerLabel}
-                canBind={configured && !detecting && !!snapshot && sameInputMapping(snapshot.config, config)} />
             </>
           ) : (
             <>
@@ -447,7 +444,7 @@ export default function App() {
       </main>
 
       {message && (
-        <div className="toast" role="status">
+        <div className="toast" role={messageKind === "error" ? "alert" : "status"}>
           {message}
         </div>
       )}

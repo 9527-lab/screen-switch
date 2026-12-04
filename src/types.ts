@@ -9,9 +9,7 @@ export interface Config {
   ddcProtocol: ProtocolChoice;
   ddcAutoProtocol: InputProtocol;
   localInput: number | null;
-  peerInput: number | null;
   localInputLabel: string | null;
-  peerInputLabel: string | null;
   shortcut: string;
 }
 
@@ -55,19 +53,18 @@ export interface LanPending {
 export interface LanPanel {
   devices: LanDevice[];
   pending: LanPending | null;
-  issue: "ports" | "bound" | "cancelled" | "expired" | "save" | null;
+  issue: "bound" | "cancelled" | "expired" | "save" | null;
 }
 
 export interface PeerBinding {
   peer: LanDevice;
-  displayId: string;
-  ports: { protocol: InputProtocol; local: number; peer: number };
 }
 
 export interface PairingSnapshot {
   local: LanDevice;
   binding: PeerBinding | null;
   lastTarget: Side | null;
+  localPort: { protocol: InputProtocol; value: number; label: string | null } | null;
 }
 
 interface OverlaySource {
@@ -90,9 +87,7 @@ export interface Profile {
   platform: string;
   protocol: InputProtocol;
   localInput: number;
-  peerInput: number;
   localInputLabel: string | null;
-  peerInputLabel: string | null;
 }
 
 export interface Detection {

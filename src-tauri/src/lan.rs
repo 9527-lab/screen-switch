@@ -1,5 +1,5 @@
-//! Opt-in IPv4 LAN discovery and signed UI notifications. Network packets never
-//! execute DDC commands; each host explicitly pins its peer and port mapping.
+//! Opt-in discovery, mutual pairing, and signed switch coordination. Only a
+//! local switch action can issue a DDC write. Pairing is independent of DDC.
 mod pairing;
 
 use crate::{
@@ -22,7 +22,7 @@ use tauri::{AppHandle, Manager};
 use tokio::{net::UdpSocket, sync::OnceCell, time::Instant};
 use uuid::Uuid;
 
-const SERVICE: &str = "screenswitch-lan-v1";
+const SERVICE: &str = "screenswitch-lan-v2";
 const PORT: u16 = 48219;
 const BROADCAST: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::BROADCAST, PORT);
 const MAX_PACKET: usize = 1536;
@@ -60,27 +60,26 @@ impl LanDevice {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Ports {
-    protocol: InputProtocol,
-    local: u16,
-    peer: u16,
+pub struct Port {
+    pub protocol: InputProtocol,
+    pub value: u16,
+    pub label: Option<String>,
 }
 
-impl Ports {
-    fn from_config(config: &Config) -> Option<Self> {
-        let local = config.local_input?;
-        let peer = config.peer_input?;
-        (local != peer).then_some(Self {
+impl Port {
+    pub fn from_config(config: &Config) -> Option<Self> {
+        if config.display_id.is_empty() {
+            return None;
+        }
+        Some(Self {
             protocol: config.input_protocol(),
-            local,
-            peer,
+            value: config.local_input?,
+            label: config.local_input_label.clone(),
         })
     }
 
-    fn reciprocal(&self, other: &Self) -> bool {
-        InputStatus::new(other.protocol, other.local).value_for(self.protocol) == Some(self.peer)
-            && InputStatus::new(other.protocol, other.peer).value_for(self.protocol)
-                == Some(self.local)
+    pub fn for_protocol(&self, protocol: InputProtocol) -> Option<u16> {
+        InputStatus::new(self.protocol, self.value).value_for(protocol)
     }
 }
 
@@ -88,25 +87,18 @@ impl Ports {
 #[serde(rename_all = "camelCase")]
 pub struct PeerBinding {
     pub peer: LanDevice,
-    display_id: String,
-    ports: Ports,
+    // Old installations can keep their mutually verified device identity. The
+    // old input fields are ignored; the live v2 peer supplies its own input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_address: Option<SocketAddr>,
 }
 
 impl PeerBinding {
-    pub fn new(peer: LanDevice, config: &Config) -> Option<Self> {
-        Some(Self {
+    pub fn new(peer: LanDevice) -> Self {
+        Self {
             peer,
-            display_id: config.display_id.clone(),
-            ports: Ports::from_config(config)?,
             last_address: None,
-        })
-    }
-
-    pub fn matches(&self, config: &Config) -> bool {
-        self.display_id == config.display_id
-            && Ports::from_config(config).as_ref() == Some(&self.ports)
+        }
     }
 }
 
@@ -173,7 +165,7 @@ pub struct Notice {
     sent_ms: u64,
     pub phase: Phase,
     pub side: Side,
-    ports: Ports,
+    pub port: Option<Port>,
 }
 
 fn now_ms() -> u64 {
@@ -194,13 +186,15 @@ impl Notice {
             "unbound peer"
         );
         ensure!(self.sent_ms.abs_diff(now) <= FRESH_MS, "expired notice");
+        ensure!(!self.transition.is_nil(), "invalid transition");
         ensure!(
-            binding.ports.reciprocal(&self.ports),
-            "inconsistent input mapping"
-        );
-        ensure!(
-            !matches!(self.phase, Phase::Preview | Phase::Cancel) || self.side == Side::Local,
-            "invalid phase"
+            self.port
+                .as_ref()
+                .and_then(|port| port.label.as_ref())
+                .map_or(true, |label| {
+                    label.chars().count() <= 64 && !label.chars().any(char::is_control)
+                }),
+            "invalid input label"
         );
         DeviceIdentity::verify(
             &self.from.to_string(),
@@ -351,7 +345,7 @@ impl Lan {
         }
     }
 
-    pub fn begin(&self, id: Uuid, config: &Config) -> Result<()> {
+    pub fn begin(&self, id: Uuid) -> Result<()> {
         let now = Instant::now();
         let mut discovery = self.discovery.lock().unwrap();
         discovery.prune(now);
@@ -362,14 +356,11 @@ impl Lan {
         self.room
             .lock()
             .unwrap()
-            .begin(peer.device.clone(), peer.address, config, now)
+            .begin(peer.device.clone(), peer.address, now)
     }
 
-    pub fn confirm(&self, id: Uuid, config: &Config) -> Result<()> {
-        self.room
-            .lock()
-            .unwrap()
-            .confirm(id, config, Instant::now())
+    pub fn confirm(&self, id: Uuid) -> Result<()> {
+        self.room.lock().unwrap().confirm(id, Instant::now())
     }
 
     pub async fn cancel(&self, id: Option<Uuid>) {
@@ -399,7 +390,7 @@ impl Lan {
         let Some(binding) = room.binding_to_save().cloned() else {
             return false;
         };
-        if store.value.peer_binding.is_some() || !binding.matches(&store.value.config) {
+        if store.value.peer_binding.is_some() {
             room.save_failed();
             return false;
         }
@@ -419,6 +410,7 @@ impl Lan {
         transition: Uuid,
         phase: Phase,
         side: Side,
+        port: Option<Port>,
     ) -> Result<Vec<u8>> {
         let notice = Notice {
             from: self.device.id,
@@ -427,7 +419,7 @@ impl Lan {
             sent_ms: now_ms(),
             phase,
             side,
-            ports: binding.ports.clone(),
+            port,
         };
         let signature = self.identity.sign_hex(&notice.signed_bytes()?);
         Ok(packet_bytes(Packet::Notice { notice, signature })?)
@@ -438,7 +430,7 @@ impl Lan {
         binding: &PeerBinding,
         transition: Uuid,
         side: Side,
-    ) -> Option<SocketAddr> {
+    ) -> Option<(SocketAddr, Notice)> {
         let socket = broadcast_socket().await.ok()?;
         let direct = self
             .discovery
@@ -467,9 +459,9 @@ impl Lan {
         binding: &PeerBinding,
         transition: Uuid,
         side: Side,
-    ) -> Option<SocketAddr> {
+    ) -> Option<(SocketAddr, Notice)> {
         let probe = self
-            .signed_notice(binding, transition, Phase::Probe, side)
+            .signed_notice(binding, transition, Phase::Probe, side, None)
             .ok()?;
         if !send_probe(socket, &probe, destinations).await {
             return None;
@@ -492,7 +484,7 @@ impl Lan {
                                 .verify(self.device.id, binding, &signature, now_ms())
                                 .is_ok()
                         {
-                            return Some(address);
+                            return Some((address, notice));
                         }
                     }
                 }
@@ -518,8 +510,9 @@ impl Lan {
         transition: Uuid,
         phase: Phase,
         side: Side,
+        port: Option<Port>,
     ) -> bool {
-        let Ok(bytes) = self.signed_notice(binding, transition, phase, side) else {
+        let Ok(bytes) = self.signed_notice(binding, transition, phase, side, port) else {
             return false;
         };
         let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await else {
@@ -757,7 +750,6 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         lan.local(),
                         message,
                         address,
-                        &store.value.config,
                         pending_inbound,
                         store.value.peer_binding.is_some(),
                         now,
@@ -773,13 +765,12 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 }
             }
             Packet::Notice { notice, signature } => {
-                let binding = {
+                let (binding, port) = {
                     let store = state.store.lock().await;
-                    store
-                        .value
-                        .peer_binding
-                        .clone()
-                        .filter(|binding| binding.matches(&store.value.config))
+                    (
+                        store.value.peer_binding.clone(),
+                        Port::from_config(&store.value.config),
+                    )
                 };
                 let Some(binding) = binding else {
                     continue;
@@ -798,6 +789,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                             notice.transition,
                             Phase::Ready,
                             notice.side,
+                            port,
                         ) {
                             let _ = socket.send_to(&ready, address).await;
                         }
@@ -824,7 +816,6 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ddc::ProtocolChoice;
 
     fn device() -> Lan {
         let path = std::env::temp_dir().join(format!("screenswitch-lan-{}.json", Uuid::new_v4()));
@@ -833,23 +824,11 @@ mod tests {
         Lan::new(identity).unwrap()
     }
 
-    fn config(display: &str, protocol: ProtocolChoice, local: u16, peer: u16) -> Config {
-        Config {
-            display_id: display.into(),
-            ddc_protocol: protocol,
-            local_input: Some(local),
-            peer_input: Some(peer),
-            ..Config::default()
-        }
-    }
-
     fn pair() -> (Lan, Lan, PeerBinding, PeerBinding) {
         let a = device();
         let b = device();
-        let left = config("mac-monitor", ProtocolChoice::InputAlt, 208, 144);
-        let right = config("win-monitor", ProtocolChoice::Standard, 17, 15);
-        let a_binding = PeerBinding::new(b.local().clone(), &left).unwrap();
-        let b_binding = PeerBinding::new(a.local().clone(), &right).unwrap();
+        let a_binding = PeerBinding::new(b.local().clone());
+        let b_binding = PeerBinding::new(a.local().clone());
         (a, b, a_binding, b_binding)
     }
 
@@ -891,7 +870,6 @@ mod tests {
         to: &Lan,
         from_address: SocketAddr,
         to_address: SocketAddr,
-        config: &Config,
         bound: bool,
         now: Instant,
     ) -> Vec<Step> {
@@ -912,41 +890,34 @@ mod tests {
                 };
                 assert!(message.verify(to.local().id, &signature).is_ok());
                 assert!(message.verify(from.local().id, &signature).is_err());
-                to.room.lock().unwrap().receive(
-                    to.local(),
-                    message,
-                    from_address,
-                    config,
-                    true,
-                    bound,
-                    now,
-                )
+                to.room
+                    .lock()
+                    .unwrap()
+                    .receive(to.local(), message, from_address, true, bound, now)
             })
             .collect()
     }
 
     #[test]
-    fn pairing_from_one_side_shows_the_same_code_and_saves_on_both_only_after_confirmation() {
+    fn pairing_without_sources_shows_the_same_code_and_saves_only_after_both_confirm() {
         let (a, b, _, _) = pair();
         let a_addr = SocketAddr::from(([10, 1, 0, 1], PORT));
         let b_addr = SocketAddr::from(([10, 1, 0, 2], PORT));
-        let left = config("mac-monitor", ProtocolChoice::InputAlt, 208, 144);
-        let right = config("win-monitor", ProtocolChoice::Standard, 17, 15);
         let now = Instant::now();
         a.room
             .lock()
             .unwrap()
-            .begin(b.local().clone(), b_addr, &left, now)
+            .begin(b.local().clone(), b_addr, now)
             .unwrap();
         assert!(a
             .room
             .lock()
             .unwrap()
-            .begin(b.local().clone(), b_addr, &left, now)
+            .begin(b.local().clone(), b_addr, now)
             .is_err());
-        assert!(deliver_pairs(&a, &b, a_addr, b_addr, &right, false, now).is_empty());
-        assert!(deliver_pairs(&a, &b, a_addr, b_addr, &right, false, now).is_empty());
-        deliver_pairs(&b, &a, b_addr, a_addr, &left, false, now);
+        assert!(deliver_pairs(&a, &b, a_addr, b_addr, false, now).is_empty());
+        assert!(deliver_pairs(&a, &b, a_addr, b_addr, false, now).is_empty());
+        deliver_pairs(&b, &a, b_addr, a_addr, false, now);
         let attempt = a.room.lock().unwrap().outgoing(a.local())[0].0.clone();
         let mut bad_reveal = attempt.clone();
         bad_reveal.step = Step::Reveal {
@@ -955,11 +926,11 @@ mod tests {
         b.room
             .lock()
             .unwrap()
-            .receive(b.local(), bad_reveal, a_addr, &right, true, false, now);
+            .receive(b.local(), bad_reveal, a_addr, true, false, now);
         assert!(b.room.lock().unwrap().pending().unwrap().code.is_none());
         // Confirm may arrive before Reveal (UDP reordering); neither side
         // saves until the retry and an explicit confirmation on each side.
-        a.confirm(attempt.session, &left).unwrap();
+        a.confirm(attempt.session).unwrap();
         b.room.lock().unwrap().receive(
             b.local(),
             Message::new(
@@ -969,103 +940,83 @@ mod tests {
                 Step::Confirm { saved: false },
             ),
             a_addr,
-            &right,
             true,
             false,
             now,
         );
-        deliver_pairs(&a, &b, a_addr, b_addr, &right, false, now);
+        deliver_pairs(&a, &b, a_addr, b_addr, false, now);
         let code = a.room.lock().unwrap().pending().unwrap().code.unwrap();
         assert_eq!(code.len(), 4);
         assert!(code.bytes().all(|b| b.is_ascii_digit()));
         assert_eq!(b.room.lock().unwrap().pending().unwrap().code, Some(code));
         assert!(!a.room.lock().unwrap().ready_to_save());
         assert!(!b.room.lock().unwrap().ready_to_save());
-        b.confirm(attempt.session, &right).unwrap();
-        deliver_pairs(&b, &a, b_addr, a_addr, &left, false, now);
+        b.confirm(attempt.session).unwrap();
+        deliver_pairs(&b, &a, b_addr, a_addr, false, now);
 
         let directory = std::env::temp_dir().join(format!("screenswitch-pair-{}", Uuid::new_v4()));
-        for (node, peer, config, name) in [(&a, &b, left, "left"), (&b, &a, right, "right")] {
+        for (node, peer, name) in [(&a, &b, "left"), (&b, &a, "right")] {
             let mut store = crate::store::Store::load(directory.join(name)).unwrap();
-            store.value.config = config;
+            assert!(Port::from_config(&store.value.config).is_none());
             assert!(node.persist_pairing(&mut store));
             assert!(!node.persist_pairing(&mut store));
-            let disk = crate::store::Store::load(directory.join(name)).unwrap();
+            let mut disk = crate::store::Store::load(directory.join(name)).unwrap();
             assert!(disk
                 .value
                 .peer_binding
+                .as_ref()
                 .unwrap()
                 .peer
                 .same_identity(peer.local()));
+            let verified = disk.value.peer_binding.clone();
+            disk.value.config.display_id = "monitor".into();
+            disk.value.config.local_input = Some(15);
+            disk.value.config.validate().unwrap();
+            disk.save().unwrap();
+            let updated = crate::store::Store::load(directory.join(name)).unwrap();
+            assert_eq!(updated.value.peer_binding, verified);
+            assert_eq!(Port::from_config(&updated.value.config).unwrap().value, 15);
             assert!(node.room.lock().unwrap().pending().is_none());
         }
         std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
-    fn pairing_declines_existing_bindings_and_inconsistent_ports() {
+    fn pairing_declines_existing_bindings() {
         let (a, b, _, _) = pair();
         let a_addr = SocketAddr::from(([10, 1, 0, 1], PORT));
         let b_addr = SocketAddr::from(([10, 1, 0, 2], PORT));
-        let left = config("mac-monitor", ProtocolChoice::InputAlt, 208, 144);
-        let right = config("win-monitor", ProtocolChoice::Standard, 18, 15);
         let now = Instant::now();
         a.room
             .lock()
             .unwrap()
-            .begin(b.local().clone(), b_addr, &left, now)
+            .begin(b.local().clone(), b_addr, now)
             .unwrap();
-        for (bound, issue) in [(true, Issue::Bound), (false, Issue::Ports)] {
-            let replies = deliver_pairs(&a, &b, a_addr, b_addr, &right, bound, now);
-            assert!(matches!(replies.as_slice(), [Step::Reject { reason }] if *reason == issue));
-            assert!(b.room.lock().unwrap().pending().is_none());
-        }
+        let replies = deliver_pairs(&a, &b, a_addr, b_addr, true, now);
+        assert!(matches!(
+            replies.as_slice(),
+            [Step::Reject {
+                reason: Issue::Bound
+            }]
+        ));
+        assert!(b.room.lock().unwrap().pending().is_none());
     }
 
     #[test]
-    fn binding_tracks_only_the_saved_display_and_ordered_ports() {
-        let (_, _, binding, reciprocal) = pair();
-        let mut config = config("mac-monitor", ProtocolChoice::InputAlt, 208, 144);
-        assert!(binding.ports.reciprocal(&reciprocal.ports));
-        config.local_input_label = Some("Mac".into());
-        assert!(binding.matches(&config));
-        config.local_input = Some(209);
-        assert!(!binding.matches(&config));
-        config.local_input = Some(208);
-        config.ddc_protocol = ProtocolChoice::Standard;
-        assert!(!binding.matches(&config));
-        config.ddc_protocol = ProtocolChoice::InputAlt;
-        config.display_id = "other-monitor".into();
-        assert!(!binding.matches(&config));
+    fn old_binding_keeps_the_verified_identity_not_the_duplicated_mapping() {
+        let (_, _, binding, _) = pair();
+        let mut old = serde_json::to_value(&binding).unwrap();
+        old["displayId"] = serde_json::json!("monitor");
+        old["ports"] = serde_json::json!({"protocol":"standard", "local":17, "peer":15});
+        assert_eq!(serde_json::from_value::<PeerBinding>(old).unwrap(), binding);
     }
 
     #[test]
-    fn custom_ports_match_only_when_same_protocol_has_reversed_codes() {
-        let local = Ports {
-            protocol: InputProtocol::Standard,
-            local: 23,
-            peer: 24,
-        };
-        let reversed = Ports {
-            local: 24,
-            peer: 23,
-            ..local
-        };
-        let unknown = Ports {
-            protocol: InputProtocol::InputAlt,
-            ..reversed
-        };
-        assert!(local.reciprocal(&reversed));
-        assert!(!local.reciprocal(&local));
-        assert!(!local.reciprocal(&unknown));
-    }
-
-    #[test]
-    fn notices_must_be_signed_for_the_bound_device_and_mapping() {
+    fn notices_authenticate_the_bound_device_and_advertised_port() {
         let (a, b, a_binding, b_binding) = pair();
         let transition = Uuid::new_v4();
         let packet = a
-            .signed_notice(&a_binding, transition, Phase::Applied, Side::Local)
+            .signed_notice(&a_binding, transition, Phase::Applied, Side::Local, None)
             .unwrap();
         let Packet::Notice { notice, signature } = read_packet(&packet).unwrap() else {
             panic!("missing notice")
@@ -1085,16 +1036,20 @@ mod tests {
         assert!(notice
             .verify(b.local().id, &wrong_key, &signature, now)
             .is_err());
-        let mut wrong_mapping = b_binding;
-        wrong_mapping.ports.peer = 16;
-        assert!(notice
-            .verify(b.local().id, &wrong_mapping, &signature, now)
+        let mut tampered = notice;
+        tampered.port = Some(Port {
+            protocol: InputProtocol::Standard,
+            value: 17,
+            label: None,
+        });
+        assert!(tampered
+            .verify(b.local().id, &b_binding, &signature, now)
             .is_err());
     }
 
     #[test]
     fn notices_are_deduplicated_and_cannot_reopen_finished_transitions() {
-        let (a, b, binding, _) = pair();
+        let (a, b, _, _) = pair();
         let now = now_ms();
         let preview = Notice {
             from: a.local().id,
@@ -1103,7 +1058,7 @@ mod tests {
             sent_ms: now,
             phase: Phase::Preview,
             side: Side::Local,
-            ports: binding.ports,
+            port: None,
         };
         let applied = Notice {
             phase: Phase::Applied,
@@ -1128,8 +1083,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handshake_requires_a_reply_for_this_switch_from_the_mapped_peer() {
+    async fn handshake_authenticates_a_live_peer_even_without_a_source() {
         let (a, b, a_binding, b_binding) = pair();
+        let stranger = device();
         let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = server.local_addr().unwrap();
@@ -1148,26 +1104,19 @@ mod tests {
                 .verify(b.local().id, &b_binding, &signature, now_ms())
                 .unwrap();
             let stale = b
-                .signed_notice(&b_binding, Uuid::new_v4(), Phase::Ready, side)
+                .signed_notice(&b_binding, Uuid::new_v4(), Phase::Ready, side, None)
                 .unwrap();
             server.send_to(&stale, from).await.unwrap();
-            let incorrect = PeerBinding {
-                ports: Ports {
-                    peer: 16,
-                    ..b_binding.ports
-                },
-                ..b_binding.clone()
-            };
-            let wrong_ports = b
-                .signed_notice(&incorrect, transition, Phase::Ready, side)
+            let untrusted = stranger
+                .signed_notice(&b_binding, transition, Phase::Ready, side, None)
                 .unwrap();
-            server.send_to(&wrong_ports, from).await.unwrap();
+            server.send_to(&untrusted, from).await.unwrap();
         };
         let (ready, _) = tokio::join!(
             a.await_ready(&client, &destinations, &a_binding, transition, side),
             reply
         );
-        assert_eq!(ready, None);
+        assert!(ready.is_none());
 
         let transition = Uuid::new_v4();
         let reply = async {
@@ -1179,7 +1128,7 @@ mod tests {
                 };
                 if notice.transition == transition {
                     let bytes = b
-                        .signed_notice(&b_binding, transition, Phase::Ready, side)
+                        .signed_notice(&b_binding, transition, Phase::Ready, side, None)
                         .unwrap();
                     server.send_to(&bytes, from).await.unwrap();
                     break;
@@ -1194,6 +1143,8 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(ready, Some(address));
+        let (sender, notice) = ready.unwrap();
+        assert_eq!(sender, address);
+        assert!(notice.port.is_none());
     }
 }

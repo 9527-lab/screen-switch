@@ -40,14 +40,37 @@ impl Offer {
     }
 }
 
-/// The initiator is preferred for a new session; retain the physical host of
-/// an established session when switching from either side of the monitor.
-pub fn is_host(local: &Offer, peer: &Offer, prefer_local: bool) -> Result<bool, &'static str> {
-    if !local.valid() || !peer.valid() || (!local.can_host && !peer.can_host) {
+/// Only the device not displayed needs to capture and forward hardware input.
+/// The displayed device remains a client, so its local hardware works natively.
+pub fn host_for_target(local: &Offer, peer: &Offer, target_is_local: bool) -> Result<bool, &'static str> {
+    let local_host = !target_is_local;
+    if !local.valid() || !peer.valid() || !(if local_host { local.can_host } else { peer.can_host }) {
         return Err("shareUnsupportedPair");
     }
-    Ok(local.can_host && (prefer_local || !peer.can_host))
+    Ok(local_host)
 }
+
+fn render_server(primary: &str) -> String {
+    // Deskflow 1.27 takes screen names from QSettings. Leave out edge links;
+    // only ScreenSwitch selects the visible endpoint after a DDC write.
+    format!("section: options\n    clipboardSharing = false\n    keystroke(Control+Alt+Shift+F12) = switchToScreen({primary})\nend\n")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RouteFailure {
+    MacAccessibility,
+}
+
+impl std::fmt::Display for RouteFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("macOS denied Deskflow accessibility access")
+    }
+}
+
+impl std::error::Error for RouteFailure {}
+
+const MAC_ACCESSIBILITY_DENIED: &str =
+    "FATAL: a runtime error occurred: assistive devices does not trust this process, allow it in system settings.";
 
 struct Identity {
     offer: Offer,
@@ -77,6 +100,7 @@ struct Engine {
     #[cfg(windows)]
     _job: std::os::windows::io::OwnedHandle,
     connected: Arc<AtomicBool>,
+    accessibility_denied: Arc<AtomicBool>,
     controls: PathBuf,
     local_is_host: bool,
 }
@@ -123,15 +147,6 @@ impl Sharing {
 
     pub async fn offer(&self) -> Result<Offer> {
         Ok(self.identity().await?.offer.clone())
-    }
-
-    pub async fn active_host(&self, peer: Uuid, local: Uuid) -> Option<Uuid> {
-        let mut running = self.engine.lock().await;
-        let engine = running.as_mut()?;
-        (engine.peer.id == peer
-            && engine.connected.load(Ordering::Acquire)
-            && engine.child.try_wait().ok()?.is_none())
-        .then_some(if engine.local_is_host { local } else { peer })
     }
 
     pub async fn stop_if_idle(&self, access: &Mutex<()>) {
@@ -211,12 +226,7 @@ impl Sharing {
         let own = screen(local);
         let remote = screen(peer_id);
         if local_is_host {
-            fs::write(
-                &server,
-                format!(
-                    "section: options\n    clipboardSharing = false\n    keystroke(Control+Alt+Shift+F12) = switchToScreen({own})\nend\n"
-                ),
-            )?;
+            fs::write(&server, render_server(&own))?;
         }
         let _ = fs::remove_file(base.join("route"));
         let _ = fs::remove_file(base.join("route-result"));
@@ -264,6 +274,7 @@ impl Sharing {
         #[cfg(windows)]
         let job = own_child(&child)?;
         let connected = Arc::new(AtomicBool::new(false));
+        let accessibility_denied = Arc::new(AtomicBool::new(false));
         for stream in [
             child
                 .stdout
@@ -277,6 +288,8 @@ impl Sharing {
             tokio::spawn(observe(
                 stream,
                 Arc::clone(&connected),
+                Arc::clone(&accessibility_denied),
+                transition,
                 local_is_host,
                 remote.clone(),
             ));
@@ -287,6 +300,7 @@ impl Sharing {
             #[cfg(windows)]
             _job: job,
             connected,
+            accessibility_denied,
             controls: base,
             local_is_host,
         });
@@ -296,14 +310,25 @@ impl Sharing {
 
     pub async fn wait_connected(&self, transition: Uuid) -> Result<()> {
         for _ in 0..72 {
-            {
+            let exited = {
                 let mut running = self.engine.lock().await;
                 let engine = running.as_mut().context("engine missing")?;
-                ensure!(engine.child.try_wait()?.is_none(), "engine exited");
-                if engine.connected.load(Ordering::Acquire) {
+                if engine.child.try_wait()?.is_some() {
+                    Some(Arc::clone(&engine.accessibility_denied))
+                } else if engine.connected.load(Ordering::Acquire) {
                     tracing::info!(target: "screenswitch", event = "input_engine_connected", %transition);
                     return Ok(());
+                } else {
+                    None
                 }
+            };
+            if let Some(denied) = exited {
+                // Let the bounded output observer drain the fatal line after exit.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                if denied.load(Ordering::Acquire) {
+                    return Err(RouteFailure::MacAccessibility.into());
+                }
+                anyhow::bail!("engine exited");
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -460,6 +485,8 @@ fn write_secret(path: &Path, pem: &str) -> Result<()> {
 async fn observe(
     stream: impl AsyncRead + Unpin,
     connected: Arc<AtomicBool>,
+    accessibility_denied: Arc<AtomicBool>,
+    transition: Uuid,
     host: bool,
     peer: String,
 ) {
@@ -467,7 +494,10 @@ async fn observe(
     while let Ok(Some(line)) = lines.next_line().await {
         let line = line.trim_end();
         // Strict allowlist. The upstream debug stream is deliberately not saved.
-        if (!host && line.ends_with("DEBUG: connected to server"))
+        if line.ends_with(MAC_ACCESSIBILITY_DENIED) {
+            accessibility_denied.store(true, Ordering::Release);
+            tracing::warn!(target: "screenswitch", event = "input_engine_accessibility_denied", %transition);
+        } else if (!host && line.ends_with("DEBUG: connected to server"))
             || (host && line.ends_with(&format!("DEBUG: client \"{peer}\" has connected")))
         {
             connected.store(true, Ordering::Release);
@@ -485,6 +515,16 @@ async fn observe(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn observer_classifies_accessibility_denial_without_marking_connected() {
+        let connected = Arc::new(AtomicBool::new(false));
+        let denied = Arc::new(AtomicBool::new(false));
+        let line = format!("[2026-12-05] {MAC_ACCESSIBILITY_DENIED}\n");
+        observe(line.as_bytes(), connected.clone(), denied.clone(), Uuid::new_v4(), true, "peer".into()).await;
+        assert!(denied.load(Ordering::Acquire));
+        assert!(!connected.load(Ordering::Acquire));
+    }
+
     #[test]
     fn only_the_patched_package_can_host() {
         let mut candidate = Offer {
@@ -492,15 +532,16 @@ mod tests {
             certificate: "a".repeat(64),
             can_host: false,
         };
-        let receiver = candidate.clone();
-        assert!(is_host(&candidate, &receiver, true).is_err());
+        let mut receiver = candidate.clone();
+        assert!(host_for_target(&candidate, &receiver, false).is_err());
         candidate.can_host = true;
-        assert_eq!(is_host(&candidate, &receiver, true), Ok(true));
-        assert_eq!(is_host(&receiver, &candidate, true), Ok(false));
-        assert_eq!(is_host(&candidate, &candidate, true), Ok(true));
-        assert_eq!(is_host(&candidate, &candidate, false), Ok(false));
-        candidate.certificate.insert(0, '\n');
-        assert!(is_host(&candidate, &receiver, true).is_err());
+        assert_eq!(host_for_target(&candidate, &receiver, false), Ok(true));
+        assert_eq!(host_for_target(&receiver, &candidate, true), Ok(false));
+        assert!(host_for_target(&candidate, &receiver, true).is_err());
+        assert_eq!(host_for_target(&candidate, &candidate, true), Ok(false));
+        assert_eq!(host_for_target(&candidate, &candidate, false), Ok(true));
+        receiver.certificate = "invalid".into();
+        assert!(host_for_target(&candidate, &receiver, false).is_err());
     }
 
     #[tokio::test]
@@ -508,7 +549,7 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         let (reader, mut writer) = tokio::io::duplex(4096);
         let connected = Arc::new(AtomicBool::new(false));
-        let watch = tokio::spawn(observe(reader, connected.clone(), false, "peer".into()));
+        let watch = tokio::spawn(observe(reader, connected.clone(), Arc::new(AtomicBool::new(false)), Uuid::new_v4(), false, "peer".into()));
         writer
             .write_all(b"[now] INFO: started client\n")
             .await
@@ -579,9 +620,9 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
+    #[cfg(any(target_os = "macos", windows))]
     #[tokio::test]
-    #[ignore = "requires the patched Windows runtime and an interactive desktop"]
+    #[ignore = "requires a prepared engine and granted OS accessibility permissions"]
     async fn bundled_engines_connect_and_acknowledge_a_local_route() {
         use std::net::{IpAddr, Ipv4Addr};
         let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/deskflow");

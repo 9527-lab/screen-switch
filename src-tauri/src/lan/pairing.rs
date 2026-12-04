@@ -1,6 +1,4 @@
-//! A short-lived, mutually confirmed pairing session. The four digits are a
-//! comparison code, not a password: the initiator commits before the responder
-//! chooses a challenge, and the two people/screens compare the result in person.
+//! Signed pairing request with a fresh challenge and explicit receiver acceptance.
 use super::{LanDevice, PeerBinding, SERVICE};
 use crate::device::DeviceIdentity;
 use anyhow::{ensure, Context, Result};
@@ -53,7 +51,7 @@ impl Message {
     fn bytes(&self) -> Vec<u8> {
         // Only pair with versions that persist the shared session ID. Existing
         // legacy bindings can still use their stored identity on both sides.
-        serde_json::to_vec(&(SERVICE, "pair-with-unbind", self))
+        serde_json::to_vec(&(SERVICE, "pair-with-acceptance", self))
             .expect("serializable pairing message")
     }
 
@@ -82,7 +80,8 @@ impl Message {
 pub struct Pending {
     id: Uuid,
     peer: LanDevice,
-    pub(super) code: Option<String>,
+    pub(super) incoming: bool,
+    pub(super) can_accept: bool,
     confirmed: bool,
 }
 
@@ -95,7 +94,6 @@ struct Session {
     commitment: Option<[u8; 32]>,
     salt: Uuid,
     peer_salt: Option<Uuid>,
-    code: Option<String>,
     confirmed: bool,
     peer_confirmed: bool,
     saved: bool,
@@ -123,35 +121,12 @@ impl Session {
             commitment: None,
             salt: Uuid::new_v4(),
             peer_salt: None,
-            code: None,
             confirmed: false,
             peer_confirmed: false,
             saved: false,
             peer_saved: false,
             finish_at: None,
         }
-    }
-
-    fn install_code(&mut self, local: &LanDevice, peer_salt: Uuid) {
-        // Both sides hash the same ordered transcript, including the exact keys
-        // they'll pin. No PIN is sent over the wire.
-        let local = (local.id, &local.public_key, self.salt);
-        let peer = (
-            self.binding.peer.id,
-            &self.binding.peer.public_key,
-            peer_salt,
-        );
-        let (initiator, responder) = if self.commitment.is_none() {
-            (local, peer)
-        } else {
-            (peer, local)
-        };
-        let transcript =
-            serde_json::to_vec(&(SERVICE, "pair-code", self.id, initiator, responder)).unwrap();
-        let digest = Sha256::digest(transcript);
-        let value = u32::from_be_bytes(digest[..4].try_into().unwrap()) % 10_000;
-        self.code = Some(format!("{value:04}"));
-        self.peer_salt = Some(peer_salt);
     }
 
     fn frames(&self) -> Vec<Step> {
@@ -222,7 +197,8 @@ impl Room {
             .map(|session| Pending {
                 id: session.id,
                 peer: session.binding.peer.clone(),
-                code: session.code.clone(),
+                incoming: session.commitment.is_some(),
+                can_accept: session.commitment.is_some() && session.peer_salt.is_some() && !session.confirmed,
                 confirmed: session.confirmed,
             })
     }
@@ -232,7 +208,7 @@ impl Room {
         let session = self
             .active
             .as_mut()
-            .filter(|session| session.id == id && session.code.is_some())
+            .filter(|session| session.id == id && session.commitment.is_some() && session.peer_salt.is_some())
             .context("配对已失效 / Pairing request is no longer active")?;
         session.confirmed = true;
         Ok(())
@@ -315,7 +291,6 @@ impl Room {
     // accepts a second identity while a request is in progress.
     pub(super) fn receive(
         &mut self,
-        local: &LanDevice,
         message: Message,
         address: SocketAddr,
         accepting: bool,
@@ -329,10 +304,10 @@ impl Room {
         if let Step::Offer { commitment } = &message.step {
             if let Some(s) = &self.active {
                 // If both users click at once, both sides converge on the lower
-                // session ID, but never replace a request that already has a PIN.
+                // session ID, but never replace a request that has completed the challenge.
                 if s.id == message.session
                     || s.commitment.is_some()
-                    || s.code.is_some()
+                    || s.peer_salt.is_some()
                     || !s.binding.peer.same_identity(&message.from)
                     || s.id < message.session
                 {
@@ -362,16 +337,17 @@ impl Room {
             return None;
         }
         match message.step {
-            Step::Answer { salt } if session.commitment.is_none() && session.code.is_none() => {
-                session.install_code(local, salt);
+            Step::Answer { salt } if session.commitment.is_none() && session.peer_salt.is_none() => {
+                session.peer_salt = Some(salt);
+                session.confirmed = true;
             }
             Step::Reveal { salt }
-                if session.code.is_none()
+                if session.peer_salt.is_none()
                     && session.commitment == Some(commit(session.id, salt)) =>
             {
-                session.install_code(local, salt);
+                session.peer_salt = Some(salt);
             }
-            Step::Confirm { saved } if session.code.is_some() => {
+            Step::Confirm { saved } if session.peer_salt.is_some() => {
                 session.peer_confirmed = true;
                 session.peer_saved |= saved;
                 if session.saved && saved && session.finish_at.is_none() {

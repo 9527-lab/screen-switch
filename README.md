@@ -29,13 +29,13 @@ ScreenSwitch talks to the display's **DDC/CI** (Display Data Channel / Command I
 
 ### Pair and switch
 
-1. Run compatible versions of ScreenSwitch on both computers on the same local network. Open **Switch → LAN devices**, select the other computer, and confirm the same four-digit code on both sides. You can pair before choosing any input. Existing mutual bindings are retained when both computers upgrade, but the older LAN protocol cannot switch with this version.
+1. Run compatible versions of ScreenSwitch on both computers on the same local network. Open **Switch → LAN devices**, select the other computer, and wait for the receiving computer to accept. No code is entered or compared; accept only requests from a device you recognize. You can pair before choosing any input. Existing mutual bindings are retained when both computers upgrade, but the older LAN protocol cannot switch with this version.
 2. On each computer, select the shared display and save **only the input this computer is connected to** (for example, DP 1 on the Mac, HDMI 1 on Windows). Choose **Custom…** to enter a decimal (`17`) or hexadecimal (`0x11`) code and an optional label.
 3. Click a device icon under **LAN Devices**, or use the tray or global shortcut. ScreenSwitch checks the paired computer and its saved input before issuing a monitor command. If either input is missing, the app identifies which computer to configure without switching the monitor. Saving an input does not require pairing again. An unavailable peer or conflicting inputs also block switching.
 
 The LAN panel always shows the paired device, even if discovery no longer sees it. A green line means the paired app responded recently; a red one means it is offline. Use the separate **Unpair** button to unpair. If it is offline, the local change is saved and retried until the other app acknowledges it. Update both devices to the same version for presence and synchronized unpairing.
 
-Windows and macOS can both host a Deskflow keyboard/mouse session when using the patched bundled engine. The device initiating a new switch supplies the physical keyboard and mouse. Switching back to that device releases the session. If either side disables keyboard and mouse sharing in Settings, switches are video-only. Clipboard sharing is independent and currently supports plain text only. Both sides must enable each feature for it to work; both switches default to on.
+After a successful DDC write, the computer whose video is **not** selected forwards its physical keyboard and mouse through the bundled Deskflow engine. The selected computer’s own keyboard and mouse still work natively. If the engine cannot establish the route, video remains switched and ScreenSwitch reports that only local input is available. The keyboard/mouse and plain-text clipboard switches are independent and default to on; a change on either paired computer updates the other, including after it reconnects. Diagnostics still require consent on both computers.
 
 Discovery and notifications use IPv4 on the same LAN (UDP `48219`); allow ScreenSwitch under macOS **Privacy & Security → Local Network** and Windows firewall access on your **Private** network. Discovery is only advertised while the LAN panel is open. During the monitor's black-screen interval, an animation cannot be visible on that display. **Last switch target** is not a reading of the actual video input. Changes made on the monitor itself aren't detected.
 
@@ -142,13 +142,13 @@ ScreenSwitch 通过显示器的 **DDC/CI**（Display Data Channel / Command Inte
 
 ### 绑定与切换
 
-1. 在同一局域网内的两台电脑上运行兼容版本的 ScreenSwitch，打开 **切换 → 局域网设备**，选择对端设备，并在两端确认相同的四位配对码。可以先绑定，不必先设置信号源。两端升级后会保留已有的双向绑定；旧版局域网协议不能与新版互切。
+1. 在同一局域网内的两台电脑上运行兼容版本的 ScreenSwitch，打开 **切换 → 局域网设备**，选择对端设备，等待对方点击「接受」，无需配对码。只接受自己认识的设备发来的请求。可以先绑定，不必先设置信号源。两端升级后会保留已有的双向绑定；旧版局域网协议不能与新版互切。
 2. 两台电脑分别选择共享的显示器，只保存**本机实际连接的输入端口**（例如 Mac 填 DP 1、Windows 填 HDMI 1）。选择「自定义…」可填写十进制（如 `17`）或十六进制（如 `0x11`）代码及可选名称。
 3. 点击**局域网设备**中的设备图标，或通过托盘、全局快捷键切换。ScreenSwitch 会先检查绑定设备和两端保存的输入源。缺少信号源时会提示在哪台电脑配置，不会发送显示器切换指令；补好后不必重新绑定。对端不在线或端口冲突也不会切换。
 
 局域网面板会一直显示已绑定设备，不依赖扫描结果。绿线表示对端最近有应答，红线表示离线。点击独立的「解除绑定」按钮可解绑；对端离线时，本机会保存解除操作并持续重试，直到对端完成解除并确认。在线状态和同步解绑要求两端更新到同一版本。
 
-Windows 和 macOS 捆绑的 Deskflow 都可提供键鼠。新会话由发起切换的电脑提供物理键鼠，切回这台电脑会结束共享会话。在设置中，键鼠和纯文本剪切板各有独立开关，默认开启；两端均开启才共享。任一端关闭键鼠时，仍可只切画面。
+DDC 写入成功后，由**没在显示画面的电脑**把物理键鼠通过内置 Deskflow 转发给当前画面的电脑。当前画面那台电脑自己的键鼠仍由系统直接处理。共享连接失败时保留画面切换结果，并提示使用当前画面那台电脑的键鼠。键鼠和纯文本剪切板开关相互独立、默认开启；配对后任一端改动都会同步到对端，对端离线时在重连后同步。诊断仍需两端分别开启。
 
 发现和通知使用同一局域网的 IPv4（UDP `48219`），请允许 ScreenSwitch 访问 macOS **隐私与安全性 → 本地网络**，并允许它通过 Windows **专用网络**防火墙。仅在打开局域网设备面板时广播发现信息。显示器切换时的黑屏阶段看不到动画。**最近切换目标**不是实际画面状态；用显示器按键手动切换不会被应用检测到。
 
@@ -230,8 +230,8 @@ MIT。详见 [LICENSE](./LICENSE)。
 
 从「设置 → 设备间共享」开启诊断模式（默认关闭，无需安装不同版本）。两端同时开启后，可点击「获取对端日志」，通过已配对设备的加密连接读取最近一段日志。按 UTC 日期轮转的本机日志名为 `screenswitch.jsonl.*`，最多保留七个日志文件。两端可用同一 `transition` ID 关联一次切换；`ddc_write_returned_ok` 仅表示写入返回成功，不代表读取确认。诊断不记录按键、剪切板内容、私钥或引擎原始输出。
 
-1. 两端安装同一提交。Mac 端执行 `pnpm prepare:engine:universal` 后用 `pnpm pack:mac:universal` 打包。先配对，再分别保存各自实际接入的显示器输入。
+1. 两端安装同一提交。已准备好与目标架构匹配的运行时后，可以直接用 `pnpm pack:mac --target aarch64-apple-darwin -- --locked`（Apple Silicon）或 `pnpm pack:mac:universal`（通用版）重新打包应用。只有首次构建、切换架构，或 Deskflow 源码版本／补丁／依赖变化时，才需重新准备运行时。先配对，再分别保存各自实际接入的显示器输入。
 2. 允许 Mac 的本地网络访问，并为应用使用的 Deskflow Core 授予辅助功能、输入监控权限。若要手动添加 Core，可在应用数据目录的 `input-engine` 下找到解包后的 `Deskflow.app`。如已运行其他 Deskflow Core，请先手动退出它。
-3. 从 Windows 点击 Mac，用 Windows 的键鼠操作 Mac；点回 Windows。再从 Mac 点击 Windows，用 Mac 的键鼠操作 Windows。使用空白窗口和无敏感内容的测试文本验证。画面未跟随时，可以通过显示器输入菜单手动切回，也可在当前物理键盘上按 Control+Alt/Option+Shift+F12 请求收回键鼠。
+3. 切到 Mac 后，分别用 Mac 和 Windows 的键鼠操作 Mac；切到 Windows 后，分别用 Windows 和 Mac 的键鼠操作 Windows。两台电脑都要分别作为切换的发起方。使用空白窗口和无敏感内容的测试文本验证。画面未跟随时，可以通过显示器输入菜单手动切回，也可在当前物理键盘上按 Control+Alt/Option+Shift+F12 请求收回键鼠。
 
 本机网络使用 UDP/TCP `48219`（发现和切换协商）、TCP `48220`（Deskflow 双端证书认证）及 TCP `48221`（加密的诊断和剪切板）。只对可信专用局域网放行；不要在路由器转发端口或关闭整套防火墙。

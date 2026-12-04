@@ -1,6 +1,6 @@
 //! Signed presence and durable unpairing for one specific pairing session.
 use super::{Lan, PeerBinding, SERVICE};
-use crate::{device::DeviceIdentity, store::SharingSettings};
+use crate::{device::DeviceIdentity, store::{SharingRevisions, SharingSettings}};
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, time::Duration};
@@ -35,6 +35,8 @@ pub(super) struct LinkMessage {
     pub nonce: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SharingSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revisions: Option<SharingRevisions>,
 }
 
 impl LinkMessage {
@@ -46,6 +48,7 @@ impl LinkMessage {
             action,
             nonce,
             settings: None,
+            revisions: None,
         }
     }
 
@@ -101,7 +104,7 @@ impl Presence {
         address: SocketAddr,
         now: Instant,
         settings: Option<SharingSettings>,
-    ) {
+    ) -> bool {
         if self.matches(binding)
             && self
                 .pending
@@ -109,6 +112,9 @@ impl Presence {
         {
             self.pending = None;
             self.last = Some((address, now, settings));
+            true
+        } else {
+            false
         }
     }
 

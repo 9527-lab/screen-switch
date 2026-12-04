@@ -53,7 +53,7 @@ export function SharingOptions() {
     finally { setReading(false); }
   }
 
-  const canRead = !!sharing?.local.diagnostics && !!sharing.remote?.diagnostics;
+  const canRead = !!sharing?.logsAvailable;
   useEffect(() => { if (!canRead) setLogs(null); }, [canRead, sharing?.peerName]);
 
   return <GlassCard title={t("sharingTitle")}>
@@ -61,8 +61,6 @@ export function SharingOptions() {
     {(Object.keys(controls) as SharingSetting[]).map((setting) => <div className="sharing-option" key={setting}>
       <GlassSwitch label={t(controls[setting])} checked={sharing?.local[setting] ?? setting !== "diagnostics"}
         disabled={!sharing || saving} onChange={(enabled) => void toggle(setting, enabled)} />
-      {sharing?.peerName && <p className="hint">{sharing.peerName} · {t(sharing.remote
-        ? sharing.remote[setting] ? "peerOn" : "peerOff" : "peerUnknown")}</p>}
     </div>)}
     <p className="hint">{t("sharingDiagHint")}</p>
     {sharing?.peerName && <div className="settings-actions">

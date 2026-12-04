@@ -28,6 +28,60 @@ impl Default for SharingSettings {
     }
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SharingSetting {
+    Input,
+    Clipboard,
+    Diagnostics,
+}
+
+impl SharingSetting {
+    fn sync_index(self) -> Option<usize> {
+        match self {
+            Self::Input => Some(0),
+            Self::Clipboard => Some(1),
+            // A peer must not be able to opt the local device into logging.
+            Self::Diagnostics => None,
+        }
+    }
+
+    fn value(self, settings: &mut SharingSettings) -> &mut bool {
+        match self {
+            Self::Input => &mut settings.input,
+            Self::Clipboard => &mut settings.clipboard,
+            Self::Diagnostics => &mut settings.diagnostics,
+        }
+    }
+}
+
+/// A revision is ordered by counter, then author to break concurrent edits.
+/// Each switch has its own revision so unrelated changes do not overwrite it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SharingRevisions([Option<(u64, uuid::Uuid)>; 2]);
+
+impl SharingRevisions {
+    pub(crate) fn authored_by(self, local: uuid::Uuid) -> Option<Self> {
+        let authored = Self(self.0.map(|revision| revision.filter(|&(_, author)| author == local)));
+        (authored != Self::default()).then_some(authored)
+    }
+
+    pub(crate) fn merge(
+        &mut self,
+        settings: &mut SharingSettings,
+        peer: uuid::Uuid,
+        other: Self,
+        mut values: SharingSettings,
+    ) {
+        for (i, setting) in [SharingSetting::Input, SharingSetting::Clipboard].into_iter().enumerate() {
+            if other.0[i] > self.0[i] && other.0[i].is_some_and(|(n, author)| n != 0 && author == peer) {
+                self.0[i] = other.0[i];
+                *setting.value(settings) = *setting.value(&mut values);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Stored {
@@ -36,6 +90,7 @@ pub struct Stored {
     pub profiles: Vec<Profile>,
     pub peer_binding: Option<PeerBinding>,
     pub sharing: SharingSettings,
+    pub(crate) sharing_revisions: SharingRevisions,
     pub(crate) revoked_bindings: Vec<RevokedBinding>,
     #[serde(default = "default_locale")]
     pub locale: String,
@@ -53,6 +108,7 @@ impl Default for Stored {
             profiles: vec![],
             peer_binding: None,
             sharing: SharingSettings::default(),
+            sharing_revisions: SharingRevisions::default(),
             revoked_bindings: vec![],
             locale: default_locale(),
         }
@@ -83,6 +139,37 @@ impl Store {
         atomic_write(&self.directory.join("settings.json"), &bytes)
     }
 
+    pub(crate) fn set_sharing(&mut self, setting: SharingSetting, enabled: bool, device: uuid::Uuid) -> Result<()> {
+        let prev = (self.value.sharing, self.value.sharing_revisions);
+        if let Some(i) = setting.sync_index().filter(|_| self.value.peer_binding.is_some()) {
+            let revision = &mut self.value.sharing_revisions.0[i];
+            let version = revision.map_or(0, |(version, _)| version);
+            *revision = Some((version.checked_add(1).context("sharing revision overflow")?, device));
+        }
+        *setting.value(&mut self.value.sharing) = enabled;
+        if let Err(error) = self.save() {
+            (self.value.sharing, self.value.sharing_revisions) = prev;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync_sharing(&mut self, binding: &PeerBinding, values: SharingSettings, revisions: SharingRevisions) -> Result<bool> {
+        if !self.value.peer_binding.as_ref().is_some_and(|current| current.same_pairing(binding)) {
+            return Ok(false);
+        }
+        let prev = (self.value.sharing, self.value.sharing_revisions);
+        self.value.sharing_revisions.merge(&mut self.value.sharing, binding.peer.id, revisions, values);
+        if self.value.sharing_revisions == prev.1 {
+            return Ok(false);
+        }
+        if let Err(error) = self.save() {
+            (self.value.sharing, self.value.sharing_revisions) = prev;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     pub(crate) fn save_revocation(
         &mut self,
         binding: PeerBinding,
@@ -96,6 +183,7 @@ impl Store {
         let previous = self.value.clone();
         if was_active {
             self.value.peer_binding = None;
+            self.value.sharing_revisions = SharingRevisions::default();
         }
         self.value.revoked_bindings.push(RevokedBinding {
             binding,
@@ -151,4 +239,80 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::write(&tmp, bytes).with_context(|| "无法写入配置")?;
     fs::rename(&tmp, path).with_context(|| "无法保存配置")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lan::LanDevice;
+    use uuid::Uuid;
+
+    struct TestStore(PathBuf);
+
+    impl TestStore {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("screenswitch-sharing-{}", Uuid::new_v4())))
+        }
+
+        fn load(&self) -> Store {
+            Store::load(self.0.clone()).unwrap()
+        }
+    }
+
+    impl Drop for TestStore {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn binding(device: Uuid, session: Uuid) -> PeerBinding {
+        let mut binding = PeerBinding::new(LanDevice {
+            id: device,
+            name: "peer".into(),
+            platform: "macos".into(),
+            public_key: "a".repeat(64),
+        });
+        binding.pairing_id = Some(session);
+        binding
+    }
+
+    #[test]
+    fn independent_edits_sync_after_restart_without_enabling_remote_diagnostics() {
+        let a_disk = TestStore::new();
+        let b_disk = TestStore::new();
+        let (a_id, b_id, session) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (a_peer, b_peer) = (binding(b_id, session), binding(a_id, session));
+        let (mut a, mut b) = (a_disk.load(), b_disk.load());
+        a.value.peer_binding = Some(a_peer.clone());
+        b.value.peer_binding = Some(b_peer.clone());
+        a.set_sharing(SharingSetting::Input, false, a_id).unwrap();
+        a.set_sharing(SharingSetting::Diagnostics, true, a_id).unwrap();
+        b.set_sharing(SharingSetting::Clipboard, false, b_id).unwrap();
+        let (mut a, mut b) = (a_disk.load(), b_disk.load());
+        let a_input = a.value.sharing_revisions.authored_by(a_id).unwrap();
+        let b_clipboard = b.value.sharing_revisions.authored_by(b_id).unwrap();
+        assert!(a.sync_sharing(&a_peer, b.value.sharing, b_clipboard).unwrap());
+        assert!(b.sync_sharing(&b_peer, a.value.sharing, a_input).unwrap());
+        assert_eq!(a.value.sharing_revisions.authored_by(a_id), Some(a_input));
+        assert!(!b.sync_sharing(&b_peer, a.value.sharing, a_input).unwrap());
+        assert_eq!(b_disk.load().value.sharing, SharingSettings { input: false, clipboard: false, diagnostics: false });
+        assert_eq!(a_disk.load().value.sharing, SharingSettings { input: false, clipboard: false, diagnostics: true });
+    }
+
+    #[test]
+    fn concurrent_edits_converge_and_stale_pairings_cannot_change_settings() {
+        let disk = TestStore::new();
+        let (low, high, session) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::new_v4());
+        let peer = binding(high, session);
+        let mut local = disk.load();
+        local.value.peer_binding = Some(peer.clone());
+        local.set_sharing(SharingSetting::Input, false, low).unwrap();
+        let remote = SharingRevisions([Some((1, high)), None]);
+        assert!(!local.sync_sharing(&binding(high, Uuid::new_v4()), SharingSettings::default(), remote).unwrap());
+        assert!(!local.value.sharing.input);
+        assert!(local.sync_sharing(&peer, SharingSettings::default(), remote).unwrap());
+        assert!(local.value.sharing.input);
+        local.set_sharing(SharingSetting::Input, false, low).unwrap();
+        assert_eq!(local.value.sharing_revisions, SharingRevisions([Some((2, low)), None]));
+    }
 }

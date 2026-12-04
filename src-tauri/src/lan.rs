@@ -419,7 +419,7 @@ impl Lan {
     }
 
     fn link_packet(&self, binding: &PeerBinding, action: Action, nonce: Uuid) -> Packet {
-        self.link_packet_with_settings(binding, action, nonce, None)
+        self.link_packet_with_settings(binding, action, nonce, None, None)
     }
 
     fn link_packet_with_settings(
@@ -428,9 +428,11 @@ impl Lan {
         action: Action,
         nonce: Uuid,
         settings: Option<crate::store::SharingSettings>,
+        revisions: Option<crate::store::SharingRevisions>,
     ) -> Packet {
         let mut message = LinkMessage::new(self, binding, action, nonce);
         message.settings = settings;
+        message.revisions = revisions;
         let signature = message.sign(self);
         Packet::Link { message, signature }
     }
@@ -928,7 +930,6 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         continue;
                     }
                     lan.room.lock().unwrap().receive(
-                        lan.local(),
                         message,
                         address,
                         pending_inbound,
@@ -980,25 +981,34 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 }
                 match message.action {
                     Action::Ping => {
+                        let (settings, revisions) = {
+                            let store = state.store.lock().await;
+                            (store.value.sharing, store.value.sharing_revisions)
+                        };
                         send_packet(
                             &socket,
                             lan.link_packet_with_settings(
                                 &binding,
                                 Action::Pong,
                                 message.nonce,
-                                Some(state.store.lock().await.value.sharing),
+                                Some(settings),
+                                revisions.authored_by(lan.device.id),
                             ),
                             address,
                         )
                         .await
                     }
-                    Action::Pong => lan.presence.lock().unwrap().pong(
-                        &binding,
-                        message.nonce,
-                        address,
-                        Instant::now(),
-                        message.settings,
-                    ),
+                    Action::Pong => {
+                        let fresh = lan.presence.lock().unwrap().pong(
+                            &binding, message.nonce, address, Instant::now(), message.settings,
+                        );
+                        if let (true, Some(values), Some(revisions)) = (fresh, message.settings, message.revisions) {
+                            let app = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                commands::sync_peer_sharing(&app.state::<AppState>(), &binding, values, revisions).await;
+                            });
+                        }
+                    }
                     Action::Revoke => {
                         let app = app.clone();
                         let socket = socket.clone();
@@ -1151,13 +1161,13 @@ mod tests {
                 to.room
                     .lock()
                     .unwrap()
-                    .receive(to.local(), message, from_address, true, bound, now)
+                    .receive(message, from_address, true, bound, now)
             })
             .collect()
     }
 
     #[test]
-    fn pairing_without_sources_shows_the_same_code_and_saves_only_after_both_confirm() {
+    fn pairing_without_sources_requires_only_the_receiver_to_accept() {
         let (a, b, _, _) = pair();
         let a_addr = SocketAddr::from(([10, 1, 0, 1], PORT));
         let b_addr = SocketAddr::from(([10, 1, 0, 2], PORT));
@@ -1184,13 +1194,12 @@ mod tests {
         b.room
             .lock()
             .unwrap()
-            .receive(b.local(), bad_reveal, a_addr, true, false, now);
-        assert!(b.room.lock().unwrap().pending().unwrap().code.is_none());
+            .receive(bad_reveal, a_addr, true, false, now);
+        assert!(!b.room.lock().unwrap().pending().unwrap().can_accept);
         // Confirm may arrive before Reveal (UDP reordering); neither side
-        // saves until the retry and an explicit confirmation on each side.
-        a.confirm(attempt.session).unwrap();
+        // saves until the retry and explicit acceptance on the receiver.
+        assert!(a.confirm(attempt.session).is_err());
         b.room.lock().unwrap().receive(
-            b.local(),
             Message::new(
                 attempt.session,
                 a.local().clone(),
@@ -1203,10 +1212,8 @@ mod tests {
             now,
         );
         deliver_pairs(&a, &b, a_addr, b_addr, false, now);
-        let code = a.room.lock().unwrap().pending().unwrap().code.unwrap();
-        assert_eq!(code.len(), 4);
-        assert!(code.bytes().all(|b| b.is_ascii_digit()));
-        assert_eq!(b.room.lock().unwrap().pending().unwrap().code, Some(code));
+        assert!(!a.room.lock().unwrap().pending().unwrap().incoming);
+        assert!(b.room.lock().unwrap().pending().unwrap().can_accept);
         assert!(!a.room.lock().unwrap().ready_to_save());
         assert!(!b.room.lock().unwrap().ready_to_save());
         b.confirm(attempt.session).unwrap();

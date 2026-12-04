@@ -46,7 +46,8 @@ export interface LanDevice {
 export interface LanPending {
   id: string;
   peer: LanDevice;
-  code: string | null;
+  incoming: boolean;
+  canAccept: boolean;
   confirmed: boolean;
 }
 
@@ -143,6 +144,6 @@ export type SharingSetting = "input" | "clipboard" | "diagnostics";
 export type SharingPreferences = Record<SharingSetting, boolean>;
 export interface SharingSnapshot {
   local: SharingPreferences;
-  remote: SharingPreferences | null;
+  logsAvailable: boolean;
   peerName: string | null;
 }

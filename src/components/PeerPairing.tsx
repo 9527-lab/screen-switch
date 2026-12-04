@@ -124,11 +124,10 @@ export function PeerPairing({ pairing, switching, unsavedMapping, onSwitch }: {
       {binding && pairing?.lastTarget && <p className="hint" role="status">{t("lanUnconfirmed")}</p>}
       {pending && (
         <div className="lan-pending__details" aria-live="polite">
-          {pending.code && <output className="lan-code">{pending.code}</output>}
-          <p className="hint">{t(pending.confirmed ? "lanWaitingPeer" : pending.code ? "lanCompare" : "lanWaitingCode")}</p>
+          <p className="hint">{t(!pending.incoming ? "lanWaitingPeer" : pending.confirmed ? "lanPairSaving" : "lanPairIncoming")}</p>
           <div className="settings-actions">
             <GlassButton size="sm" disabled={busy} onClick={() => void run(() => api.cancelPairing(pending.id))}>{t("lanCancel")}</GlassButton>
-            {pending.code && !pending.confirmed && <GlassButton size="sm" variant="primary" disabled={busy}
+            {pending.canAccept && <GlassButton size="sm" variant="primary" disabled={busy}
               onClick={() => void run(() => api.confirmPairing(pending.id))}>{t("lanConfirm")}</GlassButton>}
           </div>
         </div>

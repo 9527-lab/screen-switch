@@ -333,9 +333,11 @@ input {
   to { opacity: 1; transform: scale(1); }
 }
 
-.lan-device--button:enabled:hover, .lan-device--button:focus-visible {
-  background: var(--glass-bg-strong);
-  border-color: var(--glass-border-strong);
+.lan-device--button:focus-visible { outline: none; }
+.lan-device--button:enabled:hover .lan-avatar,
+.lan-device--button:focus-visible .lan-avatar {
+  border-width: 3px;
+  border-color: var(--accent-strong);
 }
 
 .lan-device--button:disabled { opacity: 0.6; cursor: default; animation: none; }
@@ -379,11 +381,6 @@ input {
 
 .lan-pending__details { display: grid; gap: 6px; overflow-wrap: anywhere; }
 
-.lan-code {
-  font: 650 28px ui-monospace, monospace;
-  letter-spacing: 0.22em;
-  font-variant-numeric: tabular-nums;
-}
 
 @media (prefers-reduced-motion: reduce) {
   .lan-map__signal, .lan-device--button { animation: none; }

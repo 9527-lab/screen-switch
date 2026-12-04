@@ -259,9 +259,18 @@ fn apply_vibrancy(window: &tauri::WebviewWindow) {
     apply_theme(window, "dark");
 }
 
-pub(crate) fn show_switch_error(app: &AppHandle, error: String) {
-    show_window(app);
-    let _ = app.emit_to("main", "switch-error", error);
+pub(crate) fn show_switch_feedback(app: &AppHandle, result: Result<String, String>) {
+    match result {
+        Err(error) => {
+            show_window(app);
+            let _ = app.emit_to("main", "switch-error", error);
+        }
+        Ok(warning) if matches!(warning.as_str(), "shareVideoOnly" | "shareVideoOnlyMacPermission") => {
+            // Don't steal focus just after switching to the other computer.
+            let _ = app.emit_to("main", "switch-warning", warning);
+        }
+        Ok(_) => {}
+    }
 }
 
 fn show_window(app: &AppHandle) {
@@ -287,15 +296,11 @@ async fn handle_menu_action(app: &AppHandle, id: &str) {
         "show" => show_window(app),
         "switch-local" => {
             let state = app.state::<AppState>();
-            if let Err(error) = commands::apply_side(app, state.inner(), Side::Local).await {
-                show_switch_error(app, error);
-            }
+            show_switch_feedback(app, commands::apply_side(app, state.inner(), Side::Local).await);
         }
         "switch-peer" => {
             let state = app.state::<AppState>();
-            if let Err(error) = commands::apply_side(app, state.inner(), Side::Peer).await {
-                show_switch_error(app, error);
-            }
+            show_switch_feedback(app, commands::apply_side(app, state.inner(), Side::Peer).await);
         }
         "quit" => {
             app.state::<AppState>().sharing.stop().await;

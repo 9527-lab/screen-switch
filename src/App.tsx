@@ -146,12 +146,17 @@ export default function App() {
 
   useEffect(() => {
     let live = true;
-    const subscription = listen<string>("switch-error", ({ payload }) => {
-      if (live) notify(t(payload), "error");
-    }, { target: "main" }).catch(() => undefined);
+    const subscriptions = [
+      listen<string>("switch-error", ({ payload }) => {
+        if (live) notify(t(payload), "error");
+      }, { target: "main" }),
+      listen<string>("switch-warning", ({ payload }) => {
+        if (live) notify(t(payload));
+      }, { target: "main" }),
+    ];
     return () => {
       live = false;
-      void subscription.then((off) => off?.());
+      for (const subscription of subscriptions) void subscription.then((off) => off()).catch(() => undefined);
     };
   }, [notify, t]);
 
@@ -224,8 +229,8 @@ export default function App() {
       setSwitching(true);
       setMessage(null);
       try {
-        await api.switch(target);
-        notify(t("toastSwitchSent"));
+        const result = await api.switch(target);
+        notify(t(result === "local" || result === "peer" ? "toastSwitchSent" : result));
       } catch (e) {
         notify(t(String(e)), "error");
       } finally {

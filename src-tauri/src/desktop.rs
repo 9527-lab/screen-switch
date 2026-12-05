@@ -230,7 +230,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("无法启动 DDC Switcher");
+        .expect("无法启动 ScreenSwitch");
 
     app.run(|_app, event| match event {
         #[cfg(target_os = "macos")]

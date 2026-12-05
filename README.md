@@ -83,6 +83,8 @@ pnpm tauri dev
 
 The release artifacts are written to `src-tauri/target/universal-apple-darwin/release/bundle/` (universal) or `src-tauri/target/release/bundle/` (single-arch).
 
+When upgrading from a build with the old executable name, re-enable **Launch silently at login** (turn it off first if it still appears enabled), so the system uses the new `ScreenSwitch` path. On Windows, use **Permissions & Security** to allow private network access again if needed; firewall rules are tied to the executable path. The app data and pairing identity are unchanged.
+
 ### macOS signing and privacy permissions
 
 macOS ties Accessibility and Input Monitoring grants to the app's code-signing requirement. Ad-hoc builds use a build-specific hash and are only for development. For stable local upgrades, use the same valid Apple Development signing identity for both ScreenSwitch and Deskflow. Run `security find-identity -v -p codesigning`, then configure this checkout once with `git config --local screenswitch.macos-signing-identity <certificate-fingerprint>`. `APPLE_SIGNING_IDENTITY` can override that choice. Keep upgrading the same installed `ScreenSwitch.app` instead of alternating between a development build and a release build. Deskflow now updates in place at a fixed application-data path; you may need to add it again when migrating from the old versioned path.
@@ -205,6 +207,8 @@ pnpm tauri dev
 ```
 
 产物位于 `src-tauri/target/universal-apple-darwin/release/bundle/`（通用二进制）或 `src-tauri/target/release/bundle/`（单架构）。
+
+从使用旧程序文件名的版本升级时，如果之前启用了「登录时静默自启动」，请重新开启（若仍显示开启，先关闭），让系统使用新的 `ScreenSwitch` 程序路径。Windows 防火墙规则按程序路径匹配；如果局域网功能受阻，可在「权限与安全」中重新允许专用网络访问。应用数据与配对身份不变。
 
 ### macOS 签名与权限
 

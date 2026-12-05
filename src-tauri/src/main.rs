@@ -9,5 +9,5 @@ const _: () = assert!(
 );
 
 fn main() {
-    ddc_switcher::desktop::run();
+    screenswitch::desktop::run();
 }

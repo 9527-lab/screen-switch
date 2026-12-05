@@ -284,11 +284,11 @@ mod tests {
     #[test]
     fn reopen_honors_the_installation_and_is_consumed_once() {
         let directory = tempfile::tempdir().unwrap();
-        let installed = Path::new("/Applications/ScreenSwitch.app/Contents/MacOS/ddc-switcher");
+        let installed = Path::new("/Applications/ScreenSwitch.app/Contents/MacOS/ScreenSwitch");
         write_marker(directory.path(), installed, Permission::InputMonitoring);
         assert!(take_reopen(
             directory.path(),
-            Path::new("/test/ddc-switcher"),
+            Path::new("/test/ScreenSwitch"),
             REOPEN_TTL
         )
         .is_none());
@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn reopen_ignores_expired_markers_and_helper_permissions() {
         let directory = tempfile::tempdir().unwrap();
-        let app = Path::new("/test/ddc-switcher");
+        let app = Path::new("/test/ScreenSwitch");
         write_marker(directory.path(), app, Permission::ClipboardAccessibility);
         assert!(take_reopen(directory.path(), app, Duration::ZERO).is_none());
         assert!(!directory.path().join(REOPEN_FILE).exists());

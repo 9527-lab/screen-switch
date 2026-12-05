@@ -1,6 +1,8 @@
 use super::*;
 use block2::{Block, RcBlock};
 use std::ffi::{c_char, c_void};
+use std::io::Write;
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -8,6 +10,11 @@ use std::time::Duration;
 extern "C" {
     fn CGPreflightListenEventAccess() -> bool;
     fn CGPreflightPostEventAccess() -> bool;
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXIsProcessTrusted() -> u8;
 }
 
 extern "C" {
@@ -29,6 +36,7 @@ pub(super) async fn guide(
     let path = CString::new(bundle.as_os_str().as_bytes())?;
     let locale = CString::new(if locale == "zh-CN" { "zh-Hans" } else { "en" })?;
     let monitoring = matches!(permission, Permission::InputMonitoring);
+    remember_reopen(&window, permission);
     window.run_on_main_thread(move || unsafe {
         // The Swift bridge copies both strings before this closure returns.
         screenswitch_show_permission_guide(monitoring, path.as_ptr(), locale.as_ptr());
@@ -63,8 +71,91 @@ pub(super) fn has_local_network_setting() -> bool {
     })
 }
 
-pub(super) fn clipboard() -> (bool, bool) {
-    unsafe { (CGPreflightPostEventAccess(), CGPreflightListenEventAccess()) }
+const REOPEN_FILE: &str = "permission-reopen.json";
+const REOPEN_TTL: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Deserialize, Serialize)]
+struct PermissionReopen {
+    executable: PathBuf,
+    permission: Permission,
+}
+
+fn relaunches_screenswitch(permission: Permission) -> bool {
+    matches!(
+        permission,
+        Permission::ClipboardAccessibility | Permission::InputMonitoring
+    )
+}
+
+pub(super) fn remember_reopen(window: &WebviewWindow, permission: Permission) {
+    if !relaunches_screenswitch(permission) {
+        return;
+    }
+    let result = (|| -> Result<()> {
+        let directory = window.path().app_data_dir()?;
+        let mut temp = tempfile::NamedTempFile::new_in(&directory)?;
+        serde_json::to_writer(
+            &mut temp,
+            &PermissionReopen {
+                executable: std::env::current_exe()?,
+                permission,
+            },
+        )?;
+        temp.flush()?;
+        temp.persist(directory.join(REOPEN_FILE))?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        // Failing to restore a page must not prevent opening the system guide.
+        tracing::warn!(target: "screenswitch", event = "permission_reopen_save_failed", %error);
+    }
+}
+
+pub(crate) fn take_permission_resume(directory: &Path) -> Option<Permission> {
+    take_reopen(directory, &std::env::current_exe().ok()?, REOPEN_TTL)
+}
+
+fn take_reopen(directory: &Path, executable: &Path, ttl: Duration) -> Option<Permission> {
+    let path = directory.join(REOPEN_FILE);
+    let modified = path.metadata().ok()?.modified();
+    let data = std::fs::read(&path);
+    let entry: PermissionReopen = serde_json::from_slice(&data.ok()?).ok()?;
+    // Leave the marker for the installation that requested permission, even
+    // when there is also a locally built copy with the same bundle identifier.
+    if entry.executable != executable {
+        return None;
+    }
+    std::fs::remove_file(path).ok()?;
+    let age = modified.ok()?.elapsed().ok()?;
+    (age < ttl && relaunches_screenswitch(entry.permission)).then_some(entry.permission)
+}
+
+fn clipboard_capabilities() -> (bool, bool) {
+    // Accessibility trust and permission to post paste events are distinct
+    // checks. The privacy list alone is not proof that this process can do both.
+    unsafe {
+        (
+            AXIsProcessTrusted() != 0 && CGPreflightPostEventAccess(),
+            CGPreflightListenEventAccess(),
+        )
+    }
+}
+
+pub(crate) fn clipboard_ready() -> bool {
+    let (accessibility, monitoring) = clipboard_capabilities();
+    accessibility && monitoring
+}
+
+pub(super) fn clipboard() -> (Status, Status) {
+    let (accessibility, monitoring) = clipboard_capabilities();
+    let status = |ready| {
+        if ready {
+            Status::Granted
+        } else {
+            Status::Ineffective
+        }
+    };
+    (status(accessibility), status(monitoring))
 }
 
 pub(super) async fn deskflow(state: &AppState) -> Status {
@@ -78,7 +169,7 @@ pub(super) async fn deskflow(state: &AppState) -> Status {
     match tokio::time::timeout(Duration::from_secs(2), command.output()).await {
         Ok(Ok(result)) if result.status.success() => match result.stdout.as_slice() {
             b"granted\n" => Status::Granted,
-            b"missing\n" => Status::Missing,
+            b"missing\n" => Status::Ineffective,
             _ => Status::Unknown,
         },
         _ => Status::Unknown,
@@ -172,4 +263,50 @@ pub(super) async fn local_network() -> Status {
         .unwrap_or(Status::Unknown);
     drop(browser);
     status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_marker(directory: &Path, executable: &Path, permission: Permission) {
+        let entry = PermissionReopen {
+            executable: executable.into(),
+            permission,
+        };
+        std::fs::write(
+            directory.join(REOPEN_FILE),
+            serde_json::to_vec(&entry).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn reopen_honors_the_installation_and_is_consumed_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let installed = Path::new("/Applications/ScreenSwitch.app/Contents/MacOS/ddc-switcher");
+        write_marker(directory.path(), installed, Permission::InputMonitoring);
+        assert!(take_reopen(
+            directory.path(),
+            Path::new("/test/ddc-switcher"),
+            REOPEN_TTL
+        )
+        .is_none());
+        assert!(matches!(
+            take_reopen(directory.path(), installed, REOPEN_TTL),
+            Some(Permission::InputMonitoring)
+        ));
+        assert!(take_reopen(directory.path(), installed, REOPEN_TTL).is_none());
+    }
+
+    #[test]
+    fn reopen_ignores_expired_markers_and_helper_permissions() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Path::new("/test/ddc-switcher");
+        write_marker(directory.path(), app, Permission::ClipboardAccessibility);
+        assert!(take_reopen(directory.path(), app, Duration::ZERO).is_none());
+        assert!(!directory.path().join(REOPEN_FILE).exists());
+        write_marker(directory.path(), app, Permission::DeskflowAccessibility);
+        assert!(take_reopen(directory.path(), app, REOPEN_TTL).is_none());
+    }
 }

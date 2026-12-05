@@ -9,31 +9,31 @@ import { GlassButton, GlassCard } from "./ui/Glass";
 const permissions = {
   localNetwork: {
     title: "permissionLocalNetwork", purpose: "permissionLocalNetworkPurpose",
-    steps: ["permissionNetworkStep"], settings: "permissionOpenLocalNetwork", reveal: false,
+    steps: ["permissionNetworkStep"], settings: "permissionOpenLocalNetwork",
   },
   deskflowAccessibility: {
     title: "permissionDeskflowAccessibility", purpose: "permissionDeskflowAccessibilityPurpose",
-    steps: ["permissionMacDrag", "permissionRestartDeskflow"], settings: "permissionOpenAccessibility", reveal: true,
+    steps: ["permissionMacDrag", "permissionRestartDeskflow"], settings: "permissionOpenAccessibility",
   },
   clipboardAccessibility: {
     title: "permissionClipboardAccessibility", purpose: "permissionClipboardAccessibilityPurpose",
-    steps: ["permissionMacDrag", "permissionRestartApp"], settings: "permissionOpenAccessibility", reveal: true,
+    steps: ["permissionMacDrag", "permissionRestartApp"], settings: "permissionOpenAccessibility",
   },
   inputMonitoring: {
     title: "permissionInputMonitoring", purpose: "permissionInputMonitoringPurpose",
-    steps: ["permissionMacDrag", "permissionRestartApp"], settings: "permissionOpenInputMonitoring", reveal: true,
+    steps: ["permissionMacDrag", "permissionRestartApp"], settings: "permissionOpenInputMonitoring",
   },
   appFirewall: {
     title: "permissionAppFirewall", purpose: "permissionAppFirewallPurpose",
-    steps: ["permissionFirewallAdd", "permissionFirewallPrivate"], settings: "permissionOpenFirewall", reveal: true,
+    steps: ["permissionFirewallAdd", "permissionFirewallPrivate"], settings: "permissionOpenFirewall",
   },
   deskflowFirewall: {
     title: "permissionDeskflowFirewall", purpose: "permissionDeskflowFirewallPurpose",
-    steps: ["permissionFirewallAdd", "permissionFirewallPrivate"], settings: "permissionOpenFirewall", reveal: true,
+    steps: ["permissionFirewallAdd", "permissionFirewallPrivate"], settings: "permissionOpenFirewall",
   },
-} satisfies Record<PermissionId, { title: string; purpose: string; steps: string[]; settings: string; reveal: boolean }>;
+} satisfies Record<PermissionId, { title: string; purpose: string; steps: string[]; settings: string }>;
 
-const statusKey = { granted: "permissionGranted", missing: "permissionMissing", unknown: "permissionUnknown" } as const;
+const statusKey = { granted: "permissionGranted", missing: "permissionMissing", unknown: "permissionUnknown", ineffective: "permissionIneffective" } as const;
 
 export function PermissionReminders({ pending, selected, onOpen }: {
   pending: PermissionCheck[];
@@ -66,14 +66,15 @@ export function PermissionGuide({ checks, checking, failed, networkOptIn, rechec
   const granted = checks?.filter(({ status }) => status === "granted") ?? [];
   const initialNetworkCheck = pending.some(({ id }) => id === "localNetwork") && !networkOptIn;
 
+  const targetPending = target !== null && pending.some(({ id }) => id === target.id);
   useEffect(() => {
-    if (!target) return;
+    if (!target || !targetPending) return;
     const heading = headings.current[target.id];
     heading?.focus({ preventScroll: true });
     heading?.scrollIntoView({ block: "nearest" });
-  }, [target]);
+  }, [target, targetPending]);
 
-  async function open(id: PermissionId, mode: "settings" | "guide" | "firewall" | "reveal") {
+  async function open(id: PermissionId, mode: "settings" | "guide" | "firewall") {
     setAction(id);
     setMessage(null);
     try {
@@ -82,16 +83,14 @@ export function PermissionGuide({ checks, checking, failed, networkOptIn, rechec
         setMessage({ id, key: added ? "permissionFirewallRecheck" : "permissionFirewallCancelled" });
       } else if (mode === "guide") {
         await api.guideMacPermission(id, locale);
-      } else if (mode === "settings") {
+      } else {
         if (id === "appFirewall" || id === "deskflowFirewall") setManualFirewall(id);
         await api.openPermissionSettings(id);
-      } else {
-        await api.revealPermissionApp(id);
       }
     } catch {
       const key = {
         settings: "permissionSettingsError", guide: "permissionGuideError",
-        firewall: "permissionFirewallError", reveal: "permissionRevealError",
+        firewall: "permissionFirewallError",
       }[mode];
       setMessage({ id, key, error: true });
     } finally {
@@ -134,9 +133,8 @@ export function PermissionGuide({ checks, checking, failed, networkOptIn, rechec
             onClick={() => void open(id, firewall ? "firewall" : nativeGuide ? "guide" : "settings")}>
             {t(firewall ? "permissionFirewallAuthorize" : nativeGuide ? "permissionOpenNativeGuide" : guide.settings)}
           </GlassButton>
-          {(firewall || (nativeGuide && message?.id === id && message.key === "permissionGuideError")) &&
+          {(firewall || nativeGuide) &&
             <GlassButton size="sm" onClick={() => void open(id, "settings")} disabled={action !== null}>{t(guide.settings)}</GlassButton>}
-          {guide.reveal && <GlassButton size="sm" onClick={() => void open(id, "reveal")} disabled={action !== null}>{t("permissionShowApp")}</GlassButton>}
           {id === "localNetwork" && !networkOptIn && <GlassButton size="sm" onClick={() => recheck(true)} disabled={checking}>{t("permissionCheckNetwork")}</GlassButton>}
         </div>
         {message?.id === id && <p className="hint" role={message.error ? "alert" : "status"}>{t(message.key)}</p>}

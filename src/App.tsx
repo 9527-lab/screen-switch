@@ -67,6 +67,16 @@ export default function App() {
     setPermissionTarget(id ? { id } : null);
     setView("permissions");
   }
+  useEffect(() => {
+    let active = true;
+    void api.permissionResume().then((id) => {
+      if (active && id) {
+        setPermissionTarget({ id });
+        setView("permissions");
+      }
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
   const [displayId, setDisplayId] = useState("");
   const [identity, setIdentity] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState("");

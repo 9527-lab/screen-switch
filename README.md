@@ -39,7 +39,7 @@ After a successful DDC write, the computer whose video is **not** selected forwa
 
 **Clipboard files:** Update both paired devices and turn on **Clipboard sharing** under **Settings → Device sharing**. Copy regular files in Finder or Explorer, open the destination folder on the other device, and press **⌘V** or **Ctrl+V** there. Copy sends only a file-list manifest (name, size and opaque transfer ID); the paired encrypted connection streams file contents only when you paste. ScreenSwitch then puts native file references (macOS pasteboard file URLs or Windows `CF_HDROP`) on the clipboard, so Finder or Explorer handles the actual paste and any naming conflicts. If the download takes longer or focus changes, wait for the ready message and press Paste again. Only the Finder/Explorer keyboard shortcut starts a download in this version; menu Paste and folders are not supported. Up to 32 regular files and 20 GiB per paste. On macOS, give **ScreenSwitch** Accessibility and Input Monitoring permission to receive file pastes. For keyboard/mouse forwarding from a Mac, give the bundled **Deskflow.app** Accessibility permission separately.
 
-**Permissions:** The sidebar shows permissions that aren’t enabled or couldn’t be verified. Select an item for authorization instructions. On macOS, the [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) panel opens next to System Settings. Drag the bundled Deskflow.app or ScreenSwitch.app from the panel into the Accessibility or Input Monitoring list and enable it. Ready items disappear from the sidebar; **Settings → Permissions & Security → View permissions** is always available. On macOS 15+, the first explicit Local Network check may show the system prompt. On Windows, select **Allow Private network access** and approve the Windows administrator prompt. It adds inbound rules for the selected executable and required ports, restricted to **Private** networks and the local subnet. ScreenSwitch discovery (UDP) and sharing (TCP) may ask separately. You can still open firewall settings manually if administrator or organization policy requires it. Firewall checks report what Windows can confirm about the apps’ ports; they don’t prove the other device can connect. A locally signed macOS build may need to be added to Accessibility or Input Monitoring again after an update, even if the previous entry still shows as enabled.
+**Permissions:** The sidebar shows permissions that aren’t enabled or couldn’t be verified. Select an item for authorization instructions. On macOS, the [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) panel opens next to System Settings. Drag the bundled Deskflow.app or ScreenSwitch.app from the panel into the Accessibility or Input Monitoring list and enable it. Ready items disappear from the sidebar; **Settings → Permissions & Security → View permissions** is always available. On macOS 15+, the first explicit Local Network check may show the system prompt. On Windows, select **Allow Private network access** and approve the Windows administrator prompt. It adds inbound rules for the selected executable and required ports, restricted to **Private** networks and the local subnet. ScreenSwitch discovery (UDP) and sharing (TCP) may ask separately. You can still open firewall settings manually if administrator or organization policy requires it. Firewall checks report what Windows can confirm about the apps’ ports; they don’t prove the other device can connect. When macOS asks to quit and reopen ScreenSwitch, the app returns to the permissions page and checks again. The first move from an ad-hoc build to a consistently signed build may require removing the old entries and authorizing the new apps once.
 
 Discovery and notifications use IPv4 on the same LAN (UDP `48219`); allow ScreenSwitch under macOS **Privacy & Security → Local Network** and Windows firewall access on your **Private** network. Discovery is only advertised while the LAN panel is open. During the monitor's black-screen interval, an animation cannot be visible on that display. **Last switch target** is not a reading of the actual video input. Changes made on the monitor itself aren't detected.
 
@@ -83,11 +83,17 @@ pnpm tauri dev
 
 The release artifacts are written to `src-tauri/target/universal-apple-darwin/release/bundle/` (universal) or `src-tauri/target/release/bundle/` (single-arch).
 
+### macOS signing and privacy permissions
+
+macOS ties Accessibility and Input Monitoring grants to the app's code-signing requirement. Ad-hoc builds use a build-specific hash and are only for development. For stable local upgrades, use the same valid Apple Development signing identity for both ScreenSwitch and Deskflow. Run `security find-identity -v -p codesigning`, then configure this checkout once with `git config --local screenswitch.macos-signing-identity <certificate-fingerprint>`. `APPLE_SIGNING_IDENTITY` can override that choice. Keep upgrading the same installed `ScreenSwitch.app` instead of alternating between a development build and a release build. Deskflow now updates in place at a fixed application-data path; you may need to add it again when migrating from the old versioned path.
+
+For public releases, import a **Developer ID Application** certificate and its private key into the build keychain. Set `APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID`, `APPLE_ID` and `APPLE_PASSWORD` (an app-specific password supplied as a CI secret), then run `pnpm pack:mac:release`. The packager signs both apps, notarizes and staples Deskflow before archiving it, and validates the notarized ScreenSwitch bundle. GitHub tag builds using `pnpm pack:mac:universal` enforce the same checks; configure the workflow to import the key and pass the signing and notarization variables before tagging. Do not commit certificates, passwords or private keys. Keep the same signing team and bundle identifiers for subsequent public releases.
+
 ### GitHub releases
 
 When `.github/workflows/release.yml` is installed in the repository, push a new version tag matching `src-tauri/tauri.conf.json` (for example, `v0.1.0`) to run it. It builds the macOS universal ZIP and the Windows x64 NSIS installer, then publishes them with SHA-256 checksums and platform-matching Deskflow source archives. Manual runs build and upload Actions artifacts without publishing a release. Do not commit the binaries to the source tree.
 
-The application downloads include the Deskflow runtime and license notices, not the large source archives. Keep the corresponding `*-deskflow-sources.tar.gz` available alongside each binary when redistributing it. macOS local/CI builds are ad-hoc signed, not notarized.
+The application downloads include the Deskflow runtime and license notices, not the large source archives. Keep the corresponding `*-deskflow-sources.tar.gz` available alongside each binary when redistributing it.
 
 ### Usage
 
@@ -156,7 +162,7 @@ DDC 写入成功后，由**没在显示画面的电脑**把物理键鼠通过内
 
 **剪切板文件：** 两台已绑定设备都更新后，在「设置 → 设备间共享」开启「共享剪切板」。在 Finder 或资源管理器复制普通文件，到另一台设备打开目标文件夹，按 **⌘V** 或 **Ctrl+V**。复制时只发文件名、大小和不透明的传输 ID，粘贴时才通过配对加密连接传文件内容。下载完成后，ScreenSwitch 把原生文件引用（macOS 剪切板文件 URL 或 Windows `CF_HDROP`）写入系统剪切板，实际粘贴和重名处理交给 Finder 或资源管理器。如果下载较慢或焦点已切换，看到就绪提示后再按一次粘贴。本版只支持用 Finder／资源管理器的快捷键发起下载，不支持菜单粘贴或文件夹；每次最多 32 个普通文件、共 20 GiB。Mac 接收文件粘贴需要给 **ScreenSwitch** 开启「辅助功能」和「输入监控」；Mac 向外转发键鼠，则要另外给内置 **Deskflow.app** 开启「辅助功能」。
 
-**权限与安全：** 左侧边栏只显示未开启或待确认的权限。点击项目进入授权引导。macOS 通过 [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) 打开原生拖拽浮窗，将内置的 Deskflow.app 或 ScreenSwitch.app 拖到「辅助功能」或「输入监控」列表后开启。已确认就绪的项目会从侧栏消失，仍可从「设置 → 权限与安全 → 查看权限」进入。macOS 15 及以上首次主动检查「本地网络」时可能出现系统提示。Windows 点击「允许专用网络访问」后，由 Windows 请求管理员确认，只给选中的程序和所需端口添加来自本地子网的「专用」网络入站规则。ScreenSwitch 的发现（UDP）与共享（TCP）可能分别确认。如果组织策略不允许，可打开防火墙设置检查；防火墙检查不能代替实际连通性验证。macOS 本地签名版更新后，旧的辅助功能或输入监控条目可能仍显示开启，但需要重新添加当前版本。
+**权限与安全：** 左侧边栏只显示未开启或待确认的权限。点击项目进入授权引导。macOS 通过 [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) 打开原生拖拽浮窗，将内置的 Deskflow.app 或 ScreenSwitch.app 拖到「辅助功能」或「输入监控」列表后开启。已确认就绪的项目会从侧栏消失，仍可从「设置 → 权限与安全 → 查看权限」进入。macOS 15 及以上首次主动检查「本地网络」时可能出现系统提示。Windows 点击「允许专用网络访问」后，由 Windows 请求管理员确认，只给选中的程序和所需端口添加来自本地子网的「专用」网络入站规则。ScreenSwitch 的发现（UDP）与共享（TCP）可能分别确认。如果组织策略不允许，可打开防火墙设置检查；防火墙检查不能代替实际连通性验证。macOS 提示「退出并重新打开」时，ScreenSwitch 会在重开后返回权限页并复查。从临时签名迁移到固定签名时，可能需要移除旧条目并重新授权一次。
 
 发现和通知使用同一局域网的 IPv4（UDP `48219`），请允许 ScreenSwitch 访问 macOS **隐私与安全性 → 本地网络**，并允许它通过 Windows **专用网络**防火墙。仅在打开局域网设备面板时广播发现信息。显示器切换时的黑屏阶段看不到动画。**最近切换目标**不是实际画面状态；用显示器按键手动切换不会被应用检测到。
 
@@ -200,11 +206,17 @@ pnpm tauri dev
 
 产物位于 `src-tauri/target/universal-apple-darwin/release/bundle/`（通用二进制）或 `src-tauri/target/release/bundle/`（单架构）。
 
+### macOS 签名与权限
+
+macOS 用代码签名要求识别获得辅助功能和输入监控授权的应用。临时签名依赖每次构建的哈希，只适合开发。若希望本地升级保留权限，请给 ScreenSwitch 和 Deskflow 持续使用同一 Apple Development 签名身份。运行 `security find-identity -v -p codesigning`，再通过 `git config --local screenswitch.macos-signing-identity <证书指纹>` 为当前项目配置一次；也可用环境变量 `APPLE_SIGNING_IDENTITY` 覆盖。升级时覆盖同一位置的 `ScreenSwitch.app`，不要混用开发版与正式版。Deskflow 现在会在应用数据目录中的固定位置原地更新；从旧版按归档哈希分目录的方式迁移时，可能需要重新添加一次。
+
+公开发布需要将 **Developer ID Application** 证书及其私钥导入构建机的钥匙串。配置 `APPLE_SIGNING_IDENTITY`、`APPLE_TEAM_ID`、`APPLE_ID` 和 `APPLE_PASSWORD`（Apple 专用密码，应通过 CI Secrets 提供）后运行 `pnpm pack:mac:release`。打包器会签名两个应用，先公证并装订 Deskflow 再归档，最后验证 ScreenSwitch 的公证。GitHub 标签构建使用 `pnpm pack:mac:universal` 时也必须通过同样的检查；打标签前应在工作流配置证书导入和上述变量。不要提交证书、密码或私钥，后续发行版请保持相同的签名团队和 Bundle ID。
+
 ### GitHub 发布
 
 仓库启用 `.github/workflows/release.yml` 后，推送与 `src-tauri/tauri.conf.json` 匹配的新版本标签（如 `v0.1.0`）会触发发布流程。流程构建 macOS 通用 ZIP 和 Windows x64 NSIS 安装包，并将它们连同 SHA-256 校验值、各平台对应的 Deskflow 源码归档一起发布。手动运行只生成 Actions 构建产物，不发布 Release。不要把二进制提交到源码分支。
 
-应用下载包只包含 Deskflow 运行时和许可证，不包含大型源码归档。再分发时请将相应的 `*-deskflow-sources.tar.gz` 放在二进制包旁边供下载。macOS 本地和 CI 产物使用临时签名，未通过 Apple 公证。
+应用下载包只包含 Deskflow 运行时和许可证，不包含大型源码归档。再分发时请将相应的 `*-deskflow-sources.tar.gz` 放在二进制包旁边供下载。
 
 ### 使用方式
 

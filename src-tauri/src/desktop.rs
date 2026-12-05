@@ -47,7 +47,7 @@ pub fn run() {
             crate::permissions::open_permission_settings,
             crate::permissions::guide_mac_permission,
             crate::permissions::authorize_windows_firewall,
-            crate::permissions::reveal_permission_app,
+            crate::permissions::permission_resume,
             commands::peer_diagnostics,
             commands::request_pairing,
             commands::confirm_pairing,
@@ -95,6 +95,15 @@ pub fn run() {
                 shortcut_registered: Arc::new(AtomicBool::new(false)),
             };
             app.manage(state);
+            #[cfg(target_os = "macos")]
+            let resume_permission = if std::env::args_os().any(|arg| arg == "--autostart") {
+                false
+            } else if let Some(permission) = crate::permissions::take_permission_resume(&data_dir) {
+                app.manage(crate::permissions::PermissionResume(permission));
+                true
+            } else {
+                false
+            };
 
             // Native background material (frosted glass) behind the webview.
             if let Some(window) = app.get_webview_window("main") {
@@ -190,6 +199,14 @@ pub fn run() {
                         hide_to_tray(&handle);
                     }
                 });
+            }
+
+            // macOS may relaunch us after the user enables a privacy permission.
+            // Ordinary launches still stay in the tray.
+            #[cfg(target_os = "macos")]
+            if resume_permission {
+                let handle = app.handle().clone();
+                app.run_on_main_thread(move || show_window(&handle))?;
             }
 
             // Register the configured switch shortcut in the background. The

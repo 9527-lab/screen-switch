@@ -29,7 +29,7 @@ export const api = {
   openPermissionSettings: (permission: PermissionId) => invoke<void>("open_permission_settings", { permission }),
   guideMacPermission: (permission: PermissionId, locale: string) => invoke<void>("guide_mac_permission", { permission, locale }),
   authorizeWindowsFirewall: (permission: PermissionId) => invoke<boolean>("authorize_windows_firewall", { permission }),
-  revealPermissionApp: (permission: PermissionId) => invoke<void>("reveal_permission_app", { permission }),
+  permissionResume: () => invoke<PermissionId | null>("permission_resume"),
   sharingSettings: () => invoke<SharingSnapshot>("sharing_settings"),
   setSharingSetting: (setting: SharingSetting, enabled: boolean) =>
     invoke<SharingSnapshot>("set_sharing_setting", { setting, enabled }),

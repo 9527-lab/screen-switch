@@ -1397,7 +1397,7 @@ input {
   color: var(--text-secondary);
   background: var(--glass-bg-strong);
 }
-.permission-tag--missing {
+.permission-tag--missing, .permission-tag--ineffective {
   color: var(--permission-missing);
   background: color-mix(in srgb, var(--permission-missing) 12%, transparent);
 }

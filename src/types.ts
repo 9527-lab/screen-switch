@@ -150,7 +150,7 @@ export interface SharingSnapshot {
 
 export type PermissionId = "localNetwork" | "deskflowAccessibility" | "clipboardAccessibility"
   | "inputMonitoring" | "appFirewall" | "deskflowFirewall";
-export type PermissionStatus = "granted" | "missing" | "unknown";
+export type PermissionStatus = "granted" | "missing" | "unknown" | "ineffective";
 export interface PermissionCheck {
   id: PermissionId;
   status: PermissionStatus;

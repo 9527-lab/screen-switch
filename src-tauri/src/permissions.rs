@@ -1,10 +1,13 @@
 //! Permission checks and explicit, local user actions. Checks do not prompt
 //! for privileges or change system policy.
 use crate::commands::AppState;
-use anyhow::{ensure, Context, Result};
+#[cfg(any(windows, target_os = "macos"))]
+use anyhow::Context;
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
+#[cfg(any(windows, target_os = "macos"))]
 use std::path::PathBuf;
-use tauri::{State, WebviewWindow};
+use tauri::{Manager, State, WebviewWindow};
 use tokio::process::Command;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -23,6 +26,8 @@ pub enum Permission {
 enum Status {
     Granted,
     Missing,
+    #[cfg(target_os = "macos")]
+    Ineffective,
     Unknown,
 }
 
@@ -129,6 +134,8 @@ pub async fn open_permission_settings(
     if window.label() != "main" {
         return Err("invalid window".into());
     }
+    #[cfg(target_os = "macos")]
+    mac::remember_reopen(&window, permission);
     open_settings(permission)
         .await
         .map_err(|err| err.to_string())
@@ -200,18 +207,17 @@ pub async fn authorize_windows_firewall(
     }
 }
 
+// Only set at startup, never while a permissions guide is being used.
+pub(crate) struct PermissionResume(pub Permission);
+
 #[tauri::command]
-pub async fn reveal_permission_app(
-    window: WebviewWindow,
-    state: State<'_, AppState>,
-    permission: Permission,
-) -> Result<(), String> {
+pub fn permission_resume(window: WebviewWindow) -> Result<Option<Permission>, String> {
     if window.label() != "main" {
         return Err("invalid window".into());
     }
-    reveal(&state, permission)
-        .await
-        .map_err(|err| err.to_string())
+    Ok(window
+        .try_state::<PermissionResume>()
+        .map(|resume| resume.0))
 }
 
 async fn launch(command: &mut Command) -> Result<()> {
@@ -259,6 +265,7 @@ async fn open_settings(permission: Permission) -> Result<()> {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 async fn app_path(state: &AppState, engine: bool) -> Result<PathBuf> {
     if engine {
         state.sharing.unpack().await
@@ -282,34 +289,8 @@ async fn mac_app_bundle(state: &AppState, permission: Permission) -> Result<Path
         .context("app bundle not found")
 }
 
-async fn reveal(state: &AppState, permission: Permission) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        let bundle = mac_app_bundle(state, permission).await?;
-        return launch(Command::new("/usr/bin/open").arg("-R").arg(bundle)).await;
-    }
-    #[cfg(windows)]
-    {
-        ensure!(matches!(
-            permission,
-            Permission::AppFirewall | Permission::DeskflowFirewall
-        ));
-        let path = app_path(state, matches!(permission, Permission::DeskflowFirewall)).await?;
-        let mut select = std::ffi::OsString::from("/select,");
-        select.push(path);
-        // Explorer can return a nonzero status after handing off to the shell.
-        Command::new(win::system_exe("explorer.exe")?)
-            .arg(select)
-            .spawn()?;
-        return Ok(());
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = (state, permission);
-        anyhow::bail!("unsupported permission")
-    }
-}
-
+#[cfg(target_os = "macos")]
+pub(crate) use mac::{clipboard_ready, take_permission_resume};
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(windows)]

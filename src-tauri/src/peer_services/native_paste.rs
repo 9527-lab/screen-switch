@@ -32,8 +32,6 @@ mod os {
 
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
-        fn CGPreflightListenEventAccess() -> bool;
-        fn CGPreflightPostEventAccess() -> bool;
         fn CGEventTapIsEnabled(tap: *const c_void) -> bool;
     }
 
@@ -68,9 +66,7 @@ mod os {
     pub(in super::super) fn set_enabled(app: &AppHandle, enabled: bool) -> bool {
         TAP.with(|slot| {
             let mut slot = slot.borrow_mut();
-            if !enabled
-                || !unsafe { CGPreflightListenEventAccess() && CGPreflightPostEventAccess() }
-            {
+            if !enabled || !crate::permissions::clipboard_ready() {
                 slot.take();
                 return false;
             }

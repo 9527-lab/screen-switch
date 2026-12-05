@@ -378,19 +378,40 @@ impl Sharing {
             "invalid manifest path"
         );
         let archive = self.resources.join("runtime.tar.gz");
+        #[cfg(not(target_os = "macos"))]
         let runtime = self.directory.join(format!(
             "runtime-{}",
             &hash(meta.archive_sha256.as_bytes())[..16]
         ));
-        let executable = runtime.join(meta.binary);
-        if tokio::fs::read(&executable).await.is_ok_and(|bytes| hash(&bytes) == meta.sha256) {
+        // Keep the granted app at one path across releases. A receipt still
+        // invalidates the cache when anything in the archive (e.g. Qt) changes.
+        #[cfg(target_os = "macos")]
+        let runtime = self.directory.join("runtime-macos");
+        let executable = runtime.join(&meta.binary);
+        #[cfg(target_os = "macos")]
+        let current = fs::read_to_string(runtime.join("archive.sha256"))
+            .is_ok_and(|hash| hash == meta.archive_sha256);
+        #[cfg(not(target_os = "macos"))]
+        let current = true;
+        if current && executable_matches(&executable, &meta.sha256).await {
             return Ok(executable);
         }
         ensure!(
             hash(&tokio::fs::read(&archive).await?) == meta.archive_sha256,
             "engine archive checksum mismatch"
         );
-        fs::create_dir_all(&runtime)?;
+        #[cfg(target_os = "macos")]
+        let staging = {
+            fs::create_dir_all(&self.directory)?;
+            tempfile::tempdir_in(&self.directory)?
+        };
+        #[cfg(target_os = "macos")]
+        let destination = staging.path();
+        #[cfg(not(target_os = "macos"))]
+        let destination = {
+            fs::create_dir_all(&runtime)?;
+            runtime.as_path()
+        };
         #[cfg(windows)]
         let tar = std::env::var_os("SystemRoot")
             .map(PathBuf::from)
@@ -406,7 +427,7 @@ impl Sharing {
                 .arg("-xzf")
                 .arg(archive)
                 .arg("-C")
-                .arg(runtime)
+                .arg(destination)
                 .output()
                 .await?
                 .status
@@ -414,11 +435,37 @@ impl Sharing {
             "cannot extract engine"
         );
         ensure!(
-            hash(&fs::read(&executable)?) == meta.sha256,
+            executable_matches(&destination.join(&meta.binary), &meta.sha256).await,
             "engine binary checksum mismatch"
         );
+        #[cfg(target_os = "macos")]
+        {
+            fs::write(destination.join("archive.sha256"), &meta.archive_sha256)?;
+            install_macos_runtime(destination, &runtime)?;
+        }
         Ok(executable)
     }
+}
+
+async fn executable_matches(path: &Path, sha: &str) -> bool {
+    tokio::fs::read(path).await.is_ok_and(|bytes| hash(&bytes) == sha)
+}
+
+#[cfg(target_os = "macos")]
+fn install_macos_runtime(staged: &Path, runtime: &Path) -> Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    if !runtime.exists() {
+        fs::rename(staged, runtime)?;
+    } else {
+        // Publish a complete directory atomically. TempDir removes the old
+        // tree now at the staging path, leaving no gap at the authorized path.
+        let source = CString::new(staged.as_os_str().as_bytes())?;
+        let target = CString::new(runtime.as_os_str().as_bytes())?;
+        if unsafe { libc::renamex_np(source.as_ptr(), target.as_ptr(), libc::RENAME_SWAP) } != 0 {
+            return Err(std::io::Error::last_os_error()).context("cannot update Deskflow runtime");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -519,6 +566,21 @@ async fn observe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_runtime_updates_in_place() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let runtime = temp.path().join("runtime-macos");
+        for contents in ["old", "new"] {
+            let staging = tempfile::tempdir_in(temp.path())?;
+            fs::write(staging.path().join("archive.sha256"), contents)?;
+            install_macos_runtime(staging.path(), &runtime)?;
+            assert_eq!(fs::read_to_string(runtime.join("archive.sha256"))?, contents);
+        }
+        Ok(())
+    }
+
 
     #[tokio::test]
     async fn observer_classifies_accessibility_denial_without_marking_connected() {

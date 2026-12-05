@@ -92,7 +92,7 @@ const zhCN: Record<string, string> = {
 
   toastSwitchSent: "已发送切换指令",
   lanTitle: "局域网设备",
-  lanHint: "在同一局域网的两台电脑上打开最新版 ScreenSwitch，选择设备并在两端确认相同的配对码。无需先设置信号源。",
+  lanHint: "在同一局域网的两台电脑上打开最新版 ScreenSwitch，选择要绑定的设备，再由对方接受请求。无需先设置信号源。",
   lanMe: "本机",
   lanSearching: "正在查找附近设备…",
   lanNetworkHint: "如果没有发现设备，请检查 macOS 的本地网络权限和 Windows 私有网络防火墙设置。",
@@ -249,7 +249,7 @@ const enUS: Record<string, string> = {
 
   toastSwitchSent: "Switch command sent",
   lanTitle: "LAN devices",
-  lanHint: "Open the current ScreenSwitch on both computers on the same LAN, select a device, and confirm the matching code on both. No input setup is required to pair.",
+  lanHint: "Open the current ScreenSwitch on both computers on the same LAN, select a device, and have the other device accept the request. No input setup is required to pair.",
   lanMe: "This computer",
   lanSearching: "Looking for nearby devices…",
   lanNetworkHint: "If no devices appear, check macOS Local Network permission and the Windows private-network firewall settings.",

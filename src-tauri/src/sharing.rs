@@ -145,6 +145,21 @@ impl Sharing {
         )?)?)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn macos_image_path(&self) -> Result<PathBuf> {
+        let binary = self.manifest()?.binary;
+        ensure!(
+            binary.components().all(|part| matches!(part, std::path::Component::Normal(_))),
+            "invalid manifest path"
+        );
+        Ok(self.macos_runtime().join(binary))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn macos_runtime(&self) -> PathBuf {
+        self.directory.join("runtime-macos")
+    }
+
     #[cfg(windows)]
     pub(crate) fn windows_image_path(&self) -> PathBuf {
         self.directory.join(WINDOWS_RUNTIME).join(WINDOWS_ENGINE)
@@ -443,7 +458,7 @@ impl Sharing {
         // Keep the granted app at one path across releases. A receipt still
         // invalidates the cache when anything in the archive (e.g. Qt) changes.
         #[cfg(target_os = "macos")]
-        let runtime = self.directory.join("runtime-macos");
+        let runtime = self.macos_runtime();
         #[cfg(windows)]
         let runtime = {
             ensure!(

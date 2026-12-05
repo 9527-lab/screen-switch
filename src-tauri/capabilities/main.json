@@ -2,7 +2,8 @@
   "identifier": "main",
   "windows": [
     "main",
-    "overlay"
+    "overlay",
+    "paste-overlay"
   ],
   "permissions": [
     "core:default"

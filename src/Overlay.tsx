@@ -8,31 +8,16 @@ export default function Overlay() {
   const { t } = useI18n();
   const [transition, setTransition] = useState<SwitchOverlayEvent | null>(null);
 
-  const [paste, setPaste] = useState<"ready" | "failed" | null>(null);
-
   useEffect(() => {
     let disposed = false;
-    const subscriptions = [
-      listen<SwitchOverlayEvent>("switch-overlay", ({ payload }) => {
-        if (!disposed) { setPaste(null); setTransition(payload); }
-      }, { target: "overlay" }),
-      listen<"ready" | "failed">("clipboard-paste-status", ({ payload }) => {
-        if (!disposed) { setTransition(null); setPaste(payload); }
-      }, { target: "overlay" }),
-    ];
+    const subscription = listen<SwitchOverlayEvent>("switch-overlay", ({ payload }) => {
+      if (!disposed) setTransition(payload);
+    }, { target: "overlay" });
     return () => {
       disposed = true;
-      for (const subscription of subscriptions) void subscription.then((off) => off()).catch(() => undefined);
+      void subscription.then((off) => off()).catch(() => undefined);
     };
   }, []);
-
-  if (paste) return (
-    <div className="overlay-root">
-      <div className="overlay-bar overlay-paste" role="status">
-        {t(paste === "ready" ? "clipboardPasteReady" : "clipboardPasteFailed")}
-      </div>
-    </div>
-  );
 
   if (!transition) return null;
   const { id, side, phase, left } = transition;

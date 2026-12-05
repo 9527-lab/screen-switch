@@ -34,6 +34,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::state,
+            crate::peer_services::paste_overlay::clipboard_paste_status,
             commands::scan_displays,
             commands::detect,
             commands::save,
@@ -141,6 +142,7 @@ pub fn run() {
                     .build()?;
             let _ = overlay.set_ignore_cursor_events(true);
             apply_vibrancy(&overlay);
+            crate::peer_services::paste_overlay::setup(app)?;
 
             tauri::async_runtime::spawn(crate::peer_services::run(app.handle().clone()));
             tauri::async_runtime::spawn(crate::peer_services::clipboard(app.handle().clone()));

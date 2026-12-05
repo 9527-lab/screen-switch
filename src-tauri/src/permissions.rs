@@ -29,6 +29,8 @@ enum Status {
     Missing,
     #[cfg(target_os = "macos")]
     Ineffective,
+    #[cfg(target_os = "macos")]
+    Restricted,
     Unknown,
 }
 
@@ -157,7 +159,9 @@ pub async fn permission_status(
                 Status::Unknown
             }
         };
-        let (network, deskflow) = tokio::join!(network, deskflow);
+        let firewall = mac_firewall::checks(&state, sharing.input);
+        let (network, deskflow, firewall) = tokio::join!(network, deskflow, firewall);
+        checks.extend(firewall);
         if check_local_network {
             checks.push(check(Permission::LocalNetwork, network));
         }
@@ -230,7 +234,11 @@ pub async fn guide_mac_permission(
     #[cfg(target_os = "macos")]
     {
         tracing::info!(target: "screenswitch", event = "permission_guide_requested", ?permission);
-        let result = mac::guide(window, &state, permission, &locale).await;
+        let result = if matches!(permission, Permission::AppFirewall | Permission::DeskflowFirewall) {
+            mac_firewall::guide(&state, permission, &locale).await
+        } else {
+            mac::guide(window, &state, permission, &locale).await
+        };
         tracing::info!(target: "screenswitch", event = "permission_guide_result", ?permission, ok = result.is_ok());
         return result.map_err(|err| err.to_string());
     }
@@ -329,6 +337,12 @@ async fn launch(command: &mut Command) -> Result<()> {
 async fn open_settings(permission: Permission) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
+        if matches!(permission, Permission::AppFirewall | Permission::DeskflowFirewall) {
+            return launch(Command::new("/usr/bin/open").arg(
+                "x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall",
+            ))
+            .await;
+        }
         let pane = match permission {
             Permission::LocalNetwork => "Privacy_LocalNetwork",
             Permission::DeskflowAccessibility | Permission::ClipboardAccessibility => {
@@ -380,6 +394,11 @@ async fn mac_app_bundle(state: &AppState, permission: Permission) -> Result<Path
         _ => anyhow::bail!("unsupported permission"),
     };
     let executable = app_path(state, engine).await?;
+    bundle_for_executable(&executable)
+}
+
+#[cfg(target_os = "macos")]
+fn bundle_for_executable(executable: &std::path::Path) -> Result<PathBuf> {
     executable
         .ancestors()
         .find(|path| path.extension().is_some_and(|ext| ext == "app"))
@@ -391,5 +410,7 @@ async fn mac_app_bundle(state: &AppState, permission: Permission) -> Result<Path
 pub(crate) use mac::{clipboard_ready, take_permission_resume};
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+mod mac_firewall;
 #[cfg(windows)]
 mod win;

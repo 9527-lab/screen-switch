@@ -2,6 +2,7 @@
 //! its fresh transcript with the device key already trusted by the pairing.
 mod files;
 mod native_paste;
+pub(crate) mod paste_overlay;
 
 use crate::{
     commands::AppState,
@@ -272,26 +273,17 @@ fn shortcut(app: &AppHandle, target: native_paste::Target) -> bool {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tracing::info!(target: "screenswitch", event = "clipboard_file_paste_requested");
-        let status = match files::paste(app.clone(), intent).await {
-            Ok(true) => {
-                tracing::info!(target: "screenswitch", event = "clipboard_file_paste_completed");
-                return;
-            }
-            Ok(false) => {
-                tracing::info!(target: "screenswitch", event = "clipboard_file_paste_staged");
-                "ready"
-            }
+        match files::paste(app, intent).await {
+            Ok(true) => tracing::info!(target: "screenswitch", event = "clipboard_file_paste_completed"),
+            Ok(false) => tracing::info!(target: "screenswitch", event = "clipboard_file_paste_staged"),
             Err(error) if error.is::<PasteBusy>() => {
                 tracing::info!(target: "screenswitch", event = "clipboard_file_paste_already_running");
-                return;
             }
             Err(_) => {
                 // Never record filenames, clipboard text or raw filesystem errors.
                 tracing::warn!(target: "screenswitch", event = "clipboard_file_paste_failed");
-                "failed"
             }
-        };
-        crate::commands::show_clipboard_status(&app, status).await;
+        }
     });
     true
 }

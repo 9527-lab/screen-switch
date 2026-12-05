@@ -70,6 +70,8 @@ macOS：解压后把 `ScreenSwitch.app` 移到「应用程序」。首次打开�
 
 在侧栏打开 **权限与安全**，按引导完成待授权项目。macOS 授权完成后，引导会自动收起；若系统要求重新打开应用，会回到权限页。
 
+macOS 开启系统防火墙时，可在 **权限与安全** 中放行 ScreenSwitch 和内置 Deskflow。防火墙关闭时无需授权；如果系统开启了「阻止所有传入连接」，请先检查该设置。
+
 Windows 上，切屏前在 **权限与安全 → Deskflow 防火墙** 点击 **授权**。内置 Deskflow 会短暂监听，尝试让 Windows 弹出 **允许访问**；此时不会切屏，也不会启动键鼠共享会话。是否弹窗由 Windows 决定；关闭后可能不会再弹。若未检测到授权，点击 **打开 Windows 防火墙设置**，在系统的「允许应用通过防火墙」里为内置 Deskflow 勾选当前使用的网络类型。如果列表中没有 Deskflow，可浏览到 `%APPDATA%\com.screenswitch.desktop\input-engine\runtime-windows\runtime\deskflow-core.exe`。无需更改网络类型，正常升级也会保留已授权的程序路径。
 
 ## 从源码构建

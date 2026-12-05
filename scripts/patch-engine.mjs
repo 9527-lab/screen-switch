@@ -221,6 +221,7 @@ Server::~Server()
   showCursor();
   if (m_isPrimary) CGAssociateMouseAndMouseCursorPosition(true);`,
   )
+  patchMacPrimaryScroll(edit)
   edit(
     'src/lib/server/ClientProxy1_3.cpp',
     '    // reset alarm\n    resetHeartbeatTimer();',
@@ -231,6 +232,90 @@ Server::~Server()
     '  ProtocolUtil::writef(getStream(), kMsgCKeepAlive);',
     '  ProtocolUtil::writef(getStream(), kMsgCKeepAlive);\n  LOG_INFO("ddc transport heartbeat queued");',
   )
+}
+
+function patchMacPrimaryScroll(edit) {
+  const header = 'src/lib/platform/OSXComputer.h'
+  const source = 'src/lib/platform/OSXComputer.mm'
+  edit(header, '  bool m_cursorHidden;', `  bool m_cursorHidden;
+  CFMachPortRef m_remoteScrollTap = nullptr;
+  CFRunLoopSourceRef m_remoteScrollSource = nullptr;
+  void startRemoteScrollTap();
+  void stopRemoteScrollTap();
+  static CGEventRef handleRemoteScroll(CGEventTapProxy, CGEventType, CGEventRef, void *);`)
+  edit(source,
+    `        kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, kCGEventMaskForAllEvents, handleCGInputEvent,
+        this`,
+    `        kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+        kCGEventMaskForAllEvents & ~CGEventMaskBit(kCGEventScrollWheel), handleCGInputEvent, this`)
+  edit(source, '  // A queued leave may have run while stopping the tap.',
+    '  stopRemoteScrollTap();\n  // A queued leave may have run while stopping the tap.')
+  edit(source, '  m_isOnComputer = true;\n  showCursor();',
+    '  m_isOnComputer = true;\n  stopRemoteScrollTap();\n  showCursor();')
+  edit(source, '  // now off computer\n  m_isOnComputer = false;',
+    '  // now off computer\n  m_isOnComputer = false;\n  if (m_isPrimary) startRemoteScrollTap();')
+  edit(source, `  case kCGEventScrollWheel:
+    computer->onMouseWheel(
+        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2)),
+        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1))
+    );
+    break;
+`, '')
+  const callback = '// Quartz event tap support\nCGEventRef OSXComputer::handleCGInputEvent('
+  edit(source, callback, `// No active wheel filter on the local route: Mos/Scroll Reverser can
+// process the original events without waiting for Deskflow's HID callback.
+// Entry/exit and these callbacks share the tap run loop; disable() cleans up
+// after that thread has joined.
+void OSXComputer::startRemoteScrollTap()
+{
+  if (!m_eventTapRunLoop || m_remoteScrollTap) return;
+  m_remoteScrollTap = CGEventTapCreate(
+      kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+      CGEventMaskBit(kCGEventScrollWheel), handleRemoteScroll, this
+  );
+  if (m_remoteScrollTap)
+    m_remoteScrollSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, m_remoteScrollTap, 0);
+  if (!m_remoteScrollSource) {
+    stopRemoteScrollTap();
+    LOG_ERR("ddc remote scroll capture unavailable");
+    return;
+  }
+  CFRunLoopAddSource(m_eventTapRunLoop, m_remoteScrollSource, kCFRunLoopDefaultMode);
+  LOG_INFO("ddc remote scroll capture started");
+}
+
+void OSXComputer::stopRemoteScrollTap()
+{
+  if (!m_remoteScrollTap) return;
+  CGEventTapEnable(m_remoteScrollTap, false);
+  if (m_remoteScrollSource) {
+    CFRunLoopSourceInvalidate(m_remoteScrollSource);
+    CFRelease(m_remoteScrollSource);
+    m_remoteScrollSource = nullptr;
+  }
+  CFMachPortInvalidate(m_remoteScrollTap);
+  CFRelease(m_remoteScrollTap);
+  m_remoteScrollTap = nullptr;
+  LOG_INFO("ddc remote scroll capture stopped");
+}
+
+CGEventRef OSXComputer::handleRemoteScroll(CGEventTapProxy, CGEventType type, CGEventRef event, void *refcon)
+{
+  auto *computer = static_cast<OSXComputer *>(refcon);
+  if (computer->m_isOnComputer || !computer->m_remoteScrollTap) return event;
+  if (type == kCGEventTapDisabledByTimeout) {
+    if (computer->checkAXPermissions()) CGEventTapEnable(computer->m_remoteScrollTap, true);
+    return event;
+  }
+  if (type != kCGEventScrollWheel) return event;
+  computer->onMouseWheel(
+      computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2)),
+      computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1))
+  );
+  return nullptr;
+}
+
+${callback}`)
 }
 
 function patchMacReceiver(edit) {
@@ -351,34 +436,54 @@ void OSXComputer::refreshDdcReceiverShape(bool notify)
         handleCGInputEventSecondary, this
     );`,
   )
-  edit(
-    'src/lib/platform/OSXComputer.mm',
-    `  case kCGEventScrollWheel:
-    computer->onMouseWheel(
-        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2)),
-        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1))
-    );
-    break;`,
-    `  case kCGEventScrollWheel:
-    // On the local route, preserve the original event for macOS and tools
-    // such as Mos or Scroll Reverser. Only the remote route owns the wheel.
-    if (computer->m_isOnComputer) return event;
-    computer->onMouseWheel(
-        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2)),
-        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1))
-    );
-    return nullptr;`,
-  )
-  edit(
-    'src/lib/platform/OSXComputer.mm',
+  const receiverSource = 'src/lib/platform/OSXComputer.mm'
+  // Restrict the suppression policy to Deskflow's own synthesized pointer
+  // events. The receiver must not suppress a real local mouse (including its
+  // wheel) during a remote drag, or change the legacy global filters.
+  edit('src/lib/platform/OSXComputer.h', '  EventQueueTimer *m_ddcRouteTimer = nullptr;',
+    '  EventQueueTimer *m_ddcRouteTimer = nullptr;\n  CGEventSourceRef m_ddcPointerSource = nullptr;')
+  edit(receiverSource, '  // watch the clipboard\n', `  if (!m_isPrimary) {
+    m_ddcPointerSource = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    if (m_ddcPointerSource) {
+      CGEventSourceSetLocalEventsSuppressionInterval(m_ddcPointerSource, 0.0);
+      for (auto state : {kCGEventSuppressionStateSuppressionInterval, kCGEventSuppressionStateRemoteMouseDrag})
+        CGEventSourceSetLocalEventsFilterDuringSuppressionState(m_ddcPointerSource, kCGEventFilterMaskPermitAllEvents, state);
+    }
+  }
+  // watch the clipboard
+`)
+  edit(receiverSource, '  m_ddcReceiverShape = {};', `  m_ddcReceiverShape = {};
+  if (m_ddcPointerSource) {
+    CFRelease(m_ddcPointerSource);
+    m_ddcPointerSource = nullptr;
+  }`)
+  edit(receiverSource, 'void avoidSupression();\n', '')
+  edit(receiverSource, '\n    avoidSupression();\n', '')
+  edit(receiverSource, `void avoidSupression()
+{
+  // avoid suppression of local hardware events
+  // stkamp@users.sourceforge.net
+  CGSetLocalEventsFilterDuringSupressionState(
+      kCGEventFilterMaskPermitAllEvents, kCGEventSupressionStateSupressionInterval
+  );
+  CGSetLocalEventsFilterDuringSupressionState(
+      (kCGEventFilterMaskPermitLocalKeyboardEvents | kCGEventFilterMaskPermitSystemDefinedEvents),
+      kCGEventSupressionStateRemoteMouseDrag
+  );
+}
+
+`, '')
+  for (const button of ['button', 'index']) {
+    edit(receiverSource,
+      `  CGEventRef event = CGEventCreateMouseEvent(nullptr, type, pos, static_cast<CGMouseButton>(${button}));`,
+      `  CGEventRef event = CGEventCreateMouseEvent(m_ddcPointerSource, type, pos, static_cast<CGMouseButton>(${button}));
+  if (!event) return;`)
+  }
+  edit(receiverSource,
     '    CGEventRef scrollEvent = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitLine, 2, delta.y, delta.x);',
-    `    // Do not suppress real hardware input when posting a remote wheel tick.
-    CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
-    if (source) CGEventSourceSetLocalEventsSuppressionInterval(source, 0.0);
-    CGEventRef scrollEvent = CGEventCreateScrollWheelEvent(source, kCGScrollEventUnitLine, 2, delta.y, delta.x);
-    if (source) CFRelease(source);
-    if (!scrollEvent) return;`,
-  )
+    `    // Keep a discrete wheel event and post it before session-level scroll tools.
+    CGEventRef scrollEvent = CGEventCreateScrollWheelEvent(m_ddcPointerSource, kCGScrollEventUnitLine, 2, delta.y, delta.x);
+    if (!scrollEvent) return;`)
   for (const [method, hidden] of [
     ['showCursor', false],
     ['hideCursor', true],
@@ -398,6 +503,10 @@ void OSXComputer::refreshDdcReceiverShape(bool notify)
       `  m_cursorHidden = ${hidden};
   if (!m_isPrimary) LOG_INFO("ddc receiver cursor ${hidden ? 'hidden' : 'shown'}");`,
     )
+    edit(receiverSource,
+      `  // appears to fix "mouse randomly not ${hidden ? 'hiding' : 'showing'}" bug
+  CGAssociateMouseAndMouseCursorPosition(true);`,
+      '  // Only the primary can detach the local cursor.\n  if (m_isPrimary) CGAssociateMouseAndMouseCursorPosition(true);')
   }
   edit(
     'src/lib/platform/OSXComputer.mm',

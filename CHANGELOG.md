@@ -2,6 +2,12 @@
 
 这里记录 ScreenSwitch 各版本的用户可见变更。安装包见 [GitHub Releases](https://github.com/9527-lab/screen-switch/releases)。
 
+## v0.1.2
+
+- macOS「权限与安全」现在检查 ScreenSwitch 和键鼠共享的防火墙入站规则，并提供授权引导。系统防火墙关闭时，无需额外授权。
+- 通过共享剪贴板粘贴文件时，接收端显示传输进度。
+- 改进 macOS 本机滚轮事件与 Mos、Scroll Reverser 等应用的兼容性。
+
 ## v0.1.1
 
 ### 新增

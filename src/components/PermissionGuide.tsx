@@ -27,7 +27,7 @@ const permissions = {
   },
 } satisfies Record<PermissionId, { title: string; purpose: string }>;
 
-const statusKey = { granted: "permissionGranted", missing: "permissionMissing", unknown: "permissionUnknown", ineffective: "permissionIneffective" } as const;
+const statusKey = { granted: "permissionGranted", missing: "permissionMissing", unknown: "permissionUnknown", ineffective: "permissionIneffective", restricted: "permissionRestricted" } as const;
 const firewallOutcome = {
   ready: { key: "permissionFirewallRecheck", error: false },
   cancelled: { key: "permissionFirewallCancelled", error: false },
@@ -56,8 +56,8 @@ export function PermissionReminders({ pending, selected, onOpen }: {
   </section>;
 }
 
-export function PermissionGuide({ checks, checking, failed, networkOptIn, recheck, pending, target }:
-  ReturnType<typeof usePermissions> & { pending: PermissionCheck[]; target: { id: PermissionId } | null }) {
+export function PermissionGuide({ checks, checking, failed, networkOptIn, recheck, pending, target, macOS }:
+  ReturnType<typeof usePermissions> & { pending: PermissionCheck[]; target: { id: PermissionId } | null; macOS: boolean }) {
   const { t, locale } = useI18n();
   const [opening, setOpening] = useState(false);
   const [deskflowSettingsNeeded, setDeskflowSettingsNeeded] = useState(false);
@@ -83,7 +83,9 @@ export function PermissionGuide({ checks, checking, failed, networkOptIn, rechec
     setOpening(true);
     const firewall = id === "appFirewall" || id === "deskflowFirewall";
     try {
-      if (id === "deskflowFirewall" && deskflowSettingsNeeded) {
+      if (firewall && macOS) {
+        await api.guideMacPermission(id, locale);
+      } else if (id === "deskflowFirewall" && deskflowSettingsNeeded) {
         await api.openPermissionSettings(id);
       } else if (firewall) {
         if (id === "deskflowFirewall") {
@@ -102,9 +104,9 @@ export function PermissionGuide({ checks, checking, failed, networkOptIn, rechec
         await api.guideMacPermission(id, locale);
       }
     } catch (error) {
-      const key = error === "permissionFirewallRuntimeUnavailable" ? error
-        : firewall ? "permissionFirewallError" : "permissionGuideError";
-      setMessage({ id, key, error: true });
+      const key = error === "permissionFirewallRuntimeUnavailable" || error === "permissionFirewallCancelled" || error === "permissionMacFirewallUnverified"
+        ? error : firewall ? (macOS ? "permissionMacFirewallError" : "permissionFirewallError") : "permissionGuideError";
+      setMessage({ id, key, error: key !== "permissionFirewallCancelled" });
     } finally {
       if (firewall) recheck(false);
       setOpening(false);
@@ -127,7 +129,8 @@ export function PermissionGuide({ checks, checking, failed, networkOptIn, rechec
       {failed && checks !== null && <p className="hint" role="status">{t("permissionCheckFailed")}</p>}
     </GlassCard>
     {pending.map(({ id, status }) => {
-      const showFirewallSettings = id === "deskflowFirewall" && deskflowSettingsNeeded;
+      const macFirewall = macOS && (id === "appFirewall" || id === "deskflowFirewall");
+      const showFirewallSettings = !macOS && id === "deskflowFirewall" && deskflowSettingsNeeded;
       return <GlassCard key={id} className="permission-card">
         <div className="permission-card__head">
           <h2 id={`permission-title-${id}`} ref={(el) => { headings.current[id] = el; }} tabIndex={-1}>
@@ -136,12 +139,15 @@ export function PermissionGuide({ checks, checking, failed, networkOptIn, rechec
           <span className={`permission-tag permission-tag--${status}`}>{t(statusKey[status])}</span>
         </div>
         <p className="permission-card__purpose">{t(permissions[id].purpose)}</p>
+        {macFirewall && <p className="hint">{t(status === "restricted"
+          ? "permissionMacFirewallRestricted" : "permissionMacFirewallHint")}</p>}
         <GlassButton className="permission-card__action" size="sm" variant="primary" disabled={opening || checking}
           aria-describedby={`permission-title-${id}${showFirewallSettings ? " deskflow-firewall-settings-hint" : ""}`}
           onClick={() => void openGuide(id)}>
-          {t(id === "deskflowFirewall"
-            ? (showFirewallSettings ? "permissionFirewallOpenSettings" : "permissionFirewallAuthorize")
-            : "permissionOpenGuide")}
+          {t(macFirewall && status === "restricted" ? "permissionMacFirewallSettings"
+            : !macOS && id === "deskflowFirewall"
+              ? (showFirewallSettings ? "permissionFirewallOpenSettings" : "permissionFirewallAuthorize")
+              : "permissionOpenGuide")}
         </GlassButton>
         {showFirewallSettings && <p id="deskflow-firewall-settings-hint" className="hint" role="status">{t("permissionFirewallSettingsHint")}</p>}
         {message?.id === id && <p className="hint" role={message.error ? "alert" : "status"}>{t(message.key)}</p>}

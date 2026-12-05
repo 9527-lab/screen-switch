@@ -129,23 +129,6 @@ async fn hide_switch_overlay(app: &AppHandle, state: &AppState, transition: Opti
     }
 }
 
-/// Keep Finder/Explorer focused, and never take over an active switch animation.
-pub(crate) async fn show_clipboard_status(app: &AppHandle, status: &'static str) {
-    let state = app.state::<AppState>();
-    let Some(window) = app.get_webview_window("overlay") else { return; };
-    let mut active = state.overlay_transition.lock().await;
-    if active.is_some() { return; }
-    if window.show().is_err() || app.emit_to("overlay", "clipboard-paste-status", status).is_err() {
-        let _ = window.hide();
-        return;
-    }
-    let id = Uuid::new_v4();
-    *active = Some(id);
-    drop(active);
-    tokio::time::sleep(Duration::from_secs(4)).await;
-    hide_switch_overlay(app, &state, Some(id)).await;
-}
-
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingSnapshot {

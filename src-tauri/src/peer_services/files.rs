@@ -1,6 +1,8 @@
 //! Copy publishes a manifest, never file bodies or absolute paths. A paste
 //! requests exactly the opaque IDs offered for this pairing and clipboard revision.
-use super::{authorized, destination, native_paste, Channel, CLIPBOARD, DEADLINE, PORT};
+use super::{
+    authorized, destination, native_paste, paste_overlay, Channel, CLIPBOARD, DEADLINE, PORT,
+};
 use crate::{commands::AppState, lan::PeerBinding};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -323,7 +325,19 @@ pub(super) async fn paste(app: AppHandle, intent: super::PasteIntent) -> Result<
         .pasting_files
         .try_lock()
         .map_err(|_| super::PasteBusy)?;
-    let (binding, address) = destination(&state, CLIPBOARD)
+    let mut transfer = paste_overlay::Transfer::begin(&app, intent.manifest.bytes());
+    let result = receive_and_paste(&app, &state, intent, &mut transfer).await;
+    transfer.finish(&result);
+    result
+}
+
+async fn receive_and_paste(
+    app: &AppHandle,
+    state: &AppState,
+    intent: super::PasteIntent,
+    transfer: &mut paste_overlay::Transfer<'_>,
+) -> Result<bool> {
+    let (binding, address) = destination(state, CLIPBOARD)
         .await
         .context("peer clipboard unavailable")?;
     ensure!(intent.pair == super::pair_id(&binding), "pairing changed");
@@ -334,7 +348,7 @@ pub(super) async fn paste(app: AppHandle, intent: super::PasteIntent) -> Result<
         let stream = TcpStream::connect(SocketAddr::new(address.ip(), PORT)).await?;
         let mut channel = Channel::open(stream, &state.lan, &binding, true).await?;
         ensure!(
-            still_authorized(&state, &binding).await,
+            still_authorized(state, &binding).await,
             "clipboard sharing disabled"
         );
         let mut request = vec![REQUEST];
@@ -343,10 +357,15 @@ pub(super) async fn paste(app: AppHandle, intent: super::PasteIntent) -> Result<
         Ok::<_, anyhow::Error>(channel)
     })
     .await??;
-    let paths = receive(&mut channel, &intent.manifest, staging.path(), || {
-        still_authorized(&state, &binding)
-    })
+    let paths = receive(
+        &mut channel,
+        &intent.manifest,
+        staging.path(),
+        || still_authorized(state, &binding),
+        |bytes| transfer.written(bytes),
+    )
     .await?;
+    transfer.finalize();
     let handle = app.clone();
     let (result, done) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
@@ -373,6 +392,7 @@ async fn receive<F: std::future::Future<Output = bool>>(
     manifest: &Manifest,
     folder: &Path,
     allowed: impl Fn() -> F,
+    mut written: impl FnMut(u64),
 ) -> Result<Vec<PathBuf>> {
     validate(&manifest.files)?;
     ensure!(
@@ -380,6 +400,7 @@ async fn receive<F: std::future::Future<Output = bool>>(
         "source changed or files unavailable"
     );
     let mut paths = Vec::new();
+    let mut bytes = 0;
     for entry in &manifest.files {
         let target = folder.join(&entry.name);
         // Private staging directory: no data is exposed on the clipboard until
@@ -399,6 +420,8 @@ async fn receive<F: std::future::Future<Output = bool>>(
             );
             timeout(IDLE, file.write_all(&buffer)).await??;
             remaining -= count as u64;
+            bytes += count as u64;
+            written(bytes);
         }
         file.flush().await?;
         paths.push(target);
@@ -483,14 +506,54 @@ mod tests {
         let source = inspect(vec![path, empty]).unwrap();
         let manifest = source.manifest.clone();
         let (mut a, mut b) = super::super::tests::connected_channels().await;
+        let mut progress = Vec::new();
         let (sent, received) = tokio::join!(
             transmit(&mut a, open(source).unwrap(), || async { true }),
-            receive(&mut b, &manifest, dest.path(), || async { true })
+            receive(
+                &mut b,
+                &manifest,
+                dest.path(),
+                || async { true },
+                |bytes| progress.push(bytes)
+            )
         );
         sent.unwrap();
+        assert_eq!(
+            progress,
+            [
+                CHUNK as u64,
+                (2 * CHUNK) as u64,
+                (3 * CHUNK) as u64,
+                bytes.len() as u64
+            ]
+        );
         let paths = received.unwrap();
         assert_eq!(fs::read(&paths[0]).unwrap(), bytes);
         assert_eq!(fs::read(&paths[1]).unwrap(), b"");
+    }
+
+    #[tokio::test]
+    async fn zero_byte_batch_still_requires_final_acknowledgment() {
+        let dest = tempfile::tempdir().unwrap();
+        let (mut sender, mut receiver) = super::super::tests::connected_channels().await;
+        let manifest = Manifest::new(vec![Entry {
+            name: "empty".into(),
+            transfer_id: Uuid::new_v4(),
+            size: 0,
+        }]);
+        sender.write(&[OK]).await.unwrap();
+        drop(sender);
+        assert!(receive(
+            &mut receiver,
+            &manifest,
+            dest.path(),
+            || async { true },
+            |_| {
+                panic!("empty files must not report bytes written");
+            }
+        )
+        .await
+        .is_err());
     }
 
     #[tokio::test]
@@ -506,11 +569,17 @@ mod tests {
         sender.write(&[OK]).await.unwrap();
         sender.write(&vec![0; CHUNK]).await.unwrap();
         drop(sender);
-        assert!(
-            receive(&mut receiver, &manifest, stage.path(), || async { true })
-                .await
-                .is_err()
-        );
+        let mut progress = Vec::new();
+        assert!(receive(
+            &mut receiver,
+            &manifest,
+            stage.path(),
+            || async { true },
+            |bytes| progress.push(bytes)
+        )
+        .await
+        .is_err());
+        assert_eq!(progress, [CHUNK as u64]);
         drop(stage);
         assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
     }

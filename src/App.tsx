@@ -406,7 +406,7 @@ export default function App() {
                 unsavedMapping={!!unsavedMapping} onSwitch={(side) => void switchSide(side)} />
             </>
           ) : view === "permissions" ? (
-            <PermissionGuide {...permissions} pending={pendingPermissions} target={permissionTarget} />
+            <PermissionGuide {...permissions} pending={pendingPermissions} target={permissionTarget} macOS={platform === "darwin"} />
           ) : view === "about" ? (
             <SoftwareUpdate />
           ) : (

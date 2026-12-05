@@ -61,7 +61,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             crate::tray::macos::tray_snapshot,
             #[cfg(target_os = "macos")]
-            crate::tray::macos::tray_peer_port,
+            crate::tray::macos::tray_legacy_peer_input,
             #[cfg(target_os = "macos")]
             crate::tray::macos::tray_set_shortcut,
             #[cfg(target_os = "macos")]

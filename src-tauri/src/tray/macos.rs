@@ -1,7 +1,7 @@
 use crate::{
     commands::{self, AppState, Side},
     desktop,
-    lan::Port,
+    lan::{PeerInput, Port},
 };
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -104,6 +104,10 @@ pub(crate) fn invalidate(app: &AppHandle) {
     let _ = app.emit_to(PANEL, "tray-changed", ());
 }
 
+pub(crate) fn invalidate_peer_input(app: &AppHandle) {
+    let _ = app.emit_to(PANEL, "tray-peer-input-changed", ());
+}
+
 pub(crate) fn refresh_locale(app: &AppHandle, _locale: &str) {
     invalidate(app);
 }
@@ -125,6 +129,7 @@ struct Peer {
     id: Uuid,
     pairing: Option<Uuid>,
     name: String,
+    input: Option<PeerInput>,
 }
 
 fn require_panel(window: &WebviewWindow) -> Result<(), String> {
@@ -164,6 +169,7 @@ pub(crate) async fn tray_snapshot(
                 id: binding.peer.id,
                 pairing: binding.pairing_id,
                 name: binding.peer.name.clone(),
+                input: state.lan.peer_input(binding),
             }),
         )
     };
@@ -179,12 +185,12 @@ pub(crate) async fn tray_snapshot(
 }
 
 #[tauri::command]
-pub(crate) async fn tray_peer_port(
+pub(crate) async fn tray_legacy_peer_input(
     window: WebviewWindow,
     state: State<'_, AppState>,
     id: Uuid,
     pairing: Option<Uuid>,
-) -> Result<Option<Port>, String> {
+) -> Result<Option<PeerInput>, String> {
     require_panel(&window)?;
     let Some(binding) = state
         .store
@@ -197,14 +203,29 @@ pub(crate) async fn tray_peer_port(
     else {
         return Ok(None);
     };
-    // Read the peer's configured port via the existing authenticated probe.
-    // This does not wake the peer, write DDC, or start input sharing. Switching
-    // rechecks the port independently; this reply is presentation only.
-    Ok(state
+    if let Some(input) = state.lan.peer_input(&binding) {
+        return Ok(Some(input));
+    }
+    // Mixed versions can still read a signed Ready reply. Keep an explicit
+    // "no port configured" distinct from a timeout and never use this cache
+    // to authorize a switch.
+    let reply = state
         .lan
         .ready_peer(&binding, Uuid::new_v4(), Side::Peer, false)
-        .await
-        .and_then(|(_, reply)| reply.port))
+        .await;
+    let store = state.store.lock().await;
+    if !store
+        .value
+        .peer_binding
+        .as_ref()
+        .is_some_and(|current| current.same_pairing(&binding))
+    {
+        return Ok(None);
+    }
+    Ok(state
+        .lan
+        .peer_input(&binding)
+        .or_else(|| reply.map(|(_, reply)| PeerInput { port: reply.port })))
 }
 
 #[tauri::command]

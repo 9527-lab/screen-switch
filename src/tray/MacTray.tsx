@@ -13,7 +13,8 @@ interface Port {
   label: string | null;
   protocol: InputProtocol;
 }
-interface Peer { id: string; pairing: string | null; name: string }
+interface PeerInput { port: Port | null }
+interface Peer { id: string; pairing: string | null; name: string; input: PeerInput | null }
 interface Snapshot extends ShortcutStatus {
   displayName: string;
   locale: Locale;
@@ -33,7 +34,7 @@ export default function MacTray() {
   useTheme();
   const { t, setLocale } = useI18n();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [peerPort, setPeerPort] = useState<{ key: string; port: Port | null } | null>(null);
+  const [legacyInput, setLegacyInput] = useState<{ key: string; input: PeerInput } | null>(null);
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState<Side | "shortcut" | "action" | null>(null);
   const pending = useRef(false);
@@ -46,11 +47,11 @@ export default function MacTray() {
   useEffect(() => {
     let live = true;
     let generation = 0;
-    let lookupGeneration = 0;
     let knownPeer: string | undefined;
-    let refreshPort = false;
-    const refresh = async (opened = false) => {
-      refreshPort ||= opened;
+    let probe: { key: string } | undefined;
+    let retryLegacy = false;
+    const refresh = async (probeLegacy = false) => {
+      retryLegacy ||= probeLegacy;
       const request = ++generation;
       try {
         const next = await invoke<Snapshot>("tray_snapshot");
@@ -59,16 +60,21 @@ export default function MacTray() {
         setLocale(next.locale);
         const peer = next.peer;
         const key = bindingKey(peer);
-        if (refreshPort || key !== knownPeer) {
-          refreshPort = false;
+        const shouldProbe = retryLegacy || key !== knownPeer;
+        retryLegacy = false;
+        if (key !== knownPeer) {
           knownPeer = key;
-          const lookup = ++lookupGeneration;
-          if (!peer) {
-            setPeerPort(null);
-            return;
-          }
-          const port = await invoke<Port | null>("tray_peer_port", { id: peer.id, pairing: peer.pairing });
-          if (live && lookup === lookupGeneration) setPeerPort({ key, port });
+          probe = undefined;
+          setLegacyInput(null);
+        }
+        if (!peer || peer.input || !shouldProbe || probe?.key === key) return;
+        const lookup = { key };
+        probe = lookup;
+        try {
+          const input = await invoke<PeerInput | null>("tray_legacy_peer_input", { id: peer.id, pairing: peer.pairing });
+          if (live && probe === lookup && input) setLegacyInput({ key, input });
+        } finally {
+          if (probe === lookup) probe = undefined;
         }
       } catch (error) {
         if (live && request === generation) setFeedback(String(error));
@@ -81,6 +87,7 @@ export default function MacTray() {
         if (!pending.current) setFeedback("");
         void refresh(true);
       }, { target: "tray-panel" }),
+      listen("tray-peer-input-changed", () => { if (live) void refresh(true); }, { target: "tray-panel" }),
       listen("tray-changed", () => { if (live) void refresh(); }, { target: "tray-panel" }),
     ];
     // Subscribe before the initial snapshot so a change during startup is not lost.
@@ -134,11 +141,13 @@ export default function MacTray() {
 
   const peer = snapshot?.peer ?? null;
   const local = snapshot?.local ?? null;
-  const remotePort = peerPort?.key === bindingKey(peer) ? peerPort.port : null;
+  const remote = peer?.input ?? (legacyInput?.key === bindingKey(peer) ? legacyInput?.input : null);
   const selected = snapshot?.lastTarget ?? (local ? "local" : null);
   const rows = [
-    ...(local ? [{ side: "local" as const, label: portName(local), hint: t("trayThisComputer") }] : []),
-    ...(peer ? [{ side: "peer" as const, label: remotePort ? portName(remotePort) : peer.name, hint: peer.name }] : []),
+    ...(local ? [{ side: "local" as const, label: portName(local), hint: t("trayThisComputer"), ready: true }] : []),
+    ...(peer ? [{ side: "peer" as const,
+      label: remote?.port ? portName(remote.port) : t(remote ? "trayPeerInputUnset" : "trayPeerInputUnknown"),
+      hint: peer.name, ready: !!remote?.port }] : []),
   ];
   return (
     <section className="mac-tray" ref={panel} tabIndex={-1} aria-label="ScreenSwitch">
@@ -154,9 +163,9 @@ export default function MacTray() {
       </header>
       <div className="mac-tray__sources" aria-label={t("traySources")} aria-busy={busy === "local" || busy === "peer"}>
         {rows.length === 0 && <div className="mac-tray__empty">{t(snapshot ? "trayNoSources" : "trayLoading")}</div>}
-        {rows.map(({ side, label, hint }) => (
+        {rows.map(({ side, label, hint, ready }) => (
           <button className="mac-tray__source" key={side} type="button"
-            aria-current={selected === side ? true : undefined} disabled={!peer || busy !== null}
+            aria-current={selected === side ? true : undefined} disabled={!peer || !ready || busy !== null}
             title={selected === side && snapshot?.lastTarget ? `${hint} · ${t("trayLastTarget")}` : hint}
             onClick={() => void run(side, async () => {
               const result = await invoke<string>("tray_switch", { target: side });

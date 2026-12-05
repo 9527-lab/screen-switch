@@ -1,0 +1,11 @@
+{
+  "identifier": "updater",
+  "platforms": ["macOS", "windows"],
+  "windows": ["main"],
+  "permissions": [
+    "updater:allow-check",
+    "updater:allow-download",
+    "updater:allow-install",
+    "process:allow-restart"
+  ]
+}

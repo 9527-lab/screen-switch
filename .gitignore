@@ -18,3 +18,9 @@
 *.p12
 *.pfx
 *.p8
+
+# Tauri updater private material (prefer storing it outside this checkout)
+/.screenswitch-updater/
+/.tauri-keys/
+*.key
+*.key.password

@@ -23,10 +23,13 @@
     "pack:mac:release": "node scripts/pack-macos.mjs --release --target universal-apple-darwin",
     "test:input": "node --test tests/*.test.mjs",
     "pack:win:diagnostic": "pnpm prepare:engine && node scripts/prepare-windows-bundler.mjs && node node_modules/@tauri-apps/cli/tauri.js build --no-binary-patching --features diagnostic --bundles nsis --target x86_64-pc-windows-msvc --config src-tauri/tauri.release.conf.json -- --locked",
-    "pack:mac:universal:diagnostic": "node scripts/pack-macos.mjs --features diagnostic --target universal-apple-darwin"
+    "pack:mac:universal:diagnostic": "node scripts/pack-macos.mjs --features diagnostic --target universal-apple-darwin",
+    "release:updater": "node scripts/release-updater.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

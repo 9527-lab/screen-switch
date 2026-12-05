@@ -1435,3 +1435,19 @@ input {
 .permission-overview__copy p { margin-top: 4px; }
 .permission-card__action { align-self: flex-start; }
 .permission-granted li { font-size: 12px; padding: 5px 0; }
+
+.software-update__facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+  font-size: 13px;
+}
+.software-update__facts dt { color: var(--text-secondary); }
+.software-update__facts dd { margin: 3px 0 0; overflow-wrap: anywhere; }
+.software-update__notes { margin-top: 10px; font-size: 13px; }
+.software-update__notes summary { cursor: pointer; }
+.software-update__notes p { margin: 6px 0 0; max-height: 11rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.software-update__progress { display: flex; align-items: center; gap: 10px; margin-top: 10px; font-size: 13px; }
+.software-update__progress progress { flex: 1; min-width: 0; accent-color: var(--accent); }
+.software-update__actions { display: flex; justify-content: flex-end; margin-top: 12px; }

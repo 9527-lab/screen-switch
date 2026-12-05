@@ -94,7 +94,7 @@ Output: `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
 ### Development and release
 
 - `pnpm tauri dev` runs the desktop app for local development after the native resources are prepared. `pnpm typecheck`, `pnpm test:input`, and `cargo test --manifest-path src-tauri/Cargo.toml --locked` run the checks.
-- Keep installers, build output, signing keys, and local configuration out of Git. Distribute the macOS app archive or Windows NSIS installer with checksums, licenses, and the matching `*-deskflow-sources.tar.gz`. See [bundled source notices](src-tauri/resources/SOURCES.txt). The GitHub Actions workflow builds unnotarized test packages. Use the signing and notarization steps above for public macOS distribution.
+- Keep installers, build output, signing keys, and local configuration out of Git. Distribute the macOS app archive or Windows NSIS installer with checksums, licenses, and the matching `*-deskflow-sources.tar.gz`. See [bundled source notices](src-tauri/resources/SOURCES.txt). Official packages are built and signed locally on each platform and distributed through GitHub Releases. The app checks automatically; users confirm downloads and installation. See [updater and local release instructions (Chinese)](docs/UPDATER.md).
 - `src/` contains the React/TypeScript interface, `src-tauri/` the Rust backend and engine patches, and `native/` and `scripts/` the platform helpers and build tooling.
 
 ## Acknowledgments

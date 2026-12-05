@@ -8,6 +8,8 @@ import {
 } from "./components/icons";
 import { PermissionGuide, PermissionReminders } from "./components/PermissionGuide";
 import { SharingOptions } from "./components/SharingOptions";
+import { SoftwareUpdate } from "./components/SoftwareUpdate";
+import { maybeCheckForUpdates, updaterEnabled } from "./services/updater";
 import { PeerPairing } from "./components/PeerPairing";
 import { ShortcutRecorder } from "./components/ShortcutRecorder";
 import {
@@ -45,6 +47,12 @@ import {
 export default function App() {
   const { mode, resolved, changeTheme } = useTheme();
   const { locale, setLocale, t } = useI18n();
+
+  useEffect(() => {
+    if (!updaterEnabled) return;
+    const timer = window.setTimeout(() => void maybeCheckForUpdates(), 2500);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const [snapshot, setSnapshot] = useState<StateSnapshot | null>(null);
   const [displays, setDisplays] = useState<Display[]>([]);
@@ -449,6 +457,8 @@ export default function App() {
                   {saving ? t("saving") : t("save")}
                 </GlassButton>
               </footer>
+
+              <SoftwareUpdate />
             </>
           )}
         </div>

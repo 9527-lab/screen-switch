@@ -1,4 +1,7 @@
 {
+  "bundle": {
+    "createUpdaterArtifacts": false
+  },
   "build": {
     "devUrl": null,
     "beforeDevCommand": null

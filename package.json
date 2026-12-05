@@ -1,6 +1,6 @@
 {
   "name": "screenswitch",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "ScreenSwitch — a minimal tray-only DDC/CI display input switcher with Deskflow keyboard/mouse sharing.",
   "type": "module",

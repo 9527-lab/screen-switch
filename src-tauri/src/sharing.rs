@@ -134,7 +134,12 @@ impl EngineRole {
     }
 
     fn reverse_scroll(self) -> bool {
-        matches!(self, Self::Receiver { reverse_scroll: true })
+        matches!(
+            self,
+            Self::Receiver {
+                reverse_scroll: true
+            }
+        )
     }
 }
 
@@ -178,7 +183,9 @@ impl Sharing {
     pub(crate) fn macos_image_path(&self) -> Result<PathBuf> {
         let binary = self.manifest()?.binary;
         ensure!(
-            binary.components().all(|part| matches!(part, std::path::Component::Normal(_))),
+            binary
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_))),
             "invalid manifest path"
         );
         Ok(self.macos_runtime().join(binary))
@@ -299,6 +306,7 @@ impl Sharing {
             if engine.peer == peer
                 && engine.role == role
                 && engine.child.try_wait()?.is_none()
+                && engine.connected.load(Ordering::Acquire)
             {
                 return Ok(());
             }
@@ -336,7 +344,11 @@ impl Sharing {
         let _ = fs::remove_file(base.join("route-result"));
         // Deskflow applies these built-in client settings only when injecting
         // received scroll events. No system-wide interception is involved.
-        let invert = if role.reverse_scroll() { "true" } else { "false" };
+        let invert = if role.reverse_scroll() {
+            "true"
+        } else {
+            "false"
+        };
         fs::write(
             &settings,
             crate::deskflow::render_qsettings(&[
@@ -983,7 +995,9 @@ mod tests {
                     server_id,
                     address,
                     server.offer().await?,
-                    EngineRole::Receiver { reverse_scroll: false },
+                    EngineRole::Receiver {
+                        reverse_scroll: false,
+                    },
                     transition,
                 )
                 .await?;
@@ -1023,7 +1037,9 @@ mod tests {
                 Uuid::new_v4(),
                 std::net::Ipv4Addr::LOCALHOST.into(),
                 fake_host,
-                EngineRole::Receiver { reverse_scroll: false },
+                EngineRole::Receiver {
+                    reverse_scroll: false,
+                },
                 transition,
             )
             .await

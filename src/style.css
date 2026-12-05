@@ -1383,7 +1383,7 @@ input {
 
 .sharing-option { padding-block: 4px; }
 .sharing-option .hint { margin: 4px 0 0; }
-.sharing-option__subsetting { padding-inline-start: 16px; margin-top: 8px; }
+.sharing-option__subsetting { margin-top: 8px; }
 .sharing-option__subsetting .glass-switch:disabled { opacity: .55; cursor: not-allowed; }
 .diagnostic-actions { flex-wrap: wrap; }
 

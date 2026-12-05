@@ -10,8 +10,8 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
-use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 type Mutex<T> = tokio::sync::Mutex<T>;
@@ -127,6 +127,23 @@ async fn hide_switch_overlay(app: &AppHandle, state: &AppState, transition: Opti
             let _ = window.hide();
         }
     }
+}
+
+pub(crate) async fn reset_route_after_wake(app: &AppHandle, source: &'static str) {
+    let state = app.state::<AppState>();
+    // A switch may already be resuming when the wake notification arrives. Wait
+    // for that serialized operation to finish, then discard its pre-sleep route.
+    let access = tokio::time::timeout(Duration::from_secs(30), state.ddc_access.lock()).await;
+    let Ok(_access) = access else {
+        tracing::warn!(target: "screenswitch", event = "system_wake_route_reset_deferred", source);
+        return;
+    };
+    let previous = state.targets.lock().await.paired;
+    state.sharing.stop().await;
+    *state.targets.lock().await = SwitchTargets::default();
+    hide_switch_overlay(app, &state, None).await;
+    publish_pairing(app, &state).await;
+    tracing::info!(target: "screenswitch", event = "system_wake_route_reset", source, ?previous);
 }
 
 #[derive(Clone, Serialize)]
@@ -332,7 +349,12 @@ pub async fn receive_lan_notice(
         Phase::Preview => {
             if let Ok(plan) = plan {
                 show_switch_overlay(
-                    app, state, notice.transition, OverlayPhase::Preview, &binding, &plan,
+                    app,
+                    state,
+                    notice.transition,
+                    OverlayPhase::Preview,
+                    &binding,
+                    &plan,
                 )
                 .await;
             }
@@ -348,7 +370,12 @@ pub async fn receive_lan_notice(
             publish_pairing(app, state).await;
             if local_target == Side::Local {
                 show_switch_overlay(
-                    app, state, notice.transition, OverlayPhase::Applied, &binding, &plan,
+                    app,
+                    state,
+                    notice.transition,
+                    OverlayPhase::Applied,
+                    &binding,
+                    &plan,
                 )
                 .await;
             } else {
@@ -667,7 +694,8 @@ async fn apply_side_locked(
                     Firewall::AuthorizationRequired => "switchDeskflowFirewallRequired",
                     Firewall::PrivateNetworkRequired => "switchDeskflowFirewallRequired",
                     Firewall::NotEffective | Firewall::Unverified => "switchDeskflowFirewallCheck",
-                }.into());
+                }
+                .into());
             }
         }
         if side == Side::Local {
@@ -676,8 +704,11 @@ async fn apply_side_locked(
                 return Err(match issue {
                     Firewall::AuthorizationRequired => "switchPeerDeskflowFirewallRequired",
                     Firewall::PrivateNetworkRequired => "switchPeerDeskflowFirewallRequired",
-                    Firewall::NotEffective | Firewall::Unverified => "switchPeerDeskflowFirewallCheck",
-                }.into());
+                    Firewall::NotEffective | Firewall::Unverified => {
+                        "switchPeerDeskflowFirewallCheck"
+                    }
+                }
+                .into());
             }
         }
     }
@@ -711,7 +742,15 @@ async fn apply_side_locked(
     let signal_settle = tokio::time::Instant::now() + crate::display_wake::SETTLE;
 
     let preview = if side == Side::Peer {
-        show_switch_overlay(app, state, transition, OverlayPhase::Preview, &binding, &plan).await
+        show_switch_overlay(
+            app,
+            state,
+            transition,
+            OverlayPhase::Preview,
+            &binding,
+            &plan,
+        )
+        .await
     } else {
         state
             .lan
@@ -769,7 +808,15 @@ async fn apply_side_locked(
         .await;
     tracing::info!(target: "screenswitch", event = "switch_applied_notification", %transition, notified);
     if side == Side::Local {
-        show_switch_overlay(app, state, transition, OverlayPhase::Applied, &binding, &plan).await;
+        show_switch_overlay(
+            app,
+            state,
+            transition,
+            OverlayPhase::Applied,
+            &binding,
+            &plan,
+        )
+        .await;
     }
     publish_pairing(app, state).await;
     if share_input && ready.share_input {
@@ -791,7 +838,9 @@ async fn apply_side_locked(
             let reason = error.downcast_ref::<crate::sharing::RouteFailure>();
             tracing::warn!(target: "screenswitch", event = "input_route_unavailable_after_ddc", %transition, ?stage, ?reason);
             let warning = match error.downcast_ref::<crate::sharing::RouteFailure>() {
-                Some(crate::sharing::RouteFailure::MacAccessibility) => "shareVideoOnlyMacPermission",
+                Some(crate::sharing::RouteFailure::MacAccessibility) => {
+                    "shareVideoOnlyMacPermission"
+                }
                 None if stage == Some(crate::input_control::Stage::PeerAcceptance) => {
                     "shareVideoOnlyHandshake"
                 }
@@ -891,10 +940,13 @@ pub struct SharingSnapshot {
 async fn current_sharing(state: &AppState) -> SharingSnapshot {
     let store = state.store.lock().await;
     let binding = store.value.peer_binding.as_ref();
-    let peer = binding.and_then(|b| state.lan.peer_services(b)).map(|(_, settings)| settings);
+    let peer = binding
+        .and_then(|b| state.lan.peer_services(b))
+        .map(|(_, settings)| settings);
     SharingSnapshot {
         local: store.value.sharing,
-        logs_available: store.value.sharing.diagnostics && peer.is_some_and(|settings| settings.diagnostics),
+        logs_available: store.value.sharing.diagnostics
+            && peer.is_some_and(|settings| settings.diagnostics),
         peer_name: binding.map(|b| b.peer.name.clone()),
         #[cfg(target_os = "macos")]
         reverse_mouse_scroll: store.value.reverse_mouse_scroll,
@@ -921,7 +973,8 @@ pub async fn set_sharing_setting(
     {
         let mut store = state.store.lock().await;
         let was_recording = store.value.sharing.diagnostics;
-        store.set_sharing(setting, enabled, state.lan.local().id)
+        store
+            .set_sharing(setting, enabled, state.lan.local().id)
             .map_err(|error| format!("{error:#}"))?;
         if matches!(setting, SharingSetting::Diagnostics) {
             if was_recording && !enabled {
@@ -967,7 +1020,7 @@ pub(crate) async fn sync_peer_sharing(
         let mut store = state.store.lock().await;
         let previous = store.value.sharing;
         match store.sync_sharing(binding, values, revisions) {
-            Ok(true) => {},
+            Ok(true) => {}
             Ok(false) => return,
             Err(_) => {
                 tracing::warn!(target: "screenswitch", event = "sharing_sync_save_failed");
@@ -1005,19 +1058,31 @@ pub async fn export_diagnostics(
     }
     check_log_export(&state, include_peer).await?;
     let (tx, rx) = tokio::sync::oneshot::channel();
-    window.dialog().file()
+    window
+        .dialog()
+        .file()
         .set_title(title)
         .set_parent(&window)
-        .set_file_name(if include_peer { "ScreenSwitch-local-and-peer.log" } else { "ScreenSwitch-local.log" })
+        .set_file_name(if include_peer {
+            "ScreenSwitch-local-and-peer.log"
+        } else {
+            "ScreenSwitch-local.log"
+        })
         .add_filter("ScreenSwitch", &["log"])
-        .save_file(move |path| { let _ = tx.send(path); });
+        .save_file(move |path| {
+            let _ = tx.send(path);
+        });
     let Some(path) = rx.await.map_err(|_| "logsExportFailed")? else {
         return Ok(false);
     };
     let path = path.into_path().map_err(|_| "logsExportFailed")?;
     check_log_export(&state, include_peer).await?;
     let peer = if include_peer {
-        Some(crate::peer_services::diagnostics(&state).await.map_err(|_| "logsPeerUnavailable")?)
+        Some(
+            crate::peer_services::diagnostics(&state)
+                .await
+                .map_err(|_| "logsPeerUnavailable")?,
+        )
     } else {
         None
     };
@@ -1034,9 +1099,14 @@ pub async fn export_diagnostics(
     drop(store);
     tokio::task::spawn_blocking(move || {
         let local = crate::diagnostics::snapshot(crate::diagnostics::EXPORT_LIMIT)?;
-        crate::diagnostics::save_export(&path, &local, peer.as_ref().map(|(_, bytes)| bytes.as_slice()))
+        crate::diagnostics::save_export(
+            &path,
+            &local,
+            peer.as_ref().map(|(_, bytes)| bytes.as_slice()),
+        )
     })
-    .await.map_err(|_| "logsExportFailed")?
+    .await
+    .map_err(|_| "logsExportFailed")?
     .map_err(|_| "logsExportFailed")?;
     Ok(true)
 }
@@ -1047,6 +1117,7 @@ pub async fn clear_diagnostics(window: WebviewWindow) -> Result<(), String> {
         return Err("logsClearFailed".into());
     }
     tokio::task::spawn_blocking(crate::diagnostics::clear)
-        .await.map_err(|_| "logsClearFailed")?
+        .await
+        .map_err(|_| "logsClearFailed")?
         .map_err(|_| "logsClearFailed".into())
 }

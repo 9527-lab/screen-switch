@@ -3838,6 +3838,7 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-app-kit",
+ "objc2-foundation",
  "rand_core 0.6.4",
  "rcgen",
  "regex",

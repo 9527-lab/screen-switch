@@ -166,7 +166,10 @@ pub(crate) async fn tray_snapshot(
             Port::from_config(&stored.config),
             stored.peer_binding.as_ref().map(|binding| Peer {
                 name: binding.peer.name.clone(),
-                input: state.lan.peer_input(binding).or_else(|| store.cached_peer_input(binding).cloned()),
+                input: state
+                    .lan
+                    .peer_input(binding)
+                    .or_else(|| store.cached_peer_input(binding).cloned()),
             }),
         )
     };

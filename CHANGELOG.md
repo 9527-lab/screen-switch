@@ -2,6 +2,14 @@
 
 这里记录 ScreenSwitch 各版本的用户可见变更。安装包见 [GitHub Releases](https://github.com/9527-lab/screen-switch/releases)。
 
+## v0.1.4
+
+- 应用内更新后不再丢失 macOS 的辅助功能、输入监控与防火墙授权：本地打包改用稳定的 Apple Development 签名，ScreenSwitch 与内置 Deskflow 使用同一身份。
+- 修复两台电脑休眠唤醒后键鼠路由残留的问题：唤醒后重置切换状态，避免切回时状态不同步。
+- 修复从 macOS 复制文件后无法粘贴到 Windows 桌面的问题（改进资源管理器桌面粘贴目标识别）。
+- macOS 的「鼠标滚轮反向」开关与「键鼠共享」开关左对齐。
+- README 补充显示器 DDC/CI 前置条件与查询方式。
+
 ## v0.1.3
 
 - macOS 键鼠共享新增滚轮反向，默认开启，仅影响 Windows 转发到 Mac 的滚轮，不影响本机鼠标或触控板。移除了 Deskflow 的滚动兼容实验补丁。

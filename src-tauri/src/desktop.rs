@@ -6,9 +6,7 @@ use crate::{
     store::Store,
 };
 use std::sync::Arc;
-use tauri::{
-    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 type Mutex<T> = tokio::sync::Mutex<T>;
 const AUTOSTART_ARG: &str = "--autostart";
@@ -108,6 +106,7 @@ pub fn run() {
                 shortcut: Mutex::default(),
             };
             app.manage(state);
+            crate::system_wake::start(app.handle());
             #[cfg(target_os = "macos")]
             if !autostart {
                 if let Some(permission) = crate::permissions::take_permission_resume(&data_dir) {
@@ -251,7 +250,12 @@ pub(crate) fn show_switch_feedback(app: &AppHandle, result: Result<String, Strin
             show_window(app);
             let _ = app.emit_to("main", "switch-error", error);
         }
-        Ok(warning) if matches!(warning.as_str(), "shareVideoOnly" | "shareVideoOnlyMacPermission" | "shareVideoOnlyHandshake") => {
+        Ok(warning)
+            if matches!(
+                warning.as_str(),
+                "shareVideoOnly" | "shareVideoOnlyMacPermission" | "shareVideoOnlyHandshake"
+            ) =>
+        {
             // Don't steal focus just after switching to the other computer.
             let _ = app.emit_to("main", "switch-warning", warning);
         }

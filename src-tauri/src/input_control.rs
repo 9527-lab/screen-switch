@@ -67,7 +67,9 @@ async fn check_host_firewall(state: &AppState, local_host: bool) -> Result<()> {
     if local_host {
         if let Some(issue) = crate::permissions::deskflow_firewall_issue(state).await {
             tracing::warn!(target: "screenswitch", event = "input_engine_firewall_blocked", ?issue);
-            return Err(anyhow::anyhow!("Deskflow firewall not ready").context(Stage::FirewallPreflight));
+            return Err(
+                anyhow::anyhow!("Deskflow firewall not ready").context(Stage::FirewallPreflight)
+            );
         }
     }
     Ok(())

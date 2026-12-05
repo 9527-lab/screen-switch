@@ -200,7 +200,9 @@ impl Room {
                 id: session.id,
                 peer: session.binding.peer.clone(),
                 incoming: session.commitment.is_some(),
-                can_accept: session.commitment.is_some() && session.peer_salt.is_some() && !session.confirmed,
+                can_accept: session.commitment.is_some()
+                    && session.peer_salt.is_some()
+                    && !session.confirmed,
                 confirmed: session.confirmed,
             })
     }
@@ -210,7 +212,9 @@ impl Room {
         let session = self
             .active
             .as_mut()
-            .filter(|session| session.id == id && session.commitment.is_some() && session.peer_salt.is_some())
+            .filter(|session| {
+                session.id == id && session.commitment.is_some() && session.peer_salt.is_some()
+            })
             .context("配对已失效 / Pairing request is no longer active")?;
         session.confirmed = true;
         Ok(())
@@ -341,7 +345,9 @@ impl Room {
             return None;
         }
         match message.step {
-            Step::Answer { salt } if session.commitment.is_none() && session.peer_salt.is_none() => {
+            Step::Answer { salt }
+                if session.commitment.is_none() && session.peer_salt.is_none() =>
+            {
                 session.peer_salt = Some(salt);
                 session.confirmed = true;
             }

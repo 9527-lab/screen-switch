@@ -239,7 +239,9 @@ impl Platform {
             "显示器标识无效"
         );
         if platform() == "win32" {
-            let value = self.win("get", serde_json::json!({"monitorId": id})).await?;
+            let value = self
+                .win("get", serde_json::json!({"monitorId": id}))
+                .await?;
             return Ok(value.as_u64().and_then(|v| u16::try_from(v).ok()));
         }
         ensure!(platform() == "darwin", "当前系统不支持 DDC/CI");

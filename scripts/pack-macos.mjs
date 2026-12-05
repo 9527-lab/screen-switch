@@ -17,21 +17,23 @@ const localIdentity = () => {
   const result = spawnSync('git', ['config', '--local', '--get', 'screenswitch.macos-signing-identity'], { cwd: root, encoding: 'utf8' })
   return result.status === 0 ? result.stdout.trim() : ''
 }
-const manualApproval = release && !notarize
 const configuredIdentity = process.env.APPLE_SIGNING_IDENTITY?.trim()
-const identity = manualApproval ? '-' : configuredIdentity || (release ? '' : localIdentity())
+const identity = configuredIdentity || localIdentity()
 const { APPLE_ID: appleId, APPLE_PASSWORD: password, APPLE_TEAM_ID: team } = process.env
 if (process.platform !== 'darwin') throw new Error('macOS packaging requires a Mac.')
-if (notarize && (!release || !identity || identity === '-' || !appleId || !password || !team)) {
-  throw new Error('--notarize requires --release, a Developer ID Application identity, APPLE_ID, APPLE_PASSWORD, and APPLE_TEAM_ID.')
+if (!identity || identity === '-') {
+  throw new Error('Set APPLE_SIGNING_IDENTITY or run `git config --local screenswitch.macos-signing-identity <certificate-fingerprint>`. A stable identity is required so macOS privacy and firewall grants survive updates.')
 }
-if (manualApproval) {
-  // Do not let inherited Apple credentials trigger Tauri notarization in this mode.
+if (notarize && (!release || !appleId || !password || !team)) {
+  throw new Error('--notarize requires --release, APPLE_ID, APPLE_PASSWORD, and APPLE_TEAM_ID.')
+}
+if (!notarize) {
+  // Do not let inherited Apple credentials trigger Tauri notarization.
   for (const key of ['APPLE_ID', 'APPLE_PASSWORD', 'APPLE_TEAM_ID', 'APPLE_API_KEY', 'APPLE_API_ISSUER', 'APPLE_API_KEY_PATH']) {
     delete process.env[key]
   }
-  console.log('Building with free ad-hoc signing and no notarization; downloaded apps may require manual approval.')
 }
+console.log(`Signing ScreenSwitch and bundled Deskflow with stable identity: ${identity}`)
 
 function digest(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
@@ -53,9 +55,9 @@ function signEngine() {
     const binary = join(stage, manifest.binary)
     if (manifest.sha256 !== digest(binary)) throw new Error('Prepared Deskflow executable checksum mismatch.')
     function sign(path) {
-      // Ad-hoc code has no Team ID, so do not enable hardened library validation for Qt.
-      exec('/usr/bin/codesign', ['--force', '--sign', identity,
-        ...(identity === '-' ? [] : ['--options', 'runtime']),
+      // Use the same stable identity for the app and its nested runtime so
+      // TCC and the macOS firewall recognize both across in-app updates.
+      exec('/usr/bin/codesign', ['--force', '--sign', identity, '--options', 'runtime',
         notarize ? '--timestamp' : '--timestamp=none', path])
     }
     // macdeployqt lays out Qt as versioned frameworks and Mach-O plug-ins.
@@ -112,9 +114,8 @@ function signEngine() {
   }
 }
 
-if (manualApproval || (identity && identity !== '-')) signEngine()
-else console.warn('Using an ad-hoc ScreenSwitch signature; macOS privacy grants may not survive a rebuild.')
-if (identity) process.env.APPLE_SIGNING_IDENTITY = identity
+signEngine()
+process.env.APPLE_SIGNING_IDENTITY = identity
 exec('pnpm', ['build:tauri', '--bundles', 'app', ...args,
   '--config', JSON.stringify({ bundle: { createUpdaterArtifacts: updater } })])
 if (release) {

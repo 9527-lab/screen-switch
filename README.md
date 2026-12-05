@@ -37,7 +37,13 @@ macOS：解压后把 `ScreenSwitch.app` 移到「应用程序」。首次打开�
 
 - 两台电脑连到同一台显示器，并在同一个可信局域网运行相同版本的 ScreenSwitch。
 - 支持 macOS 14 及以上（Apple Silicon 或 Intel）和 Windows x64。
-- 显示器需要支持 DDC/CI 输入切换；如有 DDC/CI 开关，请先在显示器菜单中开启。
+- **显示器需要支持 DDC/CI 输入切换**：ScreenSwitch 通过 DDC/CI（VESA 显示控制标准）切换显示器输入源。大多数带 DP / HDMI 输入的中端及以上显示器都支持。
+
+### 如何判断显示器是否支持 DDC/CI
+
+1. **看显示器菜单**：打开显示器自带的 OSD 菜单，在「设置 / 系统 / 其他」里找 `DDC/CI` 选项。能找到就说明支持，请把它设为「开 / 启用」。
+2. **查说明书或官网**：在说明书、包装盒或官网规格页里搜 `DDC/CI`。
+3. **在线查型号**：在 [DisplaySpecifications](https://www.displayspecifications.com/) 搜索你的显示器型号，规格页的 Feature 一栏通常会标注 DDC/CI 支持情况。
 
 ## 快速上手
 
@@ -54,10 +60,10 @@ macOS：解压后把 `ScreenSwitch.app` 移到「应用程序」。首次打开�
 
 ## 设备间共享
 
-<img src="assets/readme/zh/sharing.webp" width="100%" alt="设备间共享设置：键鼠共享和剪切板共享分别开启，诊断模式关闭">
+<img src="assets/readme/zh/sharing.webp" width="100%" alt="设备间共享设置：键鼠共享、macOS 鼠标滚轮反向和剪切板共享开启，显示文件粘贴进度提示，诊断模式关闭">
 
 - **键鼠共享**：画面切到哪台电脑，就用手头的键盘和鼠标操作哪台。
-- **剪切板共享**：在一台电脑上复制文字或文件，到另一台电脑按 **⌘V** 或 **Ctrl+V**。如果文件较大，收到下载就绪提示后再按一次粘贴。
+- **剪切板共享**：在一台电脑上复制文字或文件，到另一台电脑按 **⌘V** 或 **Ctrl+V**。文件只在粘贴时传输，接收端会显示进度，并在完成后自动粘贴。
 - 两项功能都可以在 **设置 → 设备间共享** 独立打开或关闭，设置会同步给已绑定的设备。
 - **Mac 鼠标滚轮：**开启键鼠共享后，可在「设置 → 设备共享」修改默认开启的滚轮反向。它只影响 Windows 共享到 Mac 的滚轮，重新切换到 Mac 后生效。
 
@@ -93,7 +99,7 @@ pnpm pack:mac:universal
 
 产物位于 `src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app`。仅修改应用代码时可复用已准备好的运行时。首次构建，或拉取含有引擎源码、补丁、依赖或架构变更的分支后，请先运行 `pnpm prepare:engine:universal`；仅运行 `pnpm pack:mac:universal` 不会重编引擎。仅构建 Apple Silicon 版可运行 `pnpm prepare:engine -- --arch arm64`，再运行 `pnpm pack:mac --target aarch64-apple-darwin`。仅构建 Intel 版时分别使用 `x64` 和 `x86_64-apple-darwin`。
 
-本地反复打包时，在仓库外设置 `APPLE_SIGNING_IDENTITY`，或通过 `git config --local screenswitch.macos-signing-identity <证书指纹>` 指定签名。沿用同一签名身份，并覆盖同一安装位置的 App；使用临时签名则可能每次重编都需要重新授权。发布包默认使用免费的 ad-hoc 签名，不做 Apple 公证；这不影响应用独立验证 GitHub Releases 的更新包签名。
+本地打包必须使用稳定的 macOS 代码签名身份：在仓库外设置 `APPLE_SIGNING_IDENTITY`，或通过 `git config --local screenswitch.macos-signing-identity <证书指纹>` 指定 Keychain 中已有的证书。脚本会让 ScreenSwitch 和内置 Deskflow 使用同一身份；缺少稳定身份时会停止打包。请始终覆盖同一安装位置的 App，后续应用内更新会沿用签名，辅助功能、输入监控和防火墙授权不会因普通升级再次丢失。若从旧的临时签名版本首次迁移，系统仍会要求最后一次重新授权；从稳定签名版本开始，后续更新会保留授权。发布包不做 Apple 公证时，首次从网络下载仍可能需要手动放行；这不影响应用独立验证 GitHub Releases 的更新包签名。
 
 ### Windows x64
 

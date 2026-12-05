@@ -62,7 +62,10 @@ pub(crate) struct SharingRevisions([Option<(u64, uuid::Uuid)>; 2]);
 
 impl SharingRevisions {
     pub(crate) fn authored_by(self, local: uuid::Uuid) -> Option<Self> {
-        let authored = Self(self.0.map(|revision| revision.filter(|&(_, author)| author == local)));
+        let authored = Self(
+            self.0
+                .map(|revision| revision.filter(|&(_, author)| author == local)),
+        );
         (authored != Self::default()).then_some(authored)
     }
 
@@ -73,8 +76,13 @@ impl SharingRevisions {
         other: Self,
         mut values: SharingSettings,
     ) {
-        for (i, setting) in [SharingSetting::Input, SharingSetting::Clipboard].into_iter().enumerate() {
-            if other.0[i] > self.0[i] && other.0[i].is_some_and(|(n, author)| n != 0 && author == peer) {
+        for (i, setting) in [SharingSetting::Input, SharingSetting::Clipboard]
+            .into_iter()
+            .enumerate()
+        {
+            if other.0[i] > self.0[i]
+                && other.0[i].is_some_and(|(n, author)| n != 0 && author == peer)
+            {
                 self.0[i] = other.0[i];
                 *setting.value(settings) = *setting.value(&mut values);
             }
@@ -167,11 +175,21 @@ impl Store {
     }
 
     /// Called only after verifying the signature and consuming a fresh heartbeat challenge.
-    pub(crate) fn cache_verified_peer_input(&mut self, binding: &PeerBinding, input: PeerInput) -> Result<()> {
-        if !self.value.peer_binding.as_ref().is_some_and(|current| current.same_pairing(binding))
-            || self.value.cached_peer_input.as_ref().is_some_and(|cached| {
-                cached.binding.same_pairing(binding) && cached.input == input
-            })
+    pub(crate) fn cache_verified_peer_input(
+        &mut self,
+        binding: &PeerBinding,
+        input: PeerInput,
+    ) -> Result<()> {
+        if !self
+            .value
+            .peer_binding
+            .as_ref()
+            .is_some_and(|current| current.same_pairing(binding))
+            || self
+                .value
+                .cached_peer_input
+                .as_ref()
+                .is_some_and(|cached| cached.binding.same_pairing(binding) && cached.input == input)
         {
             return Ok(());
         }
@@ -199,12 +217,25 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn set_sharing(&mut self, setting: SharingSetting, enabled: bool, device: uuid::Uuid) -> Result<()> {
+    pub(crate) fn set_sharing(
+        &mut self,
+        setting: SharingSetting,
+        enabled: bool,
+        device: uuid::Uuid,
+    ) -> Result<()> {
         let prev = (self.value.sharing, self.value.sharing_revisions);
-        if let Some(i) = setting.sync_index().filter(|_| self.value.peer_binding.is_some()) {
+        if let Some(i) = setting
+            .sync_index()
+            .filter(|_| self.value.peer_binding.is_some())
+        {
             let revision = &mut self.value.sharing_revisions.0[i];
             let version = revision.map_or(0, |(version, _)| version);
-            *revision = Some((version.checked_add(1).context("sharing revision overflow")?, device));
+            *revision = Some((
+                version
+                    .checked_add(1)
+                    .context("sharing revision overflow")?,
+                device,
+            ));
         }
         *setting.value(&mut self.value.sharing) = enabled;
         if let Err(error) = self.save() {
@@ -214,12 +245,27 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn sync_sharing(&mut self, binding: &PeerBinding, values: SharingSettings, revisions: SharingRevisions) -> Result<bool> {
-        if !self.value.peer_binding.as_ref().is_some_and(|current| current.same_pairing(binding)) {
+    pub(crate) fn sync_sharing(
+        &mut self,
+        binding: &PeerBinding,
+        values: SharingSettings,
+        revisions: SharingRevisions,
+    ) -> Result<bool> {
+        if !self
+            .value
+            .peer_binding
+            .as_ref()
+            .is_some_and(|current| current.same_pairing(binding))
+        {
             return Ok(false);
         }
         let prev = (self.value.sharing, self.value.sharing_revisions);
-        self.value.sharing_revisions.merge(&mut self.value.sharing, binding.peer.id, revisions, values);
+        self.value.sharing_revisions.merge(
+            &mut self.value.sharing,
+            binding.peer.id,
+            revisions,
+            values,
+        );
         if self.value.sharing_revisions == prev.1 {
             return Ok(false);
         }
@@ -305,7 +351,10 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ddc::InputProtocol, lan::{LanDevice, Port}};
+    use crate::{
+        ddc::InputProtocol,
+        lan::{LanDevice, Port},
+    };
     use uuid::Uuid;
 
     struct TestStore(PathBuf);
@@ -363,17 +412,23 @@ mod tests {
         let peer = binding(Uuid::new_v4(), Uuid::new_v4());
         assert_eq!(store.cached_peer_input(&peer), None);
         store.value.peer_binding = Some(peer.clone());
-        let configured = PeerInput { port: Some(Port {
-            protocol: InputProtocol::Standard,
-            value: 17,
-            label: Some("Console".into()),
-        }) };
-        store.cache_verified_peer_input(&peer, configured.clone()).unwrap();
+        let configured = PeerInput {
+            port: Some(Port {
+                protocol: InputProtocol::Standard,
+                value: 17,
+                label: Some("Console".into()),
+            }),
+        };
+        store
+            .cache_verified_peer_input(&peer, configured.clone())
+            .unwrap();
 
         let mut reloaded = disk.load();
         assert_eq!(reloaded.cached_peer_input(&peer), Some(&configured));
         let cleared = PeerInput { port: None };
-        reloaded.cache_verified_peer_input(&peer, cleared.clone()).unwrap();
+        reloaded
+            .cache_verified_peer_input(&peer, cleared.clone())
+            .unwrap();
         assert_eq!(disk.load().cached_peer_input(&peer), Some(&cleared));
     }
 
@@ -387,7 +442,9 @@ mod tests {
         other_key.peer.public_key = "b".repeat(64);
         store.value.peer_binding = Some(peer.clone());
         let input = PeerInput { port: None };
-        store.cache_verified_peer_input(&peer, input.clone()).unwrap();
+        store
+            .cache_verified_peer_input(&peer, input.clone())
+            .unwrap();
         assert_eq!(store.cached_peer_input(&repaired), None);
         assert_eq!(store.cached_peer_input(&other_key), None);
         store.save_revocation(peer.clone(), true).unwrap();
@@ -421,17 +478,35 @@ mod tests {
         a.value.peer_binding = Some(a_peer.clone());
         b.value.peer_binding = Some(b_peer.clone());
         a.set_sharing(SharingSetting::Input, false, a_id).unwrap();
-        a.set_sharing(SharingSetting::Diagnostics, true, a_id).unwrap();
-        b.set_sharing(SharingSetting::Clipboard, false, b_id).unwrap();
+        a.set_sharing(SharingSetting::Diagnostics, true, a_id)
+            .unwrap();
+        b.set_sharing(SharingSetting::Clipboard, false, b_id)
+            .unwrap();
         let (mut a, mut b) = (a_disk.load(), b_disk.load());
         let a_input = a.value.sharing_revisions.authored_by(a_id).unwrap();
         let b_clipboard = b.value.sharing_revisions.authored_by(b_id).unwrap();
-        assert!(a.sync_sharing(&a_peer, b.value.sharing, b_clipboard).unwrap());
+        assert!(a
+            .sync_sharing(&a_peer, b.value.sharing, b_clipboard)
+            .unwrap());
         assert!(b.sync_sharing(&b_peer, a.value.sharing, a_input).unwrap());
         assert_eq!(a.value.sharing_revisions.authored_by(a_id), Some(a_input));
         assert!(!b.sync_sharing(&b_peer, a.value.sharing, a_input).unwrap());
-        assert_eq!(b_disk.load().value.sharing, SharingSettings { input: false, clipboard: false, diagnostics: false });
-        assert_eq!(a_disk.load().value.sharing, SharingSettings { input: false, clipboard: false, diagnostics: true });
+        assert_eq!(
+            b_disk.load().value.sharing,
+            SharingSettings {
+                input: false,
+                clipboard: false,
+                diagnostics: false
+            }
+        );
+        assert_eq!(
+            a_disk.load().value.sharing,
+            SharingSettings {
+                input: false,
+                clipboard: false,
+                diagnostics: true
+            }
+        );
     }
 
     #[test]
@@ -441,13 +516,28 @@ mod tests {
         let peer = binding(high, session);
         let mut local = disk.load();
         local.value.peer_binding = Some(peer.clone());
-        local.set_sharing(SharingSetting::Input, false, low).unwrap();
+        local
+            .set_sharing(SharingSetting::Input, false, low)
+            .unwrap();
         let remote = SharingRevisions([Some((1, high)), None]);
-        assert!(!local.sync_sharing(&binding(high, Uuid::new_v4()), SharingSettings::default(), remote).unwrap());
+        assert!(!local
+            .sync_sharing(
+                &binding(high, Uuid::new_v4()),
+                SharingSettings::default(),
+                remote
+            )
+            .unwrap());
         assert!(!local.value.sharing.input);
-        assert!(local.sync_sharing(&peer, SharingSettings::default(), remote).unwrap());
+        assert!(local
+            .sync_sharing(&peer, SharingSettings::default(), remote)
+            .unwrap());
         assert!(local.value.sharing.input);
-        local.set_sharing(SharingSetting::Input, false, low).unwrap();
-        assert_eq!(local.value.sharing_revisions, SharingRevisions([Some((2, low)), None]));
+        local
+            .set_sharing(SharingSetting::Input, false, low)
+            .unwrap();
+        assert_eq!(
+            local.value.sharing_revisions,
+            SharingRevisions([Some((2, low)), None])
+        );
     }
 }

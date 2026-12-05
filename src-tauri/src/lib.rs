@@ -13,6 +13,7 @@ mod peer_services;
 mod permissions;
 pub mod platform;
 pub mod sharing;
-pub mod store;
 mod shortcut;
+pub mod store;
+mod system_wake;
 mod tray;

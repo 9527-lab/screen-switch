@@ -344,12 +344,7 @@ pub(super) fn engine_firewall(path: &Path) -> Status {
     check(path).unwrap_or(Status::Unknown)
 }
 
-fn app_firewall_status(
-    mgr: &INetFwMgr,
-    path: &Path,
-    input: bool,
-    services: bool,
-) -> Status {
+fn app_firewall_status(mgr: &INetFwMgr, path: &Path, input: bool, services: bool) -> Status {
     combine(
         app_rules(input, services)
             .iter()
@@ -392,10 +387,7 @@ mod tests {
                 .map(|rule| (rule.protocol_name(), rule.port_list()))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(
-            describe(app_rules(false, false)),
-            [("UDP", "48219".into())]
-        );
+        assert_eq!(describe(app_rules(false, false)), [("UDP", "48219".into())]);
         assert_eq!(
             describe(app_rules(false, true)),
             [("UDP", "48219".into()), ("TCP", "48221".into())]

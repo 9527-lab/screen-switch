@@ -37,7 +37,13 @@ On macOS, unzip the download and move `ScreenSwitch.app` to Applications. If mac
 
 - Connect two computers to the same monitor and run the same ScreenSwitch version on a trusted LAN.
 - Supports macOS 14 and later (Apple Silicon or Intel) and Windows x64.
-- Your monitor must support DDC/CI input switching. Enable DDC/CI in the monitor menu if it has a setting for it.
+- **Your monitor must support DDC/CI input switching.** ScreenSwitch changes the monitor input through DDC/CI, a VESA display-control standard supported by most mid-range and higher monitors with DP/HDMI inputs.
+
+### Check DDC/CI support
+
+1. **Check the on-screen menu:** open the monitor OSD and look for `DDC/CI` under Setup, System, or Others. If you see it, the monitor supports it — set it to On/Enabled.
+2. **Check the manual or product page:** search for `DDC/CI` in the manual, the box, or the official specs.
+3. **Look up your model online:** search [DisplaySpecifications](https://www.displayspecifications.com/) for your monitor model; the Features section usually lists DDC/CI support.
 
 ## Get started
 
@@ -54,10 +60,10 @@ After pairing, both computers are visible at a glance.
 
 ## Device sharing
 
-<img src="assets/readme/en/sharing.webp" width="100%" alt="Device sharing settings: keyboard and mouse sharing on, clipboard sharing on, diagnostics off">
+<img src="assets/readme/en/sharing.webp" width="100%" alt="Device sharing settings: keyboard and mouse sharing, reverse mouse wheel on macOS and clipboard sharing enabled, with file transfer guidance and diagnostics off">
 
 - **Keyboard and mouse:** Keep using the same keyboard and mouse after switching computers.
-- **Clipboard:** Copy text or files on one computer and press **⌘V** or **Ctrl+V** on the other. If a large file needs time to download, paste again when prompted.
+- **Clipboard:** Copy text or files on one computer and press **⌘V** or **Ctrl+V** on the other. Files transfer only when pasted, progress appears on the receiving computer, and the paste completes automatically.
 - Toggle either feature under **Settings → Device sharing**. Changes sync to the paired computer.
 - **Mac mouse wheel:** Reversal is on by default and can be changed under **Settings → Device sharing** when keyboard and mouse sharing is enabled. It only affects wheel input from Windows to Mac and takes effect the next time you switch back to the Mac.
 
@@ -93,7 +99,7 @@ pnpm pack:mac:universal
 
 Output: `src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app`. Run `pnpm prepare:engine:universal` on a fresh checkout and after pulling changes to engine sources, patches, dependencies, or architectures. `pnpm pack:mac:universal` alone does not rebuild the engine. For an Apple Silicon-only build, use `pnpm prepare:engine -- --arch arm64` followed by `pnpm pack:mac --target aarch64-apple-darwin`. Use `x64` and `x86_64-apple-darwin` respectively for Intel-only builds.
 
-For repeat local builds, set `APPLE_SIGNING_IDENTITY` outside the repository or configure `git config --local screenswitch.macos-signing-identity <certificate-fingerprint>`. Reuse the same signing identity for stable upgrades; ad-hoc signatures may require reauthorizing permissions after each rebuild. Replace the app at the same installed path rather than alternating between copies. Release builds default to free ad-hoc signing without Apple notarization. The app still independently verifies the signature of each update from GitHub Releases.
+macOS packaging requires a stable code-signing identity: set `APPLE_SIGNING_IDENTITY` outside the repository or configure `git config --local screenswitch.macos-signing-identity <certificate-fingerprint>` with an existing Keychain certificate. The script signs both ScreenSwitch and bundled Deskflow with that identity and stops if no stable identity is available. Always replace the app at the same installed path; in-app updates then keep Accessibility, Input Monitoring, and firewall grants across ordinary upgrades. The first migration from an older ad-hoc build may still require one final reauthorization. Without Apple notarization, the first download from the internet may also require manual approval; this does not affect the app's independent verification of GitHub Releases update signatures.
 
 ### Windows x64
 

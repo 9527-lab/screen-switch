@@ -660,8 +660,15 @@ impl Lan {
                 destinations.push(address);
             }
         }
-        self.await_ready(&socket, &destinations, binding, transition, side, share_input)
-            .await
+        self.await_ready(
+            &socket,
+            &destinations,
+            binding,
+            transition,
+            side,
+            share_input,
+        )
+        .await
     }
 
     async fn await_ready(
@@ -675,7 +682,13 @@ impl Lan {
     ) -> Option<(SocketAddr, Notice)> {
         let probe = self
             .signed_notice_with_input(
-                binding, transition, Phase::Probe, side, None, share_input, None,
+                binding,
+                transition,
+                Phase::Probe,
+                side,
+                None,
+                share_input,
+                None,
             )
             .ok()?;
         let timeout = if share_input && side == Side::Local {
@@ -1156,10 +1169,17 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         .await
                     }
                     Action::Pong => {
-                        let Some(input) = message.input else { continue; };
+                        let Some(input) = message.input else {
+                            continue;
+                        };
                         let changed = {
                             let mut store = state.store.lock().await;
-                            if !store.value.peer_binding.as_ref().is_some_and(|b| b.same_pairing(&binding)) {
+                            if !store
+                                .value
+                                .peer_binding
+                                .as_ref()
+                                .is_some_and(|b| b.same_pairing(&binding))
+                            {
                                 continue;
                             }
                             let Some(changed) = lan.presence.lock().unwrap().pong(
@@ -1182,10 +1202,18 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                             #[cfg(target_os = "macos")]
                             crate::tray::invalidate_peer_input(&app);
                         }
-                        if let (Some(values), Some(revisions)) = (message.settings, message.revisions) {
+                        if let (Some(values), Some(revisions)) =
+                            (message.settings, message.revisions)
+                        {
                             let app = app.clone();
                             tauri::async_runtime::spawn(async move {
-                                commands::sync_peer_sharing(&app.state::<AppState>(), &binding, values, revisions).await;
+                                commands::sync_peer_sharing(
+                                    &app.state::<AppState>(),
+                                    &binding,
+                                    values,
+                                    revisions,
+                                )
+                                .await;
                             });
                         }
                     }
@@ -1235,8 +1263,10 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         // signed extension they cannot verify. On Side::Local
                         // the responder is the one that will host Deskflow.
                         #[cfg(windows)]
-                        let deskflow_firewall = if notice.share_input && share_input
-                            && notice.side == Side::Local && port.is_some()
+                        let deskflow_firewall = if notice.share_input
+                            && share_input
+                            && notice.side == Side::Local
+                            && port.is_some()
                         {
                             crate::permissions::deskflow_firewall_issue(&state).await
                         } else {
@@ -1484,7 +1514,10 @@ mod tests {
     fn legacy_pairings_agree_on_overlay_order_without_rebinding() {
         let (a, b, ab, ba) = pair();
         assert!(ab.initiator.is_none() && ba.initiator.is_none());
-        assert_ne!(ab.local_is_left(a.local().id), ba.local_is_left(b.local().id));
+        assert_ne!(
+            ab.local_is_left(a.local().id),
+            ba.local_is_left(b.local().id)
+        );
     }
 
     #[test]
@@ -1595,17 +1628,35 @@ mod tests {
         use crate::permissions::DeskflowFirewallIssue as Firewall;
         let (a, b, a_binding, b_binding) = pair();
         let transition = Uuid::new_v4();
-        let packet = b.signed_notice_with_input(
-            &b_binding, transition, Phase::Ready, Side::Local, None, true,
-            Some(Firewall::PrivateNetworkRequired),
-        ).unwrap();
-        let Packet::Notice { mut notice, signature } = read_packet(&packet).unwrap() else {
+        let packet = b
+            .signed_notice_with_input(
+                &b_binding,
+                transition,
+                Phase::Ready,
+                Side::Local,
+                None,
+                true,
+                Some(Firewall::PrivateNetworkRequired),
+            )
+            .unwrap();
+        let Packet::Notice {
+            mut notice,
+            signature,
+        } = read_packet(&packet).unwrap()
+        else {
             panic!("missing readiness response");
         };
-        assert_eq!(notice.deskflow_firewall, Some(Firewall::PrivateNetworkRequired));
-        notice.verify(a.local().id, &a_binding, &signature, now_ms()).unwrap();
+        assert_eq!(
+            notice.deskflow_firewall,
+            Some(Firewall::PrivateNetworkRequired)
+        );
+        notice
+            .verify(a.local().id, &a_binding, &signature, now_ms())
+            .unwrap();
         notice.deskflow_firewall = None;
-        assert!(notice.verify(a.local().id, &a_binding, &signature, now_ms()).is_err());
+        assert!(notice
+            .verify(a.local().id, &a_binding, &signature, now_ms())
+            .is_err());
     }
 
     #[tokio::test]

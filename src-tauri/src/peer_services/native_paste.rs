@@ -4,13 +4,23 @@
 use super::{shortcut, PasteIntent};
 use tauri::AppHandle;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Target(usize);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Target {
+    window: usize,
+    desktop: bool,
+}
+
+impl Target {
+    fn matches(self, current: Self) -> bool {
+        // Windows Explorer may host the desktop in either Progman or WorkerW.
+        // Treat both as the same paste destination while still rejecting a
+        // switch from a folder to the desktop (or to another folder).
+        self == current || (self.desktop && current.desktop)
+    }
+}
 
 pub(super) fn replay(intent: &PasteIntent) -> bool {
-    // Don't inject an old Paste after a long transfer. The real file list
-    // is already on the clipboard for a second Paste.
-    intent.requested.elapsed() <= std::time::Duration::from_secs(2) && os::replay(intent.target)
+    os::replay(intent.target)
 }
 
 pub(super) use os::{set_enabled, stamp};
@@ -59,8 +69,10 @@ mod os {
 
     fn finder() -> Option<Target> {
         let active = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-        (active.bundleIdentifier()?.to_string() == "com.apple.finder")
-            .then(|| Target(active.processIdentifier() as usize))
+        (active.bundleIdentifier()?.to_string() == "com.apple.finder").then(|| Target {
+            window: active.processIdentifier() as usize,
+            desktop: false,
+        })
     }
 
     pub(in super::super) fn set_enabled(app: &AppHandle, enabled: bool) -> bool {
@@ -115,7 +127,7 @@ mod os {
     }
 
     pub(super) fn replay(target: Target) -> bool {
-        if finder() != Some(target) {
+        if !finder().is_some_and(|current| target.matches(current)) {
             return false;
         }
         let Ok(source) = CGEventSource::new(CGEventSourceStateID::Private) else {
@@ -130,7 +142,7 @@ mod os {
         for event in [down, up] {
             event.set_flags(COMMAND);
             event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, REPLAY);
-            event.post_to_pid(target.0 as i32);
+            event.post_to_pid(target.window as i32);
         }
         true
     }
@@ -182,8 +194,17 @@ mod os {
             return None;
         }
         let name = String::from_utf16_lossy(&class[..len as usize]);
-        matches!(name.as_str(), "CabinetWClass" | "ExploreWClass")
-            .then_some(Target(window as usize))
+        match name.as_str() {
+            "CabinetWClass" | "ExploreWClass" => Some(Target {
+                window: window as usize,
+                desktop: false,
+            }),
+            "Progman" | "WorkerW" => Some(Target {
+                window: window as usize,
+                desktop: true,
+            }),
+            _ => None,
+        }
     }
 
     fn held(key: u16) -> bool {
@@ -252,7 +273,7 @@ mod os {
     }
 
     pub(super) fn replay(target: Target) -> bool {
-        if explorer() != Some(target) || other_modifiers() {
+        if !explorer().is_some_and(|current| target.matches(current)) || other_modifiers() {
             return false;
         }
         let key = |w_vk, release| INPUT {
@@ -293,5 +314,28 @@ mod os {
     }
     pub(super) fn replay(_: Target) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Target;
+
+    fn target(window: usize, desktop: bool) -> Target {
+        Target { window, desktop }
+    }
+
+    #[test]
+    fn target_matches_same_window_or_windows_desktop() {
+        let folder = target(10, false);
+        let other_folder = target(11, false);
+        let desktop = target(20, true);
+        let other_desktop = target(21, true);
+
+        assert!(folder.matches(folder));
+        assert!(!folder.matches(other_folder));
+        assert!(!folder.matches(desktop));
+        assert!(desktop.matches(other_desktop));
+        assert!(!desktop.matches(folder));
     }
 }

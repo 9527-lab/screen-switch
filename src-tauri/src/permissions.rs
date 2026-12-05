@@ -7,7 +7,10 @@ use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 #[cfg(any(windows, target_os = "macos"))]
 use std::path::PathBuf;
-use std::{collections::HashMap, sync::{LazyLock, Mutex}};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+};
 use tauri::{Manager, State, WebviewWindow};
 use tokio::process::Command;
 
@@ -114,7 +117,9 @@ struct ObservedChecks {
 
 fn record_checks(checks: &[Check], check_network: bool) {
     static OBSERVED: LazyLock<Mutex<ObservedChecks>> = LazyLock::new(Default::default);
-    let Some(session) = crate::diagnostics::session() else { return; };
+    let Some(session) = crate::diagnostics::session() else {
+        return;
+    };
     let mut observed = OBSERVED.lock().unwrap();
     if observed.session != session {
         observed.statuses.clear();
@@ -122,7 +127,9 @@ fn record_checks(checks: &[Check], check_network: bool) {
     }
     for Check { id, status } in checks {
         // The cheap poll doesn't actually check the macOS network permission.
-        if *id == Permission::LocalNetwork && !check_network { continue; }
+        if *id == Permission::LocalNetwork && !check_network {
+            continue;
+        }
         if observed.statuses.insert(*id, *status) != Some(*status) {
             tracing::info!(target: "screenswitch", event = "permission_status", permission = ?id, ?status);
         }
@@ -234,7 +241,10 @@ pub async fn guide_mac_permission(
     #[cfg(target_os = "macos")]
     {
         tracing::info!(target: "screenswitch", event = "permission_guide_requested", ?permission);
-        let result = if matches!(permission, Permission::AppFirewall | Permission::DeskflowFirewall) {
+        let result = if matches!(
+            permission,
+            Permission::AppFirewall | Permission::DeskflowFirewall
+        ) {
             mac_firewall::guide(&state, permission, &locale).await
         } else {
             mac::guide(window, &state, permission, &locale).await
@@ -337,10 +347,14 @@ async fn launch(command: &mut Command) -> Result<()> {
 async fn open_settings(permission: Permission) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        if matches!(permission, Permission::AppFirewall | Permission::DeskflowFirewall) {
-            return launch(Command::new("/usr/bin/open").arg(
-                "x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall",
-            ))
+        if matches!(
+            permission,
+            Permission::AppFirewall | Permission::DeskflowFirewall
+        ) {
+            return launch(
+                Command::new("/usr/bin/open")
+                    .arg("x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall"),
+            )
             .await;
         }
         let pane = match permission {

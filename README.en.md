@@ -58,6 +58,8 @@ Can't find your other computer or get sharing to work? [See the usage and troubl
 
 Install [Rust](https://rustup.rs/) stable, [Node.js](https://nodejs.org/) 22.13 or later, and [pnpm](https://pnpm.io/) 11.8 or later (the repository pins the package manager). Run `pnpm install --frozen-lockfile` in the project root.
 
+On macOS and Windows, engine preparation downloads and verifies a pinned Deskflow source revision, applies [`scripts/patch-engine.mjs`](scripts/patch-engine.mjs) to a build copy, and compiles the engine bundled with ScreenSwitch. There is no need to install Deskflow, apply patches manually, or modify any other apps.
+
 ### macOS
 
 Install Xcode with Swift 6.2 or later, CMake, Ninja, and Qt **6.8.3** for macOS. Put the Qt SDK's `bin` directory on `PATH` so `qmake -query QT_VERSION` returns `6.8.3`.
@@ -68,7 +70,7 @@ pnpm prepare:engine:universal  # Deskflow and DDC helpers for both architectures
 pnpm pack:mac:universal
 ```
 
-Output: `src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app`. Re-run the preparation step if engine sources, patches, dependencies, or architectures change. For an Apple Silicon-only build, use `pnpm prepare:engine -- --arch arm64` followed by `pnpm pack:mac --target aarch64-apple-darwin`. Use `x64` and `x86_64-apple-darwin` respectively for Intel-only builds.
+Output: `src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app`. Run `pnpm prepare:engine:universal` on a fresh checkout and after pulling changes to engine sources, patches, dependencies, or architectures. `pnpm pack:mac:universal` alone does not rebuild the engine. For an Apple Silicon-only build, use `pnpm prepare:engine -- --arch arm64` followed by `pnpm pack:mac --target aarch64-apple-darwin`. Use `x64` and `x86_64-apple-darwin` respectively for Intel-only builds.
 
 For repeat local builds, set `APPLE_SIGNING_IDENTITY` outside the repository or configure `git config --local screenswitch.macos-signing-identity <certificate-fingerprint>`. Reuse the same signing identity for stable upgrades; ad-hoc signatures may require reauthorizing permissions after each rebuild. Replace the app at the same installed path rather than alternating between copies. For public macOS builds use a Developer ID Application certificate, set `APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID`, `APPLE_ID`, and `APPLE_PASSWORD` outside the repository, and run `pnpm pack:mac:release` to sign and notarize.
 
@@ -80,6 +82,8 @@ Open an x64 Visual Studio Developer PowerShell with MSVC, CMake, Ninja, and Stra
 rustup target add x86_64-pc-windows-msvc
 pnpm pack:win
 ```
+
+`pnpm pack:win` already prepares the engine, so no separate command is needed. The macOS scroll compatibility patch only affects macOS.
 
 Output: `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe`. The installer includes the native engine and frontend; no development server is needed.
 

@@ -307,6 +307,52 @@ void OSXComputer::refreshDdcReceiverShape(bool notify)
     '  delete[] displays;\n  // We want to notify the peer computer',
     '  delete[] displays;\n  refreshDdcReceiverShape(false);\n  // We want to notify the peer computer',
   )
+  // The receiver only observes pointer activity to restore its cursor. A
+  // read-only tap cannot hold up native scroll processing or other modifiers.
+  edit(
+    'src/lib/platform/OSXComputer.mm',
+    `    m_eventTapPort = CGEventTapCreate(
+        kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, kCGEventMaskForAllEvents,
+        handleCGInputEventSecondary, this
+    );`,
+    `    constexpr CGEventMask pointerActivity = CGEventMaskBit(kCGEventMouseMoved) |
+        CGEventMaskBit(kCGEventLeftMouseDragged) | CGEventMaskBit(kCGEventRightMouseDragged) |
+        CGEventMaskBit(kCGEventOtherMouseDragged) | CGEventMaskBit(kCGEventLeftMouseDown) |
+        CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown) |
+        CGEventMaskBit(kCGEventScrollWheel);
+    m_eventTapPort = CGEventTapCreate(
+        kCGHIDEventTap, kCGTailAppendEventTap, kCGEventTapOptionListenOnly, pointerActivity,
+        handleCGInputEventSecondary, this
+    );`,
+  )
+  edit(
+    'src/lib/platform/OSXComputer.mm',
+    `  case kCGEventScrollWheel:
+    computer->onMouseWheel(
+        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2)),
+        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1))
+    );
+    break;`,
+    `  case kCGEventScrollWheel:
+    // On the local route, preserve the original event for macOS and tools
+    // such as Mos or Scroll Reverser. Only the remote route owns the wheel.
+    if (computer->m_isOnComputer) return event;
+    computer->onMouseWheel(
+        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2)),
+        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1))
+    );
+    return nullptr;`,
+  )
+  edit(
+    'src/lib/platform/OSXComputer.mm',
+    '    CGEventRef scrollEvent = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitLine, 2, delta.y, delta.x);',
+    `    // Do not suppress real hardware input when posting a remote wheel tick.
+    CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    if (source) CGEventSourceSetLocalEventsSuppressionInterval(source, 0.0);
+    CGEventRef scrollEvent = CGEventCreateScrollWheelEvent(source, kCGScrollEventUnitLine, 2, delta.y, delta.x);
+    if (source) CFRelease(source);
+    if (!scrollEvent) return;`,
+  )
   for (const [method, hidden] of [
     ['showCursor', false],
     ['hideCursor', true],

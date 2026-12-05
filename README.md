@@ -58,6 +58,8 @@ Mac 写代码，Windows 跑游戏或测试？把它们接到同一台显示器�
 
 安装稳定版 [Rust](https://rustup.rs/)、[Node.js](https://nodejs.org/) 22.13 或以上、[pnpm](https://pnpm.io/) 11.8 或以上（仓库锁定了包管理器版本）。在项目根目录运行 `pnpm install --frozen-lockfile`。
 
+在 macOS 和 Windows 上，引擎准备步骤会下载并校验固定版本的 Deskflow 源码，对构建目录中的副本自动应用 [`scripts/patch-engine.mjs`](scripts/patch-engine.mjs)，再编译随 ScreenSwitch 打包的引擎。无需安装 Deskflow、手动应用补丁或修改其他应用。
+
 ### macOS
 
 安装带 Swift 6.2 或以上版本的 Xcode、CMake、Ninja 和 Qt **6.8.3** macOS SDK。将 Qt SDK 的 `bin` 目录加入 `PATH`，确保 `qmake -query QT_VERSION` 返回 `6.8.3`。
@@ -68,7 +70,7 @@ pnpm prepare:engine:universal  # 准备双架构的 Deskflow 和 DDC 辅助程�
 pnpm pack:mac:universal
 ```
 
-产物位于 `src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app`。仅修改应用代码时可复用已准备好的运行时；引擎源码、补丁、依赖或架构有变化时请重新准备。仅构建 Apple Silicon 版可运行 `pnpm prepare:engine -- --arch arm64`，再运行 `pnpm pack:mac --target aarch64-apple-darwin`。仅构建 Intel 版时分别使用 `x64` 和 `x86_64-apple-darwin`。
+产物位于 `src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app`。仅修改应用代码时可复用已准备好的运行时。首次构建，或拉取含有引擎源码、补丁、依赖或架构变更的分支后，请先运行 `pnpm prepare:engine:universal`；仅运行 `pnpm pack:mac:universal` 不会重编引擎。仅构建 Apple Silicon 版可运行 `pnpm prepare:engine -- --arch arm64`，再运行 `pnpm pack:mac --target aarch64-apple-darwin`。仅构建 Intel 版时分别使用 `x64` 和 `x86_64-apple-darwin`。
 
 本地反复打包时，在仓库外设置 `APPLE_SIGNING_IDENTITY`，或通过 `git config --local screenswitch.macos-signing-identity <证书指纹>` 指定签名。沿用同一签名身份，并覆盖同一安装位置的 App；使用临时签名则可能每次重编都需要重新授权。公开分发时使用 Developer ID Application 证书，在仓库外配置 `APPLE_SIGNING_IDENTITY`、`APPLE_TEAM_ID`、`APPLE_ID` 和 `APPLE_PASSWORD`，再运行 `pnpm pack:mac:release` 完成签名与公证。
 
@@ -80,6 +82,8 @@ pnpm pack:mac:universal
 rustup target add x86_64-pc-windows-msvc
 pnpm pack:win
 ```
+
+`pnpm pack:win` 已包含引擎准备步骤，无需单独运行。macOS 滚轮兼容补丁只在 macOS 上生效。
 
 安装包位于 `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe`，已内置原生引擎和前端，无需启动开发服务器。
 

@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "url": "index.html?view=settings",
         "visible": false,
         "transparent": true,
         "title": "ScreenSwitch",

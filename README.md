@@ -8,7 +8,7 @@ Mac 写代码，Windows 跑游戏或测试？把它们接到同一台显示器�
 
 [查看安装包](https://github.com/9527-lab/deskflow/releases) · [快速上手](#快速上手) · [从源码构建](#从源码构建)
 
-<img src="docs/media/switch.gif" width="100%" alt="屏幕切换演示：高亮从左侧 MacBook 移到右侧 Windows PC">
+<img src="assets/readme/zh/switch.gif" width="100%" alt="屏幕切换演示：高亮从左侧 MacBook 移到右侧 Windows PC">
 
 ## 为什么用 ScreenSwitch？
 
@@ -34,15 +34,15 @@ Mac 写代码，Windows 跑游戏或测试？把它们接到同一台显示器�
 3. 两端选择同一台显示器，各自保存**本机接的端口**。例如 Mac 选 DP 1，Windows 选 HDMI 1。也可以选**自定义…**添加自己的输入源和名称。
 4. 按 **Ctrl + Shift + →** 或点击设备图标切换。屏幕上的动画会标出要切到哪台电脑。
 
-<img src="docs/media/lan-discovery.webp" width="100%" alt="局域网设备自动发现：左侧是本机 MacBook 和雷达波纹，右侧是发现的 Windows PC">
+<img src="assets/readme/zh/lan-discovery.gif" width="100%" alt="局域网发现动图：MacBook 周围的雷达波纹不断扩散，随后出现 Windows PC">
 
 绑定后，已连接的两台电脑一目了然。
 
-<img src="docs/media/lan-overview.webp" width="100%" alt="绑定后的 ScreenSwitch 输入切换页：本机输入选择 DP 1，绿色连接线和在线状态标记已绑定的 Windows PC">
+<img src="assets/readme/zh/lan-overview.webp" width="100%" alt="绑定后的 ScreenSwitch 输入切换页：本机输入选择 DP 1，绿色连接线和在线状态标记已绑定的 Windows PC">
 
 ## 设备间共享
 
-<img src="docs/media/sharing.webp" width="100%" alt="设备间共享设置：键鼠共享和剪切板共享分别开启，诊断模式关闭">
+<img src="assets/readme/zh/sharing.webp" width="100%" alt="设备间共享设置：键鼠共享和剪切板共享分别开启，诊断模式关闭">
 
 - **键鼠共享**：画面切到哪台电脑，就用手头的键盘和鼠标操作哪台。
 - **剪切板共享**：在一台电脑上复制文字或文件，到另一台电脑按 **⌘V** 或 **Ctrl+V**。如果文件较大，收到下载就绪提示后再按一次粘贴。
@@ -53,8 +53,6 @@ Mac 写代码，Windows 跑游戏或测试？把它们接到同一台显示器�
 在侧栏打开 **权限与安全**，按引导完成待授权项目。macOS 授权完成后，引导会自动收起；若系统要求重新打开应用，会回到权限页。
 
 Windows 上，切屏前在 **权限与安全 → Deskflow 防火墙** 点击 **授权**。内置 Deskflow 会短暂监听，尝试让 Windows 弹出 **允许访问**；此时不会切屏，也不会启动键鼠共享会话。是否弹窗由 Windows 决定；关闭后可能不会再弹。若未检测到授权，点击 **打开 Windows 防火墙设置**，在系统的「允许应用通过防火墙」里为内置 Deskflow 勾选当前使用的网络类型。如果列表中没有 Deskflow，可浏览到 `%APPDATA%\com.screenswitch.desktop\input-engine\runtime-windows\runtime\deskflow-core.exe`。无需更改网络类型，正常升级也会保留已授权的程序路径。
-
-找不到设备或共享没生效？[查看使用与排障指南](docs/usage.md#简体中文)。
 
 ## 从源码构建
 

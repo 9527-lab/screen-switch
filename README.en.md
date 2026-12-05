@@ -8,7 +8,7 @@ Code on your Mac and test or play on Windows? Connect both computers to the same
 
 [Downloads](https://github.com/9527-lab/deskflow/releases) · [Get started](#get-started) · [Build from source](#build-from-source)
 
-<img src="docs/media/switch.gif" width="100%" alt="Switching demo: the highlight moves from the MacBook on the left to the Windows PC on the right">
+<img src="assets/readme/en/switch.gif" width="100%" alt="Switching demo: the highlight moves from the MacBook on the left to the Windows PC on the right">
 
 ## Why ScreenSwitch?
 
@@ -34,15 +34,15 @@ Check [GitHub Releases](https://github.com/9527-lab/deskflow/releases) for a uni
 3. Select the same monitor on both computers and save **the port each computer is plugged into**. For example, DP 1 on the Mac and HDMI 1 on Windows. Use **Custom…** to add your own input and name.
 4. Press **Ctrl + Shift + →** or click a device to switch. The on-screen animation highlights the destination.
 
-<img src="docs/media/lan-discovery.webp" width="100%" alt="LAN discovery: radar rings around the local MacBook on the left and the discovered Windows PC on the right">
+<img src="assets/readme/en/lan-discovery.gif" width="100%" alt="LAN discovery animation: radar rings pulse around the MacBook before the Windows PC appears">
 
 After pairing, both computers are visible at a glance.
 
-<img src="docs/media/lan-overview.webp" width="100%" alt="ScreenSwitch after pairing: DP 1 selected as the local input, with a green link and online indicator for the bound Windows PC">
+<img src="assets/readme/en/lan-overview.webp" width="100%" alt="ScreenSwitch after pairing: DP 1 selected as the local input, with a green link and online indicator for the bound Windows PC">
 
 ## Device sharing
 
-<img src="docs/media/sharing.webp" width="100%" alt="Device sharing settings: keyboard and mouse sharing on, clipboard sharing on, diagnostics off">
+<img src="assets/readme/en/sharing.webp" width="100%" alt="Device sharing settings: keyboard and mouse sharing on, clipboard sharing on, diagnostics off">
 
 - **Keyboard and mouse:** Keep using the same keyboard and mouse after switching computers.
 - **Clipboard:** Copy text or files on one computer and press **⌘V** or **Ctrl+V** on the other. If a large file needs time to download, paste again when prompted.
@@ -53,8 +53,6 @@ After pairing, both computers are visible at a glance.
 Open **Permissions & Security** in the sidebar and follow the prompts. On macOS, the guide closes once permission takes effect and takes you back to the permissions page if the system asks you to reopen the app.
 
 On Windows, before switching displays, select **Authorize** under **Permissions & Security → Deskflow firewall**. The bundled Deskflow briefly listens so Windows can show **Allow access**, without switching displays or starting an input-sharing session. Windows decides whether to show the prompt and may not show it again after dismissal. If access is not confirmed, choose **Open Windows Firewall settings** and use “Allow an app through Windows Firewall” to allow the bundled Deskflow for the network type you are using. If it is not listed, browse to `%APPDATA%\com.screenswitch.desktop\input-engine\runtime-windows\runtime\deskflow-core.exe`. You do not need to change your network type, and normal upgrades keep the authorized executable path.
-
-Can't find your other computer or get sharing to work? [See the usage and troubleshooting guide](docs/usage.md#english).
 
 ## Build from source
 

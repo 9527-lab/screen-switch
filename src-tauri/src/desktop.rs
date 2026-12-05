@@ -13,20 +13,21 @@ use tauri::{
 };
 
 type Mutex<T> = tokio::sync::Mutex<T>;
+const AUTOSTART_ARG: &str = "--autostart";
 
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             // A second launch (for example double-clicking in Finder) should
             // surface the settings window, unless it is an autostart relaunch.
-            if !args.iter().any(|argument| argument == "--autostart") {
-                show_window(app);
+            if !args.iter().skip(1).any(|argument| argument == AUTOSTART_ARG) {
+                open_settings(app);
             }
         }))
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .app_name("ScreenSwitch")
-                .arg("--autostart")
+                .arg(AUTOSTART_ARG)
                 .build(),
         )
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -95,15 +96,13 @@ pub fn run() {
                 shortcut_registered: Arc::new(AtomicBool::new(false)),
             };
             app.manage(state);
+            let autostart = std::env::args_os().skip(1).any(|arg| arg == AUTOSTART_ARG);
             #[cfg(target_os = "macos")]
-            let resume_permission = if std::env::args_os().any(|arg| arg == "--autostart") {
-                false
-            } else if let Some(permission) = crate::permissions::take_permission_resume(&data_dir) {
-                app.manage(crate::permissions::PermissionResume(permission));
-                true
-            } else {
-                false
-            };
+            if !autostart {
+                if let Some(permission) = crate::permissions::take_permission_resume(&data_dir) {
+                    app.manage(crate::permissions::PermissionResume(permission));
+                }
+            }
 
             // Native background material (frosted glass) behind the webview.
             if let Some(window) = app.get_webview_window("main") {
@@ -201,10 +200,9 @@ pub fn run() {
                 });
             }
 
-            // macOS may relaunch us after the user enables a privacy permission.
-            // Ordinary launches still stay in the tray.
-            #[cfg(target_os = "macos")]
-            if resume_permission {
+            // Explicit launches open settings, including macOS permission
+            // relaunches. Only a login launch stays in the tray.
+            if !autostart {
                 let handle = app.handle().clone();
                 app.run_on_main_thread(move || show_window(&handle))?;
             }
@@ -234,7 +232,7 @@ pub fn run() {
 
     app.run(|_app, event| match event {
         #[cfg(target_os = "macos")]
-        tauri::RunEvent::Reopen { .. } => show_window(_app),
+        tauri::RunEvent::Reopen { .. } => open_settings(_app),
         _ => {}
     });
 }
@@ -292,6 +290,11 @@ fn show_window(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+fn open_settings(app: &AppHandle) {
+    let _ = app.emit_to("main", "open-settings", ());
+    show_window(app);
 }
 
 fn hide_to_tray(app: &AppHandle) {

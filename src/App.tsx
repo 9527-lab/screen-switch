@@ -78,6 +78,16 @@ export default function App() {
     }).catch(() => undefined);
     return () => { active = false; };
   }, []);
+  useEffect(() => {
+    let active = true;
+    const subscription = listen("open-settings", () => {
+      if (active) setView("settings");
+    }, { target: "main" });
+    return () => {
+      active = false;
+      void subscription.then((unlisten) => unlisten()).catch(() => undefined);
+    };
+  }, []);
   const [displayId, setDisplayId] = useState("");
   const [identity, setIdentity] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState("");

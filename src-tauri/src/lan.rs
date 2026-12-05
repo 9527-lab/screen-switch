@@ -31,6 +31,7 @@ const BROADCAST: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::BROADCAST, PORT);
 const MAX_PACKET: usize = 1536;
 const FRESH_MS: u64 = 15_000;
 const READY_TIMEOUT: Duration = Duration::from_millis(280);
+const WAKE_TIMEOUT: Duration = Duration::from_millis(2400);
 const READY_WITH_FIREWALL_TIMEOUT: Duration = Duration::from_millis(1100);
 const DISCOVERABLE_FOR: Duration = Duration::from_secs(5);
 const BEACON_INTERVAL: Duration = Duration::from_secs(2);
@@ -183,6 +184,9 @@ pub enum Phase {
     Preview,
     Cancel,
     Applied,
+    Wake,
+    WakeReady,
+    WakeFailed,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -275,6 +279,15 @@ impl ReplayGuard {
     }
 }
 
+type WakeReplies = BTreeMap<(Uuid, Uuid), (u64, Phase)>;
+
+struct ExpectedReply<'a> {
+    transition: Uuid,
+    side: Side,
+    phases: &'a [Phase],
+    timeout: Duration,
+}
+
 pub struct Lan {
     identity: DeviceIdentity,
     device: LanDevice,
@@ -284,6 +297,7 @@ pub struct Lan {
     presence: Mutex<Presence>,
     room: Mutex<Room>,
     replay: Mutex<ReplayGuard>,
+    wake_replies: tokio::sync::Mutex<WakeReplies>,
 }
 
 fn account_name(keys: &[&str]) -> Option<String> {
@@ -338,6 +352,7 @@ impl Lan {
             presence: Mutex::default(),
             room: Mutex::default(),
             replay: Mutex::default(),
+            wake_replies: Default::default(),
         })
     }
 
@@ -642,15 +657,66 @@ impl Lan {
                 binding, transition, Phase::Probe, side, None, share_input, None,
             )
             .ok()?;
-        if !send_probe(socket, &probe, destinations).await {
-            return None;
-        }
-        let start = Instant::now();
-        let deadline = start + if share_input && side == Side::Local {
+        let timeout = if share_input && side == Side::Local {
             READY_WITH_FIREWALL_TIMEOUT
         } else {
             READY_TIMEOUT
         };
+        self.exchange_notice(
+            socket,
+            destinations,
+            binding,
+            &probe,
+            ExpectedReply {
+                transition,
+                side,
+                phases: &[Phase::Ready],
+                timeout,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn wake_peer(
+        &self,
+        binding: &PeerBinding,
+        address: SocketAddr,
+        transition: Uuid,
+        port: Port,
+    ) -> Option<bool> {
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
+        let request = self
+            .signed_notice(binding, transition, Phase::Wake, Side::Peer, Some(port))
+            .ok()?;
+        self.exchange_notice(
+            &socket,
+            &[address],
+            binding,
+            &request,
+            ExpectedReply {
+                transition,
+                side: Side::Peer,
+                phases: &[Phase::WakeReady, Phase::WakeFailed],
+                timeout: WAKE_TIMEOUT,
+            },
+        )
+        .await
+        .map(|(_, reply)| reply.phase == Phase::WakeReady)
+    }
+
+    async fn exchange_notice(
+        &self,
+        socket: &UdpSocket,
+        destinations: &[SocketAddr],
+        binding: &PeerBinding,
+        request: &[u8],
+        expected: ExpectedReply<'_>,
+    ) -> Option<(SocketAddr, Notice)> {
+        if !send_probe(socket, request, destinations).await {
+            return None;
+        }
+        let start = Instant::now();
+        let deadline = start + expected.timeout;
         let mut retry = Some(start + Duration::from_millis(90));
         let mut bytes = [0; MAX_PACKET + 1];
         loop {
@@ -660,9 +726,9 @@ impl Lan {
                 Ok(Ok((size, address))) => {
                     if let Some(Packet::Notice { notice, signature }) = read_packet(&bytes[..size])
                     {
-                        if notice.phase == Phase::Ready
-                            && notice.transition == transition
-                            && notice.side == side
+                        if expected.phases.contains(&notice.phase)
+                            && notice.transition == expected.transition
+                            && notice.side == expected.side
                             && notice
                                 .verify(self.device.id, binding, &signature, now_ms())
                                 .is_ok()
@@ -672,13 +738,42 @@ impl Lan {
                     }
                 }
                 Err(_) if retry.take().is_some() => {
-                    if !send_probe(socket, &probe, destinations).await {
+                    if !send_probe(socket, request, destinations).await {
                         return None;
                     }
                 }
                 _ => return None,
             }
         }
+    }
+
+    /// Called only for a verified wake request. Resend its result if UDP
+    /// retries, without letting the same signed packet wake the display twice.
+    async fn wake_reply(
+        &self,
+        notice: &Notice,
+        prepare: impl std::future::Future<Output = bool>,
+    ) -> Option<Phase> {
+        let mut replies = self.wake_replies.lock().await;
+        let now = now_ms();
+        if notice.sent_ms.abs_diff(now) > FRESH_MS {
+            return None;
+        }
+        replies.retain(|_, (sent, _)| sent.abs_diff(now) <= FRESH_MS);
+        let key = (notice.from, notice.transition);
+        if let Some((_, phase)) = replies.get(&key) {
+            return Some(*phase);
+        }
+        if replies.len() >= 128 {
+            return None;
+        }
+        let phase = if prepare.await {
+            Phase::WakeReady
+        } else {
+            Phase::WakeFailed
+        };
+        replies.insert(key, (notice.sent_ms, phase));
+        Some(phase)
     }
 
     pub fn accept_ui_notice(&self, notice: &Notice) -> bool {
@@ -1104,8 +1199,45 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                             let _ = socket.send_to(&ready, address).await;
                         }
                     }
-                    Phase::Ready => {} // Replies go to the probing socket instead.
-                    _ => {
+                    Phase::Wake if notice.side == Side::Peer => {
+                        let app = app.clone();
+                        let socket = socket.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let state = app.state::<AppState>();
+                            let prepare = async {
+                                let store = state.store.lock().await;
+                                if store.value.peer_binding.as_ref() != Some(&binding)
+                                    || notice.port.is_none()
+                                    || Port::from_config(&store.value.config) != notice.port
+                                {
+                                    return false;
+                                }
+                                drop(store);
+                                match crate::display_wake::prepare(true).await {
+                                    Ok(()) => true,
+                                    Err(error) => {
+                                        tracing::warn!(target: "screenswitch", event = "display_wake_failed",
+                                            transition = %notice.transition, %error);
+                                        false
+                                    }
+                                }
+                            };
+                            if let Some(phase) = state.lan.wake_reply(&notice, prepare).await {
+                                if let Ok(reply) = state.lan.signed_notice(
+                                    &binding,
+                                    notice.transition,
+                                    phase,
+                                    notice.side,
+                                    None,
+                                ) {
+                                    let _ = socket.send_to(&reply, address).await;
+                                }
+                            }
+                        });
+                    }
+                    // Replies go to the requesting socket instead.
+                    Phase::Ready | Phase::Wake | Phase::WakeReady | Phase::WakeFailed => {}
+                    Phase::Preview | Phase::Cancel | Phase::Applied => {
                         let app = app.clone();
                         tauri::async_runtime::spawn(async move {
                             commands::receive_lan_notice(
@@ -1414,6 +1546,90 @@ mod tests {
         notice.verify(a.local().id, &a_binding, &signature, now_ms()).unwrap();
         notice.deskflow_firewall = None;
         assert!(notice.verify(a.local().id, &a_binding, &signature, now_ms()).is_err());
+    }
+
+    #[tokio::test]
+    async fn wake_requires_a_signed_reply_for_the_matching_switch() {
+        let (a, b, a_binding, b_binding) = pair();
+        let transition = Uuid::new_v4();
+        let port = Port {
+            protocol: InputProtocol::Standard,
+            value: 17,
+            label: None,
+        };
+        let server = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = server.local_addr().unwrap();
+        let reply = async {
+            let mut bytes = [0; MAX_PACKET + 1];
+            let (size, from) = server.recv_from(&mut bytes).await.unwrap();
+            let Some(Packet::Notice { notice, signature }) = read_packet(&bytes[..size]) else {
+                panic!("missing wake request");
+            };
+            notice
+                .verify(b.local().id, &b_binding, &signature, now_ms())
+                .unwrap();
+            assert_eq!(notice.port, Some(port.clone()));
+            assert_eq!(notice.phase, Phase::Wake);
+            for (id, phase, side) in [
+                (transition, Phase::Ready, Side::Peer),
+                (Uuid::new_v4(), Phase::WakeReady, Side::Peer),
+                (transition, Phase::WakeReady, Side::Local),
+            ] {
+                let invalid = b.signed_notice(&b_binding, id, phase, side, None).unwrap();
+                server.send_to(&invalid, from).await.unwrap();
+            }
+            let response = b
+                .signed_notice(&b_binding, transition, Phase::WakeReady, Side::Peer, None)
+                .unwrap();
+            let Some(Packet::Notice { notice, .. }) = read_packet(&response) else {
+                panic!("missing wake response");
+            };
+            let unsigned = packet_bytes(Packet::Notice {
+                notice,
+                signature: "00".repeat(64),
+            })
+            .unwrap();
+            server.send_to(&unsigned, from).await.unwrap();
+            let refused = b
+                .signed_notice(&b_binding, transition, Phase::WakeFailed, Side::Peer, None)
+                .unwrap();
+            server.send_to(&refused, from).await.unwrap();
+        };
+        let (accepted, _) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                a.wake_peer(&a_binding, address, transition, port.clone()),
+                reply
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(accepted, Some(false));
+    }
+
+    #[tokio::test]
+    async fn duplicate_wake_requests_resend_the_reply_without_waking_again() {
+        let (a, b, a_binding, _) = pair();
+        let request = a
+            .signed_notice(&a_binding, Uuid::new_v4(), Phase::Wake, Side::Peer, None)
+            .unwrap();
+        let Some(Packet::Notice { mut notice, .. }) = read_packet(&request) else {
+            panic!("missing wake request");
+        };
+        assert_eq!(
+            b.wake_reply(&notice, async { true }).await,
+            Some(Phase::WakeReady)
+        );
+        assert_eq!(
+            b.wake_reply(&notice, async { panic!("duplicate wake") })
+                .await,
+            Some(Phase::WakeReady)
+        );
+        notice.sent_ms -= FRESH_MS + 1;
+        assert_eq!(
+            b.wake_reply(&notice, async { panic!("expired wake") })
+                .await,
+            None
+        );
     }
 
     #[tokio::test]

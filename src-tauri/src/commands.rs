@@ -345,7 +345,7 @@ pub async fn receive_lan_notice(
         phase = ?notice.phase, sender_target = ?notice.side);
     let plan = SwitchPlan::new(Port::from_config(&config), notice.port);
     match notice.phase {
-        Phase::Probe | Phase::Ready => {}
+        Phase::Probe | Phase::Ready | Phase::Wake | Phase::WakeReady | Phase::WakeFailed => {}
         Phase::Preview => {
             if let Ok(plan) = plan {
                 show_switch_overlay(
@@ -680,6 +680,29 @@ async fn apply_side_locked(
         Side::Peer => plan.peer_ddc_value,
     };
 
+    match side {
+        Side::Local => {
+            if let Err(error) = crate::display_wake::prepare(false).await {
+                tracing::warn!(target: "screenswitch", event = "display_wake_failed", %transition, %error);
+                return Err("switchLocalWakeFailed".into());
+            }
+        }
+        Side::Peer => {
+            match state
+                .lan
+                .wake_peer(&binding, address, transition, plan.peer.clone())
+                .await
+            {
+                Some(true) => {}
+                result => {
+                    tracing::warn!(target: "screenswitch", event = "peer_display_wake_not_confirmed", %transition, ?result);
+                    return Err("switchPeerWakeFailed".into());
+                }
+            }
+        }
+    }
+    let signal_settle = tokio::time::Instant::now() + crate::display_wake::SETTLE;
+
     let preview = if side == Side::Peer {
         show_switch_overlay(app, state, transition, OverlayPhase::Preview, &binding, &plan).await
     } else {
@@ -698,6 +721,9 @@ async fn apply_side_locked(
     if preview {
         tokio::time::sleep(Duration::from_millis(OVERLAY_PREVIEW_MS)).await;
     }
+
+    // Run the cut-away preview during the same warm-up window.
+    tokio::time::sleep_until(signal_settle).await;
 
     // Firewall permissions were preflighted without starting Deskflow. Keep
     // the existing video-only fallback for failures that require a live session.

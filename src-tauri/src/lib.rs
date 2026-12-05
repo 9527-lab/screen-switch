@@ -4,6 +4,7 @@ pub mod deskflow;
 pub mod desktop;
 pub mod device;
 pub mod diagnostics;
+mod display_wake;
 mod input_control;
 pub mod input_router;
 mod lan;

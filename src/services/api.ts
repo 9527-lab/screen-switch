@@ -3,6 +3,7 @@ import type {
   Config,
   Detection,
   Display,
+  FirewallAuthorization,
   LanPanel,
   PairingSnapshot,
   PermissionCheck,
@@ -28,7 +29,7 @@ export const api = {
   permissionStatus: (checkNetwork: boolean) => invoke<PermissionCheck[]>("permission_status", { checkNetwork }),
   openPermissionSettings: (permission: PermissionId) => invoke<void>("open_permission_settings", { permission }),
   guideMacPermission: (permission: PermissionId, locale: string) => invoke<void>("guide_mac_permission", { permission, locale }),
-  authorizeWindowsFirewall: (permission: PermissionId) => invoke<boolean>("authorize_windows_firewall", { permission }),
+  authorizeWindowsFirewall: (permission: PermissionId, manual: boolean) => invoke<FirewallAuthorization>("authorize_windows_firewall", { permission, manual }),
   permissionResume: () => invoke<PermissionId | null>("permission_resume"),
   sharingSettings: () => invoke<SharingSnapshot>("sharing_settings"),
   setSharingSetting: (setting: SharingSetting, enabled: boolean) =>

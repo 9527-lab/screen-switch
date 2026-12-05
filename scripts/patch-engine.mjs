@@ -16,6 +16,12 @@ export function patchEngine(source, root) {
 #if defined(Q_OS_MACOS)
 #include <ApplicationServices/ApplicationServices.h>
 #include <cstdio>
+#endif
+#if defined(Q_OS_WIN)
+#include <QHostAddress>
+#include <QTcpServer>
+#endif
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
 #include <cstring>
 #endif`)
   const entry = 'int main(int argc, char **argv)\n{'
@@ -27,6 +33,26 @@ export function patchEngine(source, root) {
     return 0;
   }
 #endif`)
+  edit('src/apps/deskflow-core/deskflow-core.cpp', '  ArchMiscWindows::setInstanceWin32(GetModuleHandle(nullptr));',
+    `  // Listen from the exact image Windows will authorize. Never start a
+  // Deskflow session, accept a peer, install hooks or access the clipboard.
+  if (argc == 4 && std::strcmp(argv[1], "--screenswitch-firewall-probe") == 0) {
+    QCoreApplication probe(argc, argv);
+    const QHostAddress address(QString::fromLatin1(argv[2]));
+    bool validPort = false;
+    const quint16 port = QString::fromLatin1(argv[3]).toUShort(&validPort);
+    if (address.protocol() != QAbstractSocket::IPv4Protocol || !validPort) return 2;
+    QTcpServer socket;
+    if (!socket.listen(address, port)) {
+      QTextStream(stderr) << socket.errorString() << Qt::endl;
+      return 1;
+    }
+    QTextStream(stdout) << socket.serverPort() << Qt::endl;
+    // Without an event loop no incoming connection is accepted or processed.
+    QThread::sleep(25);
+    return 0;
+  }
+  ArchMiscWindows::setInstanceWin32(GetModuleHandle(nullptr));`)
   for (const [file, target] of [
     ['primary-entry.h', 'DdcPrimaryEntry.h'],
     ['primary-route.h', 'DdcPrimaryRoute.h'],

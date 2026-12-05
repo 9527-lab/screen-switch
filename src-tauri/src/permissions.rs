@@ -26,9 +26,60 @@ pub enum Permission {
 enum Status {
     Granted,
     Missing,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     Ineffective,
     Unknown,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum FirewallAuthorization {
+    Cancelled,
+    Ready,
+    PromptNotConfirmed,
+    NotEffective,
+    AddFailed,
+    VerificationFailed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum DeskflowFirewallIssue {
+    AuthorizationRequired,
+    // Retained in the signed LAN protocol for peers running an older build.
+    PrivateNetworkRequired,
+    NotEffective,
+    Unverified,
+}
+
+#[cfg(windows)]
+pub(crate) async fn windows_deskflow_firewall_granted(path: &std::path::Path) -> bool {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || win::engine_firewall(&path) == Status::Granted)
+        .await
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+pub(crate) async fn deskflow_firewall_issue(state: &AppState) -> Option<DeskflowFirewallIssue> {
+    // Check policy on the fixed path, without extracting, starting, or
+    // touching the runtime during a latency-sensitive signed LAN probe.
+    let path = state.sharing.windows_image_path();
+    let status = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        tokio::task::spawn_blocking(move || win::engine_firewall(&path)),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .unwrap_or(Status::Unknown);
+    Some(match status {
+        Status::Granted => return None,
+        Status::Missing => DeskflowFirewallIssue::AuthorizationRequired,
+        Status::Ineffective => DeskflowFirewallIssue::NotEffective,
+        Status::Unknown => DeskflowFirewallIssue::Unverified,
+    })
 }
 
 impl From<bool> for Status {
@@ -167,7 +218,8 @@ pub async fn authorize_windows_firewall(
     window: WebviewWindow,
     state: State<'_, AppState>,
     permission: Permission,
-) -> Result<bool, String> {
+    manual: bool,
+) -> Result<FirewallAuthorization, String> {
     if window.label() != "main" {
         return Err("invalid window".into());
     }
@@ -184,17 +236,32 @@ pub async fn authorize_windows_firewall(
         }
         let path = app_path(&state, engine)
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| {
+                tracing::warn!(target: "screenswitch", event = "firewall_runtime_unavailable", error = %format_args!("{err:#}"));
+                "permissionFirewallRuntimeUnavailable".to_string()
+            })?;
+        if engine && !manual {
+            return Ok(match state.sharing.probe_windows_firewall(&path).await {
+                Ok(true) => FirewallAuthorization::Ready,
+                Ok(false) => FirewallAuthorization::PromptNotConfirmed,
+                Err(err) => {
+                    tracing::warn!(target: "screenswitch", event = "firewall_probe_failed", error = %format_args!("{err:#}"));
+                    FirewallAuthorization::PromptNotConfirmed
+                }
+            });
+        }
+        let owner = window.hwnd().map_err(|err| err.to_string())?.0 as isize;
         return tokio::task::spawn_blocking(move || {
             win::authorize(
                 &path,
                 engine,
                 sharing.input,
                 sharing.clipboard || sharing.diagnostics,
+                owner,
             )
             .map_err(|err| {
-                tracing::warn!(target: "screenswitch", event = "firewall_authorization_failed", %err);
-                "could not add or verify the private firewall rules".into()
+                tracing::warn!(target: "screenswitch", event = "firewall_authorization_failed", error = %format_args!("{err:#}"));
+                "permissionFirewallError".into()
             })
         })
         .await
@@ -202,7 +269,7 @@ pub async fn authorize_windows_firewall(
     }
     #[cfg(not(windows))]
     {
-        let _ = (state, permission);
+        let _ = (state, permission, manual);
         Err("unsupported permission".into())
     }
 }

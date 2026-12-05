@@ -12,7 +12,7 @@ use std::{
 use windows::{
     core::{w, BSTR, HRESULT, PCWSTR},
     Win32::{
-        Foundation::{ERROR_CANCELLED, WAIT_OBJECT_0},
+        Foundation::{ERROR_CANCELLED, HWND, WAIT_OBJECT_0},
         NetworkManagement::WindowsFirewall::*,
         System::{
             Com::*,
@@ -104,6 +104,24 @@ struct FirewallRule {
     ports: Vec<u16>,
 }
 
+const LAN_PROFILES: i32 = NET_FW_PROFILE2_PRIVATE.0 | NET_FW_PROFILE2_PUBLIC.0;
+
+fn firewall_image(path: &Path) -> Vec<u16> {
+    // Use one native spelling for netsh, rule identity and readback. Do not
+    // canonicalize: preflight runs before extraction, and the firewall needs a
+    // DOS path, not the verbatim path returned by Windows canonicalize().
+    path.as_os_str()
+        .encode_wide()
+        .map(|ch| {
+            if ch == u16::from(b'/') {
+                u16::from(b'\\')
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
 fn rules_for(engine: bool, input: bool, services: bool) -> Vec<FirewallRule> {
     let tcp = |ports| FirewallRule {
         protocol: NET_FW_IP_PROTOCOL_TCP,
@@ -158,7 +176,7 @@ impl FirewallRule {
             "ScreenSwitch"
         };
         format!(
-            "{app} Private LAN {} {} ({id})",
+            "{app} Local Subnet {} {} ({id})",
             self.protocol_name(),
             self.port_list()
         )
@@ -168,10 +186,10 @@ impl FirewallRule {
         // ShellExecute passes this directly to netsh.exe, not a shell. Keep the
         // application a single quoted argument, even for non-ASCII paths. Do
         // not accept embedded quotes or paths that netsh might expand.
-        ensure!(image.iter().all(|&ch| !matches!(ch, 0..=31 | 34 | 37)));
+        ensure!(image.iter().all(|&ch| !matches!(ch, 0..=31 | 34 | 37 | 47)));
         ensure!(image.last() != Some(&(b'\\' as u16)));
         let mut args: Vec<u16> = format!(
-            "advfirewall firewall add rule name=\"{name}\" dir=in action=allow enable=yes profile=private remoteip=localsubnet protocol={} localport={} program=\"",
+            "advfirewall firewall add rule name=\"{name}\" dir=in action=allow enable=yes profile=private,public remoteip=localsubnet protocol={} localport={} program=\"",
             self.protocol_name(), self.port_list(),
         ).encode_utf16().collect();
         args.extend_from_slice(image);
@@ -188,7 +206,7 @@ impl FirewallRule {
             };
             ensure!(
                 rule.Enabled()?.as_bool()
-                    && rule.Profiles()? == NET_FW_PROFILE2_PRIVATE.0
+                    && rule.Profiles()? == LAN_PROFILES
                     && rule.Direction()? == NET_FW_RULE_DIR_IN
                     && rule.Action()? == NET_FW_ACTION_ALLOW
                     && rule.Protocol()? == self.protocol.0
@@ -197,10 +215,10 @@ impl FirewallRule {
                         .RemoteAddresses()?
                         .to_string()
                         .eq_ignore_ascii_case("LocalSubnet")
-                    && rule
-                        .ApplicationName()?
-                        .to_string()
-                        .eq_ignore_ascii_case(&String::from_utf16_lossy(image)),
+                    && String::from_utf16_lossy(&firewall_image(Path::new(&OsString::from_wide(
+                        &rule.ApplicationName()?
+                    ),)))
+                    .eq_ignore_ascii_case(&String::from_utf16_lossy(image)),
                 "existing firewall rule differs from the requested rule: {name}"
             );
             Ok(true)
@@ -210,7 +228,7 @@ impl FirewallRule {
 
 // Only elevate the OS's netsh, never ScreenSwitch, Deskflow or a generated
 // script. One UAC confirmation per missing protocol rule may be necessary.
-fn elevated_netsh(parameters: &[u16]) -> Result<bool> {
+fn elevated_netsh(parameters: &[u16], owner: isize) -> Result<bool> {
     let mut system = vec![0u16; 32_768];
     let length = unsafe { GetSystemDirectoryW(Some(&mut system)) } as usize;
     ensure!(
@@ -223,6 +241,7 @@ fn elevated_netsh(parameters: &[u16]) -> Result<bool> {
     let mut request = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        hwnd: HWND(owner as *mut _),
         lpVerb: w!("runas"),
         lpFile: PCWSTR(program.as_ptr()),
         lpDirectory: PCWSTR(system.as_ptr()),
@@ -250,7 +269,13 @@ fn elevated_netsh(parameters: &[u16]) -> Result<bool> {
     Ok(true)
 }
 
-pub(super) fn authorize(path: &Path, engine: bool, input: bool, services: bool) -> Result<bool> {
+pub(super) fn authorize(
+    path: &Path,
+    engine: bool,
+    input: bool,
+    services: bool,
+    owner: isize,
+) -> Result<FirewallAuthorization> {
     static REQUEST: Mutex<()> = Mutex::new(());
     let _request = REQUEST
         .try_lock()
@@ -263,27 +288,105 @@ pub(super) fn authorize(path: &Path, engine: bool, input: bool, services: bool) 
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
     );
-    let image: Vec<_> = path.as_os_str().encode_wide().collect();
+    let image = firewall_image(path);
     // ShellExecuteEx may delegate to COM shell extensions; initialize this
     // worker's apartment before using the shell and the firewall automation API.
     let _apartment = Apartment::init_with(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)?;
     let policy: INetFwPolicy2 =
         unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)? };
-    let rules = unsafe { policy.Rules()? };
     for rule in rules_for(engine, input, services) {
         let name = rule.name(&image, engine);
-        if rule.installed(&rules, &image, &name)? {
-            continue;
+        let read_rule = || rule.installed(&unsafe { policy.Rules()? }, &image, &name);
+        match read_rule() {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(target: "screenswitch", event = "firewall_rule_precheck_failed", rule = %name, error = %format_args!("{err:#}"));
+                return Ok(FirewallAuthorization::VerificationFailed);
+            }
         }
-        if !elevated_netsh(&rule.args(&image, &name)?)? {
-            return Ok(false);
+        match rule
+            .args(&image, &name)
+            .and_then(|args| elevated_netsh(&args, owner))
+        {
+            Ok(true) => {}
+            Ok(false) => return Ok(FirewallAuthorization::Cancelled),
+            Err(err) => {
+                tracing::warn!(target: "screenswitch", event = "firewall_rule_add_failed", rule = %name, error = %format_args!("{err:#}"));
+                return Ok(FirewallAuthorization::AddFailed);
+            }
         }
-        ensure!(
-            rule.installed(&rules, &image, &name)?,
-            "Windows did not add the rule"
-        );
+        match read_rule() {
+            Ok(true) => {
+                tracing::info!(target: "screenswitch", event = "firewall_rule_added", rule = %name)
+            }
+            result => {
+                let err = result
+                    .err()
+                    .unwrap_or_else(|| anyhow::anyhow!("rule not found after netsh succeeded"));
+                tracing::warn!(target: "screenswitch", event = "firewall_rule_readback_failed", rule = %name, error = %format_args!("{err:#}"));
+                return Ok(FirewallAuthorization::VerificationFailed);
+            }
+        }
     }
-    Ok(true)
+    let mgr: INetFwMgr = unsafe { CoCreateInstance(&NetFwMgr, None, CLSCTX_INPROC_SERVER)? };
+    let path = OsString::from_wide(&image);
+    Ok(
+        match firewall_status(&mgr, Path::new(&path), engine, input, services) {
+            Status::Granted => FirewallAuthorization::Ready,
+            _ => FirewallAuthorization::NotEffective,
+        },
+    )
+}
+
+// Called by the authorization page and before Windows may host Deskflow.
+pub(super) fn engine_firewall(path: &Path) -> Status {
+    fn check(path: &Path) -> Result<Status> {
+        let _apartment = Apartment::init_with(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)?;
+        let policy: INetFwPolicy2 =
+            unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)? };
+        let rule = &rules_for(true, false, false)[0];
+        let image = firewall_image(path);
+        let installed = rule.installed(
+            &unsafe { policy.Rules()? },
+            &image,
+            &rule.name(&image, true),
+        )?;
+        let mgr: INetFwMgr = unsafe { CoCreateInstance(&NetFwMgr, None, CLSCTX_INPROC_SERVER)? };
+        let path = OsString::from_wide(&image);
+        Ok(
+            match allowed(
+                &mgr,
+                Path::new(&path),
+                crate::sharing::PORT,
+                NET_FW_IP_PROTOCOL_TCP,
+            ) {
+                Some(true) => Status::Granted,
+                Some(false) if installed => Status::Ineffective,
+                Some(false) => Status::Missing,
+                None => Status::Unknown,
+            },
+        )
+    }
+    check(path).unwrap_or_else(|err| {
+        tracing::warn!(target: "screenswitch", event = "deskflow_firewall_check_failed", error = %format_args!("{err:#}"));
+        Status::Unknown
+    })
+}
+
+fn firewall_status(
+    mgr: &INetFwMgr,
+    path: &Path,
+    engine: bool,
+    input: bool,
+    services: bool,
+) -> Status {
+    combine(
+        rules_for(engine, input, services)
+            .iter()
+            .flat_map(|rule| rule.ports.iter().map(move |&port| (port, rule.protocol)))
+            .map(|(port, protocol)| allowed(mgr, path, port, protocol)),
+    )
 }
 
 pub(super) fn firewall(
@@ -292,36 +395,20 @@ pub(super) fn firewall(
     clipboard: bool,
     diagnostics: bool,
 ) -> (Status, Status) {
+    let engine = engine.as_deref().map_or(Status::Unknown, engine_firewall);
     let Ok(_apartment) = Apartment::init() else {
-        return (Status::Unknown, Status::Unknown);
+        return (Status::Unknown, engine);
     };
     let Ok(mgr): windows::core::Result<INetFwMgr> =
         (unsafe { CoCreateInstance(&NetFwMgr, None, CLSCTX_INPROC_SERVER) })
     else {
-        return (Status::Unknown, Status::Unknown);
+        return (Status::Unknown, engine);
     };
     let app = std::env::current_exe()
         .ok()
         .map_or(Status::Unknown, |path| {
-            combine(
-                rules_for(false, input, clipboard || diagnostics)
-                    .into_iter()
-                    .flat_map(|rule| {
-                        rule.ports
-                            .into_iter()
-                            .map(move |port| (port, rule.protocol))
-                    })
-                    .map(|(port, protocol)| allowed(&mgr, &path, port, protocol)),
-            )
+            firewall_status(&mgr, &path, false, input, clipboard || diagnostics)
         });
-    let engine = engine.map_or(Status::Unknown, |path| {
-        combine([allowed(
-            &mgr,
-            &path,
-            crate::sharing::PORT,
-            NET_FW_IP_PROTOCOL_TCP,
-        )])
-    });
     (app, engine)
 }
 
@@ -355,17 +442,21 @@ mod tests {
     }
 
     #[test]
-    fn netsh_request_is_private_and_quotes_the_exact_image() {
+    fn netsh_request_covers_both_network_profiles_but_only_the_local_subnet() {
         let rule = &rules_for(true, true, true)[0];
         let path = |s: &str| s.encode_utf16().collect::<Vec<_>>();
-        let image = path(r"C:\Users\我的电脑\App Data\deskflow-core.exe");
+        let image = firewall_image(Path::new(r"C:\Users\我的电脑\App Data/deskflow-core.exe"));
+        assert_eq!(
+            image,
+            firewall_image(Path::new(r"C:\Users\我的电脑\App Data\deskflow-core.exe"))
+        );
         let name = rule.name(&image, true);
         let args = rule.args(&image, &name).unwrap();
         assert_eq!(args.last(), Some(&0));
         assert_eq!(
             String::from_utf16(&args[..args.len() - 1]).unwrap(),
             format!(
-                r#"advfirewall firewall add rule name="{name}" dir=in action=allow enable=yes profile=private remoteip=localsubnet protocol=TCP localport=48220 program="C:\Users\我的电脑\App Data\deskflow-core.exe""#
+                r#"advfirewall firewall add rule name="{name}" dir=in action=allow enable=yes profile=private,public remoteip=localsubnet protocol=TCP localport=48220 program="C:\Users\我的电脑\App Data\deskflow-core.exe""#
             ),
         );
         assert!(rule.args(&path(r#"C:\app.exe" other=arg"#), &name).is_err());

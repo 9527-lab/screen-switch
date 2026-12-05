@@ -640,7 +640,7 @@ async fn apply_side_locked(
     // A signed live reply with no port means the peer is online but not set up.
     let (address, ready) = state
         .lan
-        .ready_peer(&binding, transition, side)
+        .ready_peer(&binding, transition, side, share_input)
         .await
         .ok_or_else(|| {
             tracing::warn!(target: "screenswitch", event = "switch_blocked", %transition, reason = "peer_no_signed_reply");
@@ -651,6 +651,30 @@ async fn apply_side_locked(
         tracing::warn!(target: "screenswitch", event = "switch_blocked", %transition, reason);
         reason
     })?;
+    if share_input && ready.share_input {
+        use crate::permissions::DeskflowFirewallIssue as Firewall;
+        #[cfg(windows)]
+        if side == Side::Peer {
+            if let Some(issue) = crate::permissions::deskflow_firewall_issue(state).await {
+                tracing::warn!(target: "screenswitch", event = "switch_blocked_by_deskflow_firewall", %transition, ?issue, peer = false);
+                return Err(match issue {
+                    Firewall::AuthorizationRequired => "switchDeskflowFirewallRequired",
+                    Firewall::PrivateNetworkRequired => "switchDeskflowFirewallRequired",
+                    Firewall::NotEffective | Firewall::Unverified => "switchDeskflowFirewallCheck",
+                }.into());
+            }
+        }
+        if side == Side::Local {
+            if let Some(issue) = ready.deskflow_firewall {
+                tracing::warn!(target: "screenswitch", event = "switch_blocked_by_deskflow_firewall", %transition, ?issue, peer = true);
+                return Err(match issue {
+                    Firewall::AuthorizationRequired => "switchPeerDeskflowFirewallRequired",
+                    Firewall::PrivateNetworkRequired => "switchPeerDeskflowFirewallRequired",
+                    Firewall::NotEffective | Firewall::Unverified => "switchPeerDeskflowFirewallCheck",
+                }.into());
+            }
+        }
+    }
     let value = match side {
         Side::Local => plan.local.value,
         Side::Peer => plan.peer_ddc_value,
@@ -675,7 +699,8 @@ async fn apply_side_locked(
         tokio::time::sleep(Duration::from_millis(OVERLAY_PREVIEW_MS)).await;
     }
 
-    // Never make the DDC write conditional on Deskflow readiness.
+    // Firewall permissions were preflighted without starting Deskflow. Keep
+    // the existing video-only fallback for failures that require a live session.
     tracing::info!(target: "screenswitch", event = "ddc_write_requested", %transition);
     if let Err(error) = state
         .platform

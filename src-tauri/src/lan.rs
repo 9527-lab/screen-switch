@@ -31,6 +31,7 @@ const BROADCAST: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::BROADCAST, PORT);
 const MAX_PACKET: usize = 1536;
 const FRESH_MS: u64 = 15_000;
 const READY_TIMEOUT: Duration = Duration::from_millis(280);
+const READY_WITH_FIREWALL_TIMEOUT: Duration = Duration::from_millis(1100);
 const DISCOVERABLE_FOR: Duration = Duration::from_secs(5);
 const BEACON_INTERVAL: Duration = Duration::from_secs(2);
 const DEVICE_TTL: Duration = Duration::from_secs(8);
@@ -195,6 +196,8 @@ pub struct Notice {
     pub port: Option<Port>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub share_input: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) deskflow_firewall: Option<crate::permissions::DeskflowFirewallIssue>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -569,7 +572,7 @@ impl Lan {
         side: Side,
         port: Option<Port>,
     ) -> Result<Vec<u8>> {
-        self.signed_notice_with_input(binding, transition, phase, side, port, false)
+        self.signed_notice_with_input(binding, transition, phase, side, port, false, None)
     }
 
     fn signed_notice_with_input(
@@ -580,6 +583,7 @@ impl Lan {
         side: Side,
         port: Option<Port>,
         share_input: bool,
+        deskflow_firewall: Option<crate::permissions::DeskflowFirewallIssue>,
     ) -> Result<Vec<u8>> {
         let notice = Notice {
             from: self.device.id,
@@ -590,6 +594,7 @@ impl Lan {
             side,
             port,
             share_input,
+            deskflow_firewall,
         };
         let signature = self.identity.sign_hex(&notice.signed_bytes()?);
         Ok(packet_bytes(Packet::Notice { notice, signature })?)
@@ -600,6 +605,7 @@ impl Lan {
         binding: &PeerBinding,
         transition: Uuid,
         side: Side,
+        share_input: bool,
     ) -> Option<(SocketAddr, Notice)> {
         let socket = broadcast_socket().await.ok()?;
         let direct = self
@@ -618,7 +624,7 @@ impl Lan {
             .chain(binding.last_address.filter(|saved| Some(*saved) != direct))
             .chain(broadcasts)
             .collect::<Vec<_>>();
-        self.await_ready(&socket, &destinations, binding, transition, side)
+        self.await_ready(&socket, &destinations, binding, transition, side, share_input)
             .await
     }
 
@@ -629,15 +635,22 @@ impl Lan {
         binding: &PeerBinding,
         transition: Uuid,
         side: Side,
+        share_input: bool,
     ) -> Option<(SocketAddr, Notice)> {
         let probe = self
-            .signed_notice(binding, transition, Phase::Probe, side, None)
+            .signed_notice_with_input(
+                binding, transition, Phase::Probe, side, None, share_input, None,
+            )
             .ok()?;
         if !send_probe(socket, &probe, destinations).await {
             return None;
         }
         let start = Instant::now();
-        let deadline = start + READY_TIMEOUT;
+        let deadline = start + if share_input && side == Side::Local {
+            READY_WITH_FIREWALL_TIMEOUT
+        } else {
+            READY_TIMEOUT
+        };
         let mut retry = Some(start + Duration::from_millis(90));
         let mut bytes = [0; MAX_PACKET + 1];
         loop {
@@ -1066,6 +1079,19 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                     // No DDC lock here: both machines may be waiting for a reply.
                     Phase::Probe => {
                         tracing::info!(target: "screenswitch", event = "signed_probe_received", transition = %notice.transition, configured = port.is_some());
+                        // Old peers omit share_input on Probe. Do not add a
+                        // signed extension they cannot verify. On Side::Local
+                        // the responder is the one that will host Deskflow.
+                        #[cfg(windows)]
+                        let deskflow_firewall = if notice.share_input && share_input
+                            && notice.side == Side::Local && port.is_some()
+                        {
+                            crate::permissions::deskflow_firewall_issue(&state).await
+                        } else {
+                            None
+                        };
+                        #[cfg(not(windows))]
+                        let deskflow_firewall = None;
                         if let Ok(ready) = lan.signed_notice_with_input(
                             &binding,
                             notice.transition,
@@ -1073,6 +1099,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                             notice.side,
                             port,
                             share_input,
+                            deskflow_firewall,
                         ) {
                             let _ = socket.send_to(&ready, address).await;
                         }
@@ -1345,6 +1372,7 @@ mod tests {
             sent_ms: now,
             phase: Phase::Preview,
             share_input: false,
+            deskflow_firewall: None,
             side: Side::Local,
             port: None,
         };
@@ -1368,6 +1396,24 @@ mod tests {
         assert!(!guard.accept(&applied, now));
         assert!(guard.accept(&applied_next, now));
         assert!(!guard.accept(&next, now));
+    }
+
+    #[tokio::test]
+    async fn readiness_authenticates_the_windows_hosts_firewall_status() {
+        use crate::permissions::DeskflowFirewallIssue as Firewall;
+        let (a, b, a_binding, b_binding) = pair();
+        let transition = Uuid::new_v4();
+        let packet = b.signed_notice_with_input(
+            &b_binding, transition, Phase::Ready, Side::Local, None, true,
+            Some(Firewall::PrivateNetworkRequired),
+        ).unwrap();
+        let Packet::Notice { mut notice, signature } = read_packet(&packet).unwrap() else {
+            panic!("missing readiness response");
+        };
+        assert_eq!(notice.deskflow_firewall, Some(Firewall::PrivateNetworkRequired));
+        notice.verify(a.local().id, &a_binding, &signature, now_ms()).unwrap();
+        notice.deskflow_firewall = None;
+        assert!(notice.verify(a.local().id, &a_binding, &signature, now_ms()).is_err());
     }
 
     #[tokio::test]
@@ -1401,7 +1447,7 @@ mod tests {
             server.send_to(&untrusted, from).await.unwrap();
         };
         let (ready, _) = tokio::join!(
-            a.await_ready(&client, &destinations, &a_binding, transition, side),
+            a.await_ready(&client, &destinations, &a_binding, transition, side, false),
             reply
         );
         assert!(ready.is_none());
@@ -1425,7 +1471,7 @@ mod tests {
         };
         let (ready, _) = tokio::time::timeout(Duration::from_secs(2), async {
             tokio::join!(
-                a.await_ready(&client, &destinations, &a_binding, transition, side),
+                a.await_ready(&client, &destinations, &a_binding, transition, side, true),
                 reply
             )
         })

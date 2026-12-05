@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../services/api";
 import { useI18n } from "../services/i18n";
 import type { usePermissions } from "../hooks/usePermissions";
-import type { PermissionCheck, PermissionId } from "../types";
+import type { FirewallAuthorization, PermissionCheck, PermissionId } from "../types";
 import { RefreshIcon, ShieldIcon } from "./icons";
 import { GlassButton, GlassCard } from "./ui/Glass";
 
@@ -28,6 +28,14 @@ const permissions = {
 } satisfies Record<PermissionId, { title: string; purpose: string }>;
 
 const statusKey = { granted: "permissionGranted", missing: "permissionMissing", unknown: "permissionUnknown", ineffective: "permissionIneffective" } as const;
+const firewallOutcome = {
+  ready: { key: "permissionFirewallRecheck", error: false },
+  cancelled: { key: "permissionFirewallCancelled", error: false },
+  promptNotConfirmed: { key: "permissionFirewallPromptNotConfirmed", error: false },
+  notEffective: { key: "permissionFirewallNotEffective", error: true },
+  addFailed: { key: "permissionFirewallAddFailed", error: true },
+  verificationFailed: { key: "permissionFirewallVerificationFailed", error: true },
+} satisfies Record<FirewallAuthorization, { key: string; error: boolean }>;
 
 export function PermissionReminders({ pending, selected, onOpen }: {
   pending: PermissionCheck[];
@@ -53,6 +61,7 @@ export function PermissionGuide({ checks, checking, failed, networkOptIn, rechec
   ReturnType<typeof usePermissions> & { pending: PermissionCheck[]; target: { id: PermissionId } | null }) {
   const { t, locale } = useI18n();
   const [opening, setOpening] = useState(false);
+  const firewallDialog = useRef<HTMLDialogElement>(null);
   const [message, setMessage] = useState<{ id: PermissionId; key: string; error?: boolean } | null>(null);
   const headings = useRef<Partial<Record<PermissionId, HTMLHeadingElement | null>>>({});
   const granted = checks?.filter(({ status }) => status === "granted") ?? [];
@@ -65,7 +74,7 @@ export function PermissionGuide({ checks, checking, failed, networkOptIn, rechec
     heading?.scrollIntoView({ block: "nearest" });
   }, [target, targetPending]);
 
-  async function openGuide(id: PermissionId) {
+  async function openGuide(id: PermissionId, manual = false) {
     setMessage(null);
     if (id === "localNetwork" && !networkOptIn) {
       recheck(true);
@@ -76,15 +85,19 @@ export function PermissionGuide({ checks, checking, failed, networkOptIn, rechec
     const firewall = id === "appFirewall" || id === "deskflowFirewall";
     try {
       if (firewall) {
-        const added = await api.authorizeWindowsFirewall(id);
-        setMessage({ id, key: added ? "permissionFirewallRecheck" : "permissionFirewallCancelled" });
+        if (id === "deskflowFirewall" && !manual) {
+          setMessage({ id, key: "permissionFirewallWaiting" });
+        }
+        const result = await api.authorizeWindowsFirewall(id, manual);
+        setMessage({ id, ...firewallOutcome[result] });
       } else if (id === "localNetwork") {
         await api.openPermissionSettings(id);
       } else {
         await api.guideMacPermission(id, locale);
       }
-    } catch {
-      const key = firewall ? "permissionFirewallError" : "permissionGuideError";
+    } catch (error) {
+      const key = error === "permissionFirewallRuntimeUnavailable" ? error
+        : firewall ? "permissionFirewallError" : "permissionGuideError";
       setMessage({ id, key, error: true });
     } finally {
       if (firewall) recheck(false);
@@ -115,15 +128,32 @@ export function PermissionGuide({ checks, checking, failed, networkOptIn, rechec
         <span className={`permission-tag permission-tag--${status}`}>{t(statusKey[status])}</span>
       </div>
       <p className="permission-card__purpose">{t(permissions[id].purpose)}</p>
+      {id === "deskflowFirewall" && status === "ineffective" && message?.id !== id
+        && <p className="hint" role="status">{t("permissionFirewallNotEffective")}</p>}
       <GlassButton className="permission-card__action" size="sm" variant="primary" disabled={opening || checking}
         aria-describedby={`permission-title-${id}`} onClick={() => void openGuide(id)}>
-        {t("permissionOpenGuide")}
+        {t(id === "deskflowFirewall" ? "permissionFirewallAuthorize" : "permissionOpenGuide")}
       </GlassButton>
       {message?.id === id && <p className="hint" role={message.error ? "alert" : "status"}>{t(message.key)}</p>}
+      {id === "deskflowFirewall" && <GlassButton className="permission-card__action" size="sm" disabled={opening || checking}
+        onClick={() => firewallDialog.current?.showModal()}>{t("permissionFirewallAddRule")}</GlassButton>}
     </GlassCard>)}
     {granted.length > 0 && <GlassCard title={t("permissionGrantedTitle")} className="permission-granted">
       <ul>{granted.map(({ id }) => <li key={id}><span>{t(permissions[id].title)}</span>
         <span className="permission-tag permission-tag--granted">{t("permissionGranted")}</span></li>)}</ul>
     </GlassCard>}
+    {message?.key === "permissionFirewallRecheck" && granted.some(({ id }) => id === message.id)
+      && <p className="hint" role="status">{t(message.key)}</p>}
+    <dialog className="lan-dialog" ref={firewallDialog} aria-labelledby="deskflow-firewall-dialog-title">
+      <h2 id="deskflow-firewall-dialog-title">{t("permissionDeskflowFirewall")}</h2>
+      <p className="hint">{t("permissionFirewallConsent")}</p>
+      <div className="settings-actions">
+        <GlassButton autoFocus onClick={() => firewallDialog.current?.close()}>{t("permissionFirewallLater")}</GlassButton>
+        <GlassButton variant="primary" disabled={opening} onClick={() => {
+          firewallDialog.current?.close();
+          void openGuide("deskflowFirewall", true);
+        }}>{t("permissionFirewallAddRule")}</GlassButton>
+      </div>
+    </dialog>
   </>;
 }

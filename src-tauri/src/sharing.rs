@@ -21,6 +21,10 @@ use tokio::{
 use uuid::Uuid;
 
 pub(crate) const PORT: u16 = 48220;
+#[cfg(windows)]
+const WINDOWS_RUNTIME: &str = "runtime-windows";
+#[cfg(windows)]
+const WINDOWS_ENGINE: &str = r"runtime\deskflow-core.exe";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Offer {
@@ -42,9 +46,20 @@ impl Offer {
 
 /// Only the device not displayed needs to capture and forward hardware input.
 /// The displayed device remains a client, so its local hardware works natively.
-pub fn host_for_target(local: &Offer, peer: &Offer, target_is_local: bool) -> Result<bool, &'static str> {
+pub fn host_for_target(
+    local: &Offer,
+    peer: &Offer,
+    target_is_local: bool,
+) -> Result<bool, &'static str> {
     let local_host = !target_is_local;
-    if !local.valid() || !peer.valid() || !(if local_host { local.can_host } else { peer.can_host }) {
+    if !local.valid()
+        || !peer.valid()
+        || !(if local_host {
+            local.can_host
+        } else {
+            peer.can_host
+        })
+    {
         return Err("shareUnsupportedPair");
     }
     Ok(local_host)
@@ -128,6 +143,48 @@ impl Sharing {
         Ok(serde_json::from_slice(&fs::read(
             self.resources.join("manifest.json"),
         )?)?)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn windows_image_path(&self) -> PathBuf {
+        self.directory.join(WINDOWS_RUNTIME).join(WINDOWS_ENGINE)
+    }
+
+    #[cfg(windows)]
+    pub(crate) async fn probe_windows_firewall(&self, path: &Path) -> Result<bool> {
+        use std::net::Ipv4Addr;
+
+        if crate::permissions::windows_deskflow_firewall_granted(path).await {
+            return Ok(true);
+        }
+        // Do not compete with a running session or replace its TCP listener.
+        // Holding the engine lock prevents a new session from racing the probe.
+        let mut engine = self.engine.try_lock().context("Deskflow is busy")?;
+        if let Some(engine) = engine.as_mut() {
+            ensure!(
+                engine.child.try_wait()?.is_some(),
+                "Deskflow is already running"
+            );
+        }
+        let mut child = windows_firewall_probe(path, Ipv4Addr::UNSPECIFIED, PORT)
+            .stdout(Stdio::null())
+            .spawn()
+            .context("could not start Deskflow firewall probe")?;
+        let _job = own_child(&child)?;
+        let granted = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    anyhow::bail!("Deskflow firewall probe exited early: {status}");
+                }
+                if crate::permissions::windows_deskflow_firewall_granted(path).await {
+                    return Ok::<_, anyhow::Error>(true);
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        })
+        .await;
+        let _ = child.kill().await;
+        granted.unwrap_or(Ok(false))
     }
 
     async fn identity(&self) -> Result<&Identity> {
@@ -378,7 +435,7 @@ impl Sharing {
             "invalid manifest path"
         );
         let archive = self.resources.join("runtime.tar.gz");
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let runtime = self.directory.join(format!(
             "runtime-{}",
             &hash(meta.archive_sha256.as_bytes())[..16]
@@ -387,11 +444,22 @@ impl Sharing {
         // invalidates the cache when anything in the archive (e.g. Qt) changes.
         #[cfg(target_os = "macos")]
         let runtime = self.directory.join("runtime-macos");
+        #[cfg(windows)]
+        let runtime = {
+            ensure!(
+                meta.binary == Path::new(WINDOWS_ENGINE),
+                "unexpected Windows Deskflow binary path"
+            );
+            self.directory.join(WINDOWS_RUNTIME)
+        };
+        #[cfg(windows)]
+        let executable = self.windows_image_path();
+        #[cfg(not(windows))]
         let executable = runtime.join(&meta.binary);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         let current = fs::read_to_string(runtime.join("archive.sha256"))
             .is_ok_and(|hash| hash == meta.archive_sha256);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let current = true;
         if current && executable_matches(&executable, &meta.sha256).await {
             return Ok(executable);
@@ -400,14 +468,14 @@ impl Sharing {
             hash(&tokio::fs::read(&archive).await?) == meta.archive_sha256,
             "engine archive checksum mismatch"
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         let staging = {
             fs::create_dir_all(&self.directory)?;
             tempfile::tempdir_in(&self.directory)?
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         let destination = staging.path();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let destination = {
             fs::create_dir_all(&runtime)?;
             runtime.as_path()
@@ -438,17 +506,57 @@ impl Sharing {
             executable_matches(&destination.join(&meta.binary), &meta.sha256).await,
             "engine binary checksum mismatch"
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             fs::write(destination.join("archive.sha256"), &meta.archive_sha256)?;
+            #[cfg(target_os = "macos")]
             install_macos_runtime(destination, &runtime)?;
+            #[cfg(windows)]
+            install_windows_runtime(destination, &runtime)?;
         }
         Ok(executable)
     }
 }
 
+#[cfg(windows)]
+fn windows_firewall_probe(executable: &Path, address: std::net::Ipv4Addr, port: u16) -> Command {
+    let mut command = Command::new(executable);
+    command
+        .arg("--screenswitch-firewall-probe")
+        .arg(address.to_string())
+        .arg(port.to_string())
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000)
+        .kill_on_drop(true);
+    command
+}
+
+#[cfg(windows)]
+fn install_windows_runtime(staged: &Path, runtime: &Path) -> Result<()> {
+    // Firewall rules bind the full image path. Publish a complete verified
+    // tree at that path instead of merging new DLLs into an old install.
+    if !runtime.exists() {
+        return fs::rename(staged, runtime).context("cannot install Deskflow runtime");
+    }
+    let backup_dir = tempfile::tempdir_in(runtime.parent().context("missing runtime parent")?)?;
+    let backup = backup_dir.path().join(WINDOWS_RUNTIME);
+    fs::rename(runtime, &backup)
+        .context("cannot replace Deskflow runtime; it may still be running")?;
+    if let Err(error) = fs::rename(staged, runtime) {
+        if fs::rename(&backup, runtime).is_err() {
+            let _ = backup_dir.keep();
+            anyhow::bail!("cannot update or restore the Deskflow runtime: {error}");
+        }
+        return Err(error).context("cannot update Deskflow runtime");
+    }
+    Ok(())
+}
+
 async fn executable_matches(path: &Path, sha: &str) -> bool {
-    tokio::fs::read(path).await.is_ok_and(|bytes| hash(&bytes) == sha)
+    tokio::fs::read(path)
+        .await
+        .is_ok_and(|bytes| hash(&bytes) == sha)
 }
 
 #[cfg(target_os = "macos")]
@@ -567,6 +675,78 @@ async fn observe(
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires prepared Windows Deskflow resources; loopback only"]
+    async fn bundled_firewall_probe_listens_without_starting_a_session() -> Result<()> {
+        use std::net::Ipv4Addr;
+
+        let temp = tempfile::tempdir()?;
+        let sharing = Sharing::new(
+            temp.path().to_path_buf(),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/deskflow"),
+        );
+        let executable = sharing.unpack().await?;
+        assert_eq!(executable, sharing.windows_image_path());
+        let mut child = windows_firewall_probe(&executable, Ipv4Addr::LOCALHOST, 0)
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let _job = own_child(&child)?;
+        let mut output =
+            BufReader::new(child.stdout.take().context("probe output missing")?).lines();
+        let port: u16 = tokio::time::timeout(Duration::from_secs(5), output.next_line())
+            .await??
+            .context("probe did not report a port")?
+            .parse()?;
+        ensure!(port != 0);
+        let address = (Ipv4Addr::LOCALHOST, port);
+        let _connection = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::net::TcpStream::connect(address),
+        )
+        .await??;
+        assert!(sharing.engine.lock().await.is_none());
+        child.kill().await?;
+        assert!(tokio::net::TcpStream::connect(address).await.is_err());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_runtime_reuses_authorized_image_path_and_replaces_old_files() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        // The portable archive manifest uses forward slashes. The published
+        // and authorized Windows path must not inherit that spelling.
+        assert_eq!(
+            Path::new("runtime/deskflow-core.exe"),
+            Path::new(WINDOWS_ENGINE)
+        );
+        let runtime = temp.path().join(WINDOWS_RUNTIME);
+        let image = runtime.join(WINDOWS_ENGINE);
+        assert!(image.ends_with(r"runtime-windows\runtime\deskflow-core.exe"));
+        assert!(!image.to_string_lossy().contains('/'));
+        for contents in ["old", "new"] {
+            let stage = tempfile::tempdir_in(temp.path())?;
+            let binary = stage.path().join(WINDOWS_ENGINE);
+            fs::create_dir_all(binary.parent().unwrap())?;
+            fs::write(binary, contents)?;
+            fs::write(stage.path().join("archive.sha256"), contents)?;
+            install_windows_runtime(stage.path(), &runtime)?;
+            assert_eq!(fs::read_to_string(&image)?, contents);
+            assert_eq!(
+                fs::read_to_string(runtime.join("archive.sha256"))?,
+                contents
+            );
+            assert!(!runtime.join("obsolete.dll").exists());
+            if contents == "old" {
+                fs::write(runtime.join("obsolete.dll"), "old")?;
+            }
+        }
+        assert!(install_windows_runtime(&temp.path().join("missing"), &runtime).is_err());
+        assert_eq!(fs::read_to_string(image)?, "new");
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_runtime_updates_in_place() -> Result<()> {
@@ -576,18 +756,28 @@ mod tests {
             let staging = tempfile::tempdir_in(temp.path())?;
             fs::write(staging.path().join("archive.sha256"), contents)?;
             install_macos_runtime(staging.path(), &runtime)?;
-            assert_eq!(fs::read_to_string(runtime.join("archive.sha256"))?, contents);
+            assert_eq!(
+                fs::read_to_string(runtime.join("archive.sha256"))?,
+                contents
+            );
         }
         Ok(())
     }
-
 
     #[tokio::test]
     async fn observer_classifies_accessibility_denial_without_marking_connected() {
         let connected = Arc::new(AtomicBool::new(false));
         let denied = Arc::new(AtomicBool::new(false));
         let line = format!("[2026-12-05] {MAC_ACCESSIBILITY_DENIED}\n");
-        observe(line.as_bytes(), connected.clone(), denied.clone(), Uuid::new_v4(), true, "peer".into()).await;
+        observe(
+            line.as_bytes(),
+            connected.clone(),
+            denied.clone(),
+            Uuid::new_v4(),
+            true,
+            "peer".into(),
+        )
+        .await;
         assert!(denied.load(Ordering::Acquire));
         assert!(!connected.load(Ordering::Acquire));
     }
@@ -616,7 +806,14 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         let (reader, mut writer) = tokio::io::duplex(4096);
         let connected = Arc::new(AtomicBool::new(false));
-        let watch = tokio::spawn(observe(reader, connected.clone(), Arc::new(AtomicBool::new(false)), Uuid::new_v4(), false, "peer".into()));
+        let watch = tokio::spawn(observe(
+            reader,
+            connected.clone(),
+            Arc::new(AtomicBool::new(false)),
+            Uuid::new_v4(),
+            false,
+            "peer".into(),
+        ));
         writer
             .write_all(b"[now] INFO: started client\n")
             .await

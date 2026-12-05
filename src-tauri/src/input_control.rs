@@ -42,6 +42,8 @@ pub(crate) enum Stage {
     PairingState,
     PrepareVerify,
     RoleAgreement,
+    #[cfg(windows)]
+    FirewallPreflight,
     EngineStart,
     EngineConnect,
     InputRoute,
@@ -56,6 +58,19 @@ impl std::fmt::Display for Stage {
 
 pub(crate) fn failure_stage(error: &anyhow::Error) -> Option<Stage> {
     error.downcast_ref::<Stage>().copied()
+}
+
+// Re-check immediately before starting a listener, including when the
+// initiating peer is an older version that cannot preflight before DDC.
+#[cfg(windows)]
+async fn check_host_firewall(state: &AppState, local_host: bool) -> Result<()> {
+    if local_host {
+        if let Some(issue) = crate::permissions::deskflow_firewall_issue(state).await {
+            tracing::warn!(target: "screenswitch", event = "input_engine_firewall_blocked", ?issue);
+            return Err(anyhow::anyhow!("Deskflow firewall not ready").context(Stage::FirewallPreflight));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +255,8 @@ impl Control {
         if host != if local_host { local } else { peer_id } {
             return Err(anyhow::anyhow!("unexpected host").context(Stage::RoleAgreement));
         }
+        #[cfg(windows)]
+        check_host_firewall(state, local_host).await?;
         tracing::info!(target: "screenswitch", event = "input_peer_accepted", %transition, host = local_host);
         state
             .sharing
@@ -376,6 +393,8 @@ async fn serve(state: &AppState, mut stream: TcpStream, address: SocketAddr) -> 
     };
     tracing::info!(target: "screenswitch", event = "input_prepare_verified", %transition, host = local_host);
     let result: Result<()> = async {
+        #[cfg(windows)]
+        check_host_firewall(state, local_host).await?;
         control
             .send(&state.lan, Message::Accepted { offer: own, host })
             .await

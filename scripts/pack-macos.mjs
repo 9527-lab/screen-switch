@@ -2,7 +2,8 @@
 // Signing only the outer .app cannot sign code inside the runtime tarball.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -116,8 +117,23 @@ function signEngine() {
 
 signEngine()
 process.env.APPLE_SIGNING_IDENTITY = identity
-exec('pnpm', ['build:tauri', '--bundles', 'app', ...args,
-  '--config', JSON.stringify({ bundle: { createUpdaterArtifacts: updater } })])
+const pnpmEntry = process.env.npm_execpath
+const pnpmArgs = ['build:tauri', '--bundles', 'app', ...args,
+  '--config', JSON.stringify({ bundle: { createUpdaterArtifacts: updater } })]
+if (pnpmEntry && !/\.exe$/i.test(pnpmEntry)) {
+  const shimDir = mkdtempSync(join(tmpdir(), 'screenswitch-pnpm-'))
+  try {
+    const shim = join(shimDir, 'pnpm')
+    writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${pnpmEntry}" "$@"\n`)
+    chmodSync(shim, 0o755)
+    process.env.PATH = `${shimDir}:${process.env.PATH ?? ''}`
+    exec(process.execPath, [pnpmEntry, ...pnpmArgs])
+  } finally {
+    rmSync(shimDir, { recursive: true, force: true })
+  }
+} else {
+  exec(pnpmEntry || 'pnpm', pnpmArgs)
+}
 if (release) {
   // The published Mac artifact is always universal.
   const app = join(root, 'src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app')

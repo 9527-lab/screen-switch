@@ -1,6 +1,7 @@
-//! Finder/Explorer only: recognize the standard paste shortcut, then let the
-//! shell perform its usual paste once the native file references are ready.
-//! Neither polling nor clipboard-format enumeration requests a download.
+//! Recognize the standard paste shortcut across applications when a remote file
+//! offer is pending, stage the files into a local temporary folder, publish
+//! native file references on the clipboard, and replay the paste to the same
+//! frontmost destination.
 use super::{shortcut, PasteIntent};
 use tauri::AppHandle;
 
@@ -67,10 +68,11 @@ mod os {
         Some(NSPasteboard::generalPasteboard().changeCount() as u64)
     }
 
-    fn finder() -> Option<Target> {
+    fn active_target() -> Option<Target> {
         let active = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-        (active.bundleIdentifier()?.to_string() == "com.apple.finder").then(|| Target {
-            window: active.processIdentifier() as usize,
+        let pid = active.processIdentifier();
+        (pid > 0 && pid != std::process::id() as i32).then_some(Target {
+            window: pid as usize,
             desktop: false,
         })
     }
@@ -107,7 +109,7 @@ mod os {
                     {
                         return CallbackResult::Keep;
                     }
-                    if finder().is_some_and(|target| shortcut(&app, target)) {
+                    if active_target().is_some_and(|target| shortcut(&app, target)) {
                         CallbackResult::Drop
                     } else {
                         CallbackResult::Keep
@@ -127,7 +129,7 @@ mod os {
     }
 
     pub(super) fn replay(target: Target) -> bool {
-        if !finder().is_some_and(|current| target.matches(current)) {
+        if !active_target().is_some_and(|current| target.matches(current)) {
             return false;
         }
         let Ok(source) = CGEventSource::new(CGEventSourceStateID::Private) else {
@@ -142,7 +144,7 @@ mod os {
         for event in [down, up] {
             event.set_flags(COMMAND);
             event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, REPLAY);
-            event.post_to_pid(target.window as i32);
+            event.post(CGEventTapLocation::Session);
         }
         true
     }
@@ -161,8 +163,9 @@ mod os {
                 KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
             },
             WindowsAndMessaging::{
-                CallNextHookEx, GetClassNameW, GetForegroundWindow, SetWindowsHookExW,
-                UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, WH_KEYBOARD_LL, WM_KEYDOWN,
+                CallNextHookEx, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId,
+                SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
+                WH_KEYBOARD_LL, WM_KEYDOWN,
             },
         },
     };
@@ -186,25 +189,30 @@ mod os {
         (n != 0).then_some(n as u64)
     }
 
-    fn explorer() -> Option<Target> {
-        let mut class = [0u16; 32];
+    fn active_target() -> Option<Target> {
         let window = unsafe { GetForegroundWindow() };
-        let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
-        if len <= 0 {
+        if window.is_null() {
             return None;
         }
-        let name = String::from_utf16_lossy(&class[..len as usize]);
-        match name.as_str() {
-            "CabinetWClass" | "ExploreWClass" => Some(Target {
-                window: window as usize,
-                desktop: false,
-            }),
-            "Progman" | "WorkerW" => Some(Target {
-                window: window as usize,
-                desktop: true,
-            }),
-            _ => None,
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(window, &mut pid);
         }
+        if pid == std::process::id() {
+            return None;
+        }
+        let mut class = [0u16; 32];
+        let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+        let desktop = if len > 0 {
+            let name = String::from_utf16_lossy(&class[..len as usize]);
+            matches!(name.as_str(), "Progman" | "WorkerW")
+        } else {
+            false
+        };
+        Some(Target {
+            window: window as usize,
+            desktop,
+        })
     }
 
     fn held(key: u16) -> bool {
@@ -222,7 +230,7 @@ mod os {
                 && held(VK_CONTROL)
                 && !other_modifiers()
             {
-                if let Some(target) = explorer() {
+                if let Some(target) = active_target() {
                     let handled = HOOK
                         .try_with(|slot| {
                             slot.try_borrow()
@@ -273,7 +281,7 @@ mod os {
     }
 
     pub(super) fn replay(target: Target) -> bool {
-        if !explorer().is_some_and(|current| target.matches(current)) || other_modifiers() {
+        if !active_target().is_some_and(|current| target.matches(current)) || other_modifiers() {
             return false;
         }
         let key = |w_vk, release| INPUT {

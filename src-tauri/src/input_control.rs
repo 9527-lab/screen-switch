@@ -2,10 +2,10 @@
 //! Only the initiating app writes DDC. Deskflow separately authenticates both
 //! endpoints using the certificate fingerprints carried in these signed frames.
 use crate::{
-    commands::AppState,
+    commands::{AppState, DesiredInputSession, Side},
     device::DeviceIdentity,
-    lan::{Lan, PeerBinding, Port},
-    sharing::{host_for_target, EngineRole, Offer, RouteFailure},
+    lan::{InputAlert, Lan, PeerBinding, Port},
+    sharing::{host_for_target, EngineHealth, EngineRole, Offer, RouteFailure},
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -25,9 +25,10 @@ use uuid::Uuid;
 
 pub(crate) const CONTROL_PORT: u16 = 48219; // TCP; discovery and display readiness use UDP.
 const MAX_FRAME: usize = 2048;
-const NETWORK: Duration = Duration::from_secs(5);
-const FINISH: Duration = Duration::from_secs(18);
-const SWITCH_LOCK_GRACE: Duration = Duration::from_millis(350);
+const NETWORK: Duration = Duration::from_secs(8);
+const FINISH: Duration = Duration::from_secs(20);
+const SWITCH_LOCK_GRACE: Duration = Duration::from_millis(2500);
+const MAX_NEGOTIATE_ATTEMPTS: usize = 3;
 
 /// Stable diagnostic stages; do not emit raw socket errors or Deskflow output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,21 +153,103 @@ pub struct Control {
     binding: PeerBinding,
 }
 
-async fn engine_role(state: &AppState, binding: &PeerBinding, local_is_host: bool) -> EngineRole {
+async fn local_offer(state: &AppState) -> Result<Offer> {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut offer = state.sharing.offer().await?;
+    #[cfg(target_os = "macos")]
+    {
+        let store = state.store.lock().await;
+        offer.reverse_mouse_scroll = store.value.sharing.input && store.value.reverse_mouse_scroll;
+    }
+    Ok(offer)
+}
+
+async fn engine_role(
+    state: &AppState,
+    binding: &PeerBinding,
+    local_is_host: bool,
+    peer_offer: &Offer,
+) -> EngineRole {
     // Only the persisted, authenticated peer identity determines its platform.
     #[cfg(target_os = "macos")]
-    let reverse = {
+    let local_reverse = {
         let store = state.store.lock().await;
         store.value.sharing.input && store.value.reverse_mouse_scroll
     };
     #[cfg(not(target_os = "macos"))]
-    let reverse = false;
+    let local_reverse = false;
     EngineRole::for_sharing(
         local_is_host,
         &state.lan.local().platform,
         &binding.peer.platform,
-        reverse,
+        local_reverse,
+        peer_offer.reverse_mouse_scroll,
     )
+}
+
+pub(crate) async fn negotiate_with_retry(
+    state: &AppState,
+    binding: PeerBinding,
+    address: SocketAddr,
+    transition: Uuid,
+    target: Uuid,
+    own_port: Port,
+    expected_port: Port,
+) -> Result<()> {
+    let mut last_error = None;
+    for attempt in 1..=MAX_NEGOTIATE_ATTEMPTS {
+        let attempt_transition = if attempt == 1 {
+            transition
+        } else {
+            Uuid::new_v4()
+        };
+        let peer_addr = state.lan.peer_address(&binding).unwrap_or(address);
+        let result = async {
+            let control = Control::prepare(
+                state,
+                binding.clone(),
+                peer_addr,
+                attempt_transition,
+                target,
+                own_port.clone(),
+                expected_port.clone(),
+            )
+            .await?;
+            control.finish(&state.lan).await
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                if attempt > 1 {
+                    tracing::info!(
+                        target: "screenswitch",
+                        event = "input_negotiate_retry_succeeded",
+                        %transition,
+                        attempt
+                    );
+                }
+                return Ok(());
+            }
+            Err(error) => {
+                state.sharing.stop().await;
+                if error.downcast_ref::<RouteFailure>() == Some(&RouteFailure::MacAccessibility) {
+                    return Err(error);
+                }
+                tracing::warn!(
+                    target: "screenswitch",
+                    event = "input_negotiate_attempt_failed",
+                    %transition,
+                    attempt,
+                    stage = ?failure_stage(&error)
+                );
+                last_error = Some(error);
+                if attempt < MAX_NEGOTIATE_ATTEMPTS {
+                    tokio::time::sleep(Duration::from_millis(280 * attempt as u64)).await;
+                }
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("input negotiation failed")))
 }
 
 impl Control {
@@ -227,7 +310,7 @@ impl Control {
         own_port: Port,
         expected_port: Port,
     ) -> Result<Self> {
-        let offer = state.sharing.offer().await.context(Stage::LocalOffer)?;
+        let offer = local_offer(state).await.context(Stage::LocalOffer)?;
         let local = state.lan.local().id;
         let peer_id = binding.peer.id;
         ensure!(target == local || target == peer_id, "invalid target");
@@ -238,6 +321,7 @@ impl Control {
         .await
         .context(Stage::ControlConnect)?
         .context(Stage::ControlConnect)?;
+        let _ = stream.set_nodelay(true);
         let mut nonce = [0; 16];
         timeout(NETWORK, stream.read_exact(&mut nonce))
             .await
@@ -283,8 +367,8 @@ impl Control {
                 local,
                 peer_id,
                 address.ip(),
-                peer,
-                engine_role(state, &control.binding, local_host).await,
+                peer.clone(),
+                engine_role(state, &control.binding, local_host, &peer).await,
                 transition,
             )
             .await
@@ -333,6 +417,7 @@ impl Control {
 pub async fn run(app: AppHandle, listener: TcpListener) {
     let slots = Arc::new(Semaphore::new(8));
     while let Ok((stream, addr)) = listener.accept().await {
+        let _ = stream.set_nodelay(true);
         let Ok(slot) = slots.clone().try_acquire_owned() else {
             continue;
         };
@@ -340,7 +425,7 @@ pub async fn run(app: AppHandle, listener: TcpListener) {
         tokio::spawn(async move {
             let _slot = slot;
             let state = app.state::<AppState>();
-            if let Err(error) = serve(&state, stream, addr).await {
+            if let Err(error) = serve(&app, &state, stream, addr).await {
                 tracing::warn!(target: "screenswitch", event = "input_control_ended_without_commit",
                     stage = ?failure_stage(&error));
             }
@@ -352,7 +437,12 @@ pub async fn listener() -> std::io::Result<TcpListener> {
     TcpListener::bind((Ipv4Addr::UNSPECIFIED, CONTROL_PORT)).await
 }
 
-async fn serve(state: &AppState, mut stream: TcpStream, address: SocketAddr) -> Result<()> {
+async fn serve(
+    app: &AppHandle,
+    state: &AppState,
+    mut stream: TcpStream,
+    address: SocketAddr,
+) -> Result<()> {
     let nonce = Uuid::new_v4();
     timeout(NETWORK, stream.write_all(nonce.as_bytes()))
         .await
@@ -405,12 +495,15 @@ async fn serve(state: &AppState, mut stream: TcpStream, address: SocketAddr) -> 
             anyhow::anyhow!("invalid target or sources changed").context(Stage::PairingState)
         );
     }
-    let own = state.sharing.offer().await.context(Stage::LocalOffer)?;
+    let own = local_offer(state).await.context(Stage::LocalOffer)?;
     let peer = binding.peer.id;
     let local_host = host_for_target(&own, &offer, target == local)
         .map_err(anyhow::Error::msg)
         .context(Stage::RoleAgreement)?;
     let host = if local_host { local } else { peer };
+    let saved_binding = binding.clone();
+    let saved_local_port = local_port.clone();
+    let saved_peer_port = own_port.clone();
     let mut control = Control {
         stream,
         transition,
@@ -431,8 +524,8 @@ async fn serve(state: &AppState, mut stream: TcpStream, address: SocketAddr) -> 
                 local,
                 peer,
                 address.ip(),
-                offer,
-                engine_role(state, &control.binding, local_host).await,
+                offer.clone(),
+                engine_role(state, &control.binding, local_host, &offer).await,
                 transition,
             )
             .await
@@ -466,16 +559,42 @@ async fn serve(state: &AppState, mut stream: TcpStream, address: SocketAddr) -> 
         .await
         .context(Stage::Commit)?;
         tracing::info!(target: "screenswitch", event = "input_switch_committed", %transition);
+        if local_host {
+            state.targets.lock().await.desired_input = Some(DesiredInputSession {
+                binding: saved_binding.clone(),
+                peer_address: address,
+                target_id: target,
+                local_port: saved_local_port.clone(),
+                peer_port: saved_peer_port.clone(),
+            });
+        } else {
+            state.targets.lock().await.desired_input = None;
+        }
         Ok(())
     }
     .await;
     if let Err(error) = &result {
         tracing::warn!(target: "screenswitch", event = "input_switch_aborted", %transition,
             stage = ?failure_stage(error));
-        if let Some(&reason) = error.downcast_ref::<RouteFailure>() {
-            let _ = control.send(&state.lan, Message::Failed(reason)).await;
-        }
+        let alert = match error.downcast_ref::<RouteFailure>() {
+            Some(&reason) => {
+                let _ = control.send(&state.lan, Message::Failed(reason)).await;
+                InputAlert::MacPermission
+            }
+            None => InputAlert::Failed,
+        };
         state.sharing.stop().await;
+        if !local_host {
+            let app = app.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(2400)).await;
+                let state = app.state::<AppState>();
+                let still_local = state.targets.lock().await.paired == Some(Side::Local);
+                if still_local && state.sharing.health().await != EngineHealth::Healthy {
+                    crate::commands::show_input_alert_overlay(&app, &state, alert).await;
+                }
+            });
+        }
     }
     result
 }

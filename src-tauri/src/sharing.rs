@@ -8,10 +8,10 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
@@ -31,6 +31,8 @@ pub struct Offer {
     pub instance: Uuid,
     pub certificate: String,
     pub can_host: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse_mouse_scroll: bool,
 }
 
 impl Offer {
@@ -120,16 +122,19 @@ impl EngineRole {
         local_is_host: bool,
         local_platform: &str,
         peer_platform: &str,
-        reverse_mouse_scroll: bool,
+        local_reverse_mouse_scroll: bool,
+        peer_reverse_mouse_scroll: bool,
     ) -> Self {
         if local_is_host {
             Self::Host
         } else {
-            Self::Receiver {
-                reverse_scroll: local_platform == "darwin"
-                    && peer_platform == "win32"
-                    && reverse_mouse_scroll,
-            }
+            let reverse_scroll = (local_platform == "darwin"
+                && peer_platform == "win32"
+                && local_reverse_mouse_scroll)
+                || (local_platform == "win32"
+                    && peer_platform == "darwin"
+                    && peer_reverse_mouse_scroll);
+            Self::Receiver { reverse_scroll }
         }
     }
 
@@ -149,9 +154,22 @@ struct Engine {
     #[cfg(windows)]
     _job: std::os::windows::io::OwnedHandle,
     connected: Arc<AtomicBool>,
+    connect_epoch: Arc<AtomicU64>,
+    disconnected_at_ms: Arc<AtomicU64>,
+    started_at: Instant,
     accessibility_denied: Arc<AtomicBool>,
     controls: PathBuf,
     role: EngineRole,
+    routed: Option<(Uuid, u64)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EngineHealth {
+    Stopped,
+    Healthy,
+    NeedsReroute { target: Uuid },
+    Disconnected { elapsed: Duration },
+    Exited { accessibility_denied: bool },
 }
 
 pub struct Sharing {
@@ -248,6 +266,7 @@ impl Sharing {
                         instance: Uuid::new_v4(),
                         certificate: hash(cert.der()),
                         can_host: self.manifest()?.input_route,
+                        reverse_mouse_scroll: false,
                     },
                     pem: format!("{}{}", cert.pem(), key_pair.serialize_pem()),
                 })
@@ -266,10 +285,38 @@ impl Sharing {
     }
 
     pub async fn stop(&self) {
-        if let Some(mut engine) = self.engine.lock().await.take() {
-            let _ = engine.child.kill().await;
-            let _ = tokio::fs::remove_file(engine.controls.join("certificate.pem")).await;
+        let existing = self.engine.lock().await.take();
+        if let Some(engine) = existing {
+            stop_engine_process(engine).await;
             tracing::info!(target: "screenswitch", event = "input_engine_stopped");
+        }
+    }
+
+    pub(crate) async fn health(&self) -> EngineHealth {
+        let mut running = self.engine.lock().await;
+        let Some(engine) = running.as_mut() else {
+            return EngineHealth::Stopped;
+        };
+        if engine.child.try_wait().ok().flatten().is_some() {
+            return EngineHealth::Exited {
+                accessibility_denied: engine.accessibility_denied.load(Ordering::Acquire),
+            };
+        }
+        if engine.connected.load(Ordering::Acquire) {
+            if engine.role == EngineRole::Host {
+                let current_epoch = engine.connect_epoch.load(Ordering::Acquire);
+                if let Some((target, routed_epoch)) = engine.routed {
+                    if routed_epoch != current_epoch {
+                        return EngineHealth::NeedsReroute { target };
+                    }
+                }
+            }
+            return EngineHealth::Healthy;
+        }
+        let now_ms = engine.started_at.elapsed().as_millis() as u64;
+        let since_ms = engine.disconnected_at_ms.load(Ordering::Acquire);
+        EngineHealth::Disconnected {
+            elapsed: Duration::from_millis(now_ms.saturating_sub(since_ms)),
         }
     }
 
@@ -310,9 +357,10 @@ impl Sharing {
             {
                 return Ok(());
             }
-            let _ = engine.child.kill().await;
         }
-        *running = None;
+        if let Some(old_engine) = running.take() {
+            stop_engine_process(old_engine).await;
+        }
         let executable = self.unpack().await?;
         let base = self.directory.join("session");
         let settings = base.join("Deskflow.conf");
@@ -354,6 +402,7 @@ impl Sharing {
             crate::deskflow::render_qsettings(&[
                 ("core/computerName", &own),
                 ("core/port", &PORT.to_string()),
+                ("core/preventSleep", if local_is_host { "true" } else { "false" }),
                 ("client/remoteHost", &address.to_string()),
                 ("client/languageSync", "false"),
                 ("client/invertXScroll", invert),
@@ -386,15 +435,19 @@ impl Sharing {
             #[cfg(windows)]
             command.creation_flags(0x08000000);
         }
-        // Allow two isolated cores on the same machine only for tests.
-        #[cfg(test)]
+        // Each ScreenSwitch instance already supervises a single child in its
+        // own session directory; bypass Deskflow's global QSharedMemory check
+        // so a recently terminated process can never trigger s_exitDuplicate.
         command.arg("--new-instance");
         let mut child = command
             .spawn()
             .context("could not start packaged Deskflow")?;
         #[cfg(windows)]
         let job = own_child(&child)?;
+        let started_at = Instant::now();
         let connected = Arc::new(AtomicBool::new(false));
+        let connect_epoch = Arc::new(AtomicU64::new(0));
+        let disconnected_at_ms = Arc::new(AtomicU64::new(0));
         let accessibility_denied = Arc::new(AtomicBool::new(false));
         for stream in [
             child
@@ -409,6 +462,9 @@ impl Sharing {
             tokio::spawn(observe(
                 stream,
                 Arc::clone(&connected),
+                Arc::clone(&connect_epoch),
+                Arc::clone(&disconnected_at_ms),
+                started_at,
                 Arc::clone(&accessibility_denied),
                 transition,
                 local_is_host,
@@ -421,16 +477,20 @@ impl Sharing {
             #[cfg(windows)]
             _job: job,
             connected,
+            connect_epoch,
+            disconnected_at_ms,
+            started_at,
             accessibility_denied,
             controls: base,
             role,
+            routed: None,
         });
         tracing::info!(target: "screenswitch", event = "input_engine_started", %transition, host = local_is_host, reverse_shared_scroll = role.reverse_scroll());
         Ok(())
     }
 
     pub async fn wait_connected(&self, transition: Uuid) -> Result<()> {
-        for _ in 0..72 {
+        for _ in 0..130 {
             let exited = {
                 let mut running = self.engine.lock().await;
                 let engine = running.as_mut().context("engine missing")?;
@@ -470,13 +530,15 @@ impl Sharing {
         let pending = engine.controls.join("route-new");
         fs::write(&pending, &expected)?;
         fs::rename(&pending, engine.controls.join("route"))?;
-        for _ in 0..36 {
+        for _ in 0..80 {
             ensure!(
                 engine.child.try_wait()?.is_none() && engine.connected.load(Ordering::Acquire),
                 "engine disconnected"
             );
             if fs::read_to_string(engine.controls.join("route-result")).is_ok_and(|v| v == expected)
             {
+                let epoch = engine.connect_epoch.load(Ordering::Acquire);
+                engine.routed = Some((target, epoch));
                 tracing::info!(target: "screenswitch", event = "input_route_confirmed", %transition);
                 return Ok(());
             }
@@ -704,9 +766,18 @@ fn write_secret(path: &Path, pem: &str) -> Result<()> {
     Ok(())
 }
 
+async fn stop_engine_process(mut engine: Engine) {
+    let _ = engine.child.kill().await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), engine.child.wait()).await;
+    let _ = tokio::fs::remove_file(engine.controls.join("certificate.pem")).await;
+}
+
 async fn observe(
     stream: impl AsyncRead + Unpin,
     connected: Arc<AtomicBool>,
+    connect_epoch: Arc<AtomicU64>,
+    disconnected_at_ms: Arc<AtomicU64>,
+    started_at: Instant,
     accessibility_denied: Arc<AtomicBool>,
     transition: Uuid,
     host: bool,
@@ -722,6 +793,8 @@ async fn observe(
         } else if (!host && line.ends_with("DEBUG: connected to server"))
             || (host && line.ends_with(&format!("DEBUG: client \"{peer}\" has connected")))
         {
+            connect_epoch.fetch_add(1, Ordering::AcqRel);
+            disconnected_at_ms.store(0, Ordering::Release);
             connected.store(true, Ordering::Release);
         } else if (!host && line.ends_with("DEBUG: disconnected from server"))
             || (host
@@ -729,6 +802,7 @@ async fn observe(
                     || line.ends_with(&format!("forced disconnection of client \"{peer}\""))))
         {
             if connected.swap(false, Ordering::AcqRel) {
+                disconnected_at_ms.store(started_at.elapsed().as_millis() as u64, Ordering::Release);
                 tracing::info!(target: "screenswitch", event = "input_engine_disconnected", %transition, host);
             }
         }
@@ -740,16 +814,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reverses_scroll_only_for_windows_input_received_on_macos() {
+    fn reverses_scroll_for_macos_windows_sharing_in_both_directions() {
         for local in ["darwin", "win32", "unsupported"] {
             for peer in ["darwin", "win32", "unsupported"] {
                 for host in [true, false] {
-                    for enabled in [true, false] {
-                        let role = EngineRole::for_sharing(host, local, peer, enabled);
-                        assert_eq!(
-                            role.reverse_scroll(),
-                            !host && enabled && local == "darwin" && peer == "win32"
-                        );
+                    for local_enabled in [true, false] {
+                        for peer_enabled in [true, false] {
+                            let role = EngineRole::for_sharing(
+                                host,
+                                local,
+                                peer,
+                                local_enabled,
+                                peer_enabled,
+                            );
+                            let expected = !host
+                                && ((local == "darwin" && peer == "win32" && local_enabled)
+                                    || (local == "win32" && peer == "darwin" && peer_enabled));
+                            assert_eq!(role.reverse_scroll(), expected);
+                        }
                     }
                 }
             }
@@ -853,6 +935,9 @@ mod tests {
         observe(
             line.as_bytes(),
             connected.clone(),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            Instant::now(),
             denied.clone(),
             Uuid::new_v4(),
             true,
@@ -869,6 +954,7 @@ mod tests {
             instance: Uuid::new_v4(),
             certificate: "a".repeat(64),
             can_host: false,
+            reverse_mouse_scroll: false,
         };
         let mut receiver = candidate.clone();
         assert!(host_for_target(&candidate, &receiver, false).is_err());
@@ -890,6 +976,9 @@ mod tests {
         let watch = tokio::spawn(observe(
             reader,
             connected.clone(),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            Instant::now(),
             Arc::new(AtomicBool::new(false)),
             Uuid::new_v4(),
             false,

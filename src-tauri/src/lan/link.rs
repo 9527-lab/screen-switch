@@ -6,12 +6,13 @@ use crate::{
 };
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, time::Duration};
+use std::{collections::VecDeque, net::SocketAddr, time::Duration};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-const ONLINE_FOR: Duration = Duration::from_secs(7);
-const REPLY_FOR: Duration = Duration::from_secs(4);
+const ONLINE_FOR: Duration = Duration::from_secs(15);
+const REPLY_FOR: Duration = Duration::from_secs(6);
+const MAX_PENDING_PROBES: usize = 6;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,7 +103,7 @@ pub(crate) struct PeerInput {
 #[derive(Default)]
 pub(super) struct Presence {
     binding: Option<PeerBinding>,
-    pending: Option<(Uuid, Instant)>,
+    pending: VecDeque<(Uuid, Instant)>,
     last: Option<(SocketAddr, Instant, Option<SharingSettings>)>,
     input: Option<PeerInput>,
 }
@@ -111,11 +112,17 @@ impl Presence {
     pub fn probe(&mut self, binding: &PeerBinding, now: Instant) -> Uuid {
         if !self.matches(binding) {
             self.binding = Some(binding.clone());
+            self.pending.clear();
             self.last = None;
             self.input = None;
         }
+        self.pending
+            .retain(|&(_, sent_at)| now.duration_since(sent_at) < REPLY_FOR);
+        while self.pending.len() >= MAX_PENDING_PROBES {
+            self.pending.pop_front();
+        }
         let nonce = Uuid::new_v4();
-        self.pending = Some((nonce, now));
+        self.pending.push_back((nonce, now));
         nonce
     }
 
@@ -128,19 +135,20 @@ impl Presence {
         settings: Option<SharingSettings>,
         input: PeerInput,
     ) -> Option<bool> {
-        if self.matches(binding)
-            && self
-                .pending
-                .is_some_and(|(sent, at)| sent == nonce && now.duration_since(at) < REPLY_FOR)
-        {
-            let changed = !self.online(binding, now) || self.input.as_ref() != Some(&input);
-            self.pending = None;
-            self.last = Some((address, now, settings));
-            self.input = Some(input);
-            Some(changed)
-        } else {
-            None
+        if !self.matches(binding) {
+            return None;
         }
+        self.pending
+            .retain(|&(_, sent_at)| now.duration_since(sent_at) < REPLY_FOR);
+        let pos = self
+            .pending
+            .iter()
+            .position(|&(sent, sent_at)| sent == nonce && now.duration_since(sent_at) < REPLY_FOR)?;
+        self.pending.remove(pos);
+        let changed = !self.online(binding, now) || self.input.as_ref() != Some(&input);
+        self.last = Some((address, now, settings));
+        self.input = Some(input);
+        Some(changed)
     }
 
     #[cfg(any(target_os = "macos", test))]

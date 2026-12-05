@@ -35,6 +35,7 @@ if-addrs = "0.14"
 rcgen = "0.13.2"
 snow = "0.10"
 arboard = { version = "3.6", default-features = false }
+png = "0.18"
 tempfile = "3"
 tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2"
@@ -56,7 +57,7 @@ name = "ScreenSwitch"
 path = "src/main.rs"
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_NetworkManagement_WindowsFirewall", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -66,5 +67,5 @@ block2 = "0.6"
 core-foundation = "0.10"
 core-graphics = { version = "0.25", features = ["elcapitan"] }
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSNotification", "NSObject", "NSOperation", "NSString", "block2"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard", "NSRunningApplication", "NSScreen", "NSStatusBarButton", "NSStatusItem", "NSWindow", "NSWorkspace", "libc"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSNotification", "NSObject", "NSOperation", "NSString", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSBitmapImageRep", "NSImage", "NSImageRep", "NSPasteboard", "NSPasteboardItem", "NSRunningApplication", "NSScreen", "NSStatusBarButton", "NSStatusItem", "NSWindow", "NSWorkspace", "libc"] }

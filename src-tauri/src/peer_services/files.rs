@@ -28,9 +28,21 @@ const MIME: &str = "application/x-screenswitch-file-list";
 const CHUNK: usize = 32 * 1024;
 const MAX_FILES: usize = 32;
 pub(super) const MAX_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+const EAGER_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
 const IDLE: Duration = Duration::from_secs(30);
 const OK: u8 = 1;
 const UNAVAILABLE: u8 = 2;
+
+pub(super) fn is_image_filename(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tiff" | "tif" | "ico" | "heic" | "avif"
+            )
+        })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Entry {
@@ -78,6 +90,15 @@ impl Manifest {
 
     pub(super) fn same_offer(&self, other: &Self) -> bool {
         self.files == other.files
+    }
+
+    pub(super) fn should_stage_eagerly(&self) -> bool {
+        !self.files.is_empty()
+            && self.bytes() <= EAGER_IMAGE_BYTES
+            && self
+                .files
+                .iter()
+                .all(|entry| is_image_filename(Path::new(&entry.name)))
     }
 
     fn ids(&self) -> Vec<Uuid> {
@@ -346,6 +367,7 @@ async fn receive_and_paste(
     let staging = spawn_blocking(move || clipboard.staging_dir(bytes)).await??;
     let mut channel = timeout(DEADLINE, async {
         let stream = TcpStream::connect(SocketAddr::new(address.ip(), PORT)).await?;
+        let _ = stream.set_nodelay(true);
         let mut channel = Channel::open(stream, &state.lan, &binding, true).await?;
         ensure!(
             still_authorized(state, &binding).await,
@@ -381,6 +403,71 @@ async fn receive_and_paste(
             );
             state.clipboard.publish(&intent, staging, &paths)?;
             Ok(native_paste::replay(&intent))
+        };
+        let _ = result.send(apply());
+    })?;
+    done.await?
+}
+
+/// Pre-stage small image file copies onto the native OS file-list clipboard so
+/// pasting into chat input boxes, browsers, or folders works immediately on the
+/// first shortcut press even without paste-interception permissions.
+pub(super) async fn stage_eager(
+    app: AppHandle,
+    pair: super::PairId,
+    stamp: u64,
+    manifest: Manifest,
+) -> Result<()> {
+    let state = app.state::<AppState>();
+    let _slot = state.clipboard.pasting_files.lock().await;
+    if !state.clipboard.is_pending_offer(pair, stamp, &manifest) {
+        return Ok(());
+    }
+    let (binding, address) = destination(&state, CLIPBOARD)
+        .await
+        .context("peer clipboard unavailable")?;
+    ensure!(pair == super::pair_id(&binding), "pairing changed");
+    let clipboard = state.clipboard.clone();
+    let bytes = manifest.bytes();
+    let staging = spawn_blocking(move || clipboard.staging_dir(bytes)).await??;
+    let mut channel = timeout(DEADLINE, async {
+        let stream = TcpStream::connect(SocketAddr::new(address.ip(), PORT)).await?;
+        let _ = stream.set_nodelay(true);
+        let mut channel = Channel::open(stream, &state.lan, &binding, true).await?;
+        ensure!(
+            still_authorized(&state, &binding).await,
+            "clipboard sharing disabled"
+        );
+        let mut request = vec![REQUEST];
+        serde_json::to_writer(&mut request, &manifest.ids())?;
+        channel.write(&request).await?;
+        Ok::<_, anyhow::Error>(channel)
+    })
+    .await??;
+    let paths = receive(
+        &mut channel,
+        &manifest,
+        staging.path(),
+        || still_authorized(&state, &binding),
+        |_| {},
+    )
+    .await?;
+    let handle = app.clone();
+    let (result, done) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let apply = || -> Result<()> {
+            let state = handle.state::<AppState>();
+            let store = state
+                .store
+                .try_lock()
+                .context("sharing state changed during eager stage")?;
+            ensure!(
+                authorized(&state.lan, &store.value, &binding, CLIPBOARD),
+                "clipboard sharing disabled"
+            );
+            state
+                .clipboard
+                .publish_eager(pair, stamp, &manifest, staging, &paths)
         };
         let _ = result.send(apply());
     })?;

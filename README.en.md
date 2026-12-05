@@ -63,9 +63,9 @@ After pairing, both computers are visible at a glance.
 <img src="assets/readme/en/sharing.webp" width="100%" alt="Device sharing settings: keyboard and mouse sharing, reverse mouse wheel on macOS and clipboard sharing enabled, with file transfer guidance and diagnostics off">
 
 - **Keyboard and mouse:** Keep using the same keyboard and mouse after switching computers.
-- **Clipboard:** Copy text or files on one computer and press **⌘V** or **Ctrl+V** on the other. Files transfer only when pasted, progress appears on the receiving computer, and the paste completes automatically.
+- **Clipboard:** Copy text, web/chat images, or files on one computer and press **⌘V** or **Ctrl+V** on the other to paste into chat boxes, documents, or folders. Large files transfer on demand when pasted, with progress shown on the receiving computer.
 - Toggle either feature under **Settings → Device sharing**. Changes sync to the paired computer.
-- **Mac mouse wheel:** Reversal is on by default and can be changed under **Settings → Device sharing** when keyboard and mouse sharing is enabled. It only affects wheel input from Windows to Mac and takes effect the next time you switch back to the Mac.
+- **Mac mouse wheel:** Reversal is on by default and can be changed under **Settings → Device sharing** when keyboard and mouse sharing is enabled. It reverses shared wheel input in both directions between Mac and Windows, staying compatible with macOS Natural Scrolling and Scroll Reverser.
 
 ## Software updates
 

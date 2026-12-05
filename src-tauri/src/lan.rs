@@ -183,6 +183,17 @@ fn read_packet(bytes: &[u8]) -> Option<Packet> {
     (header.service == SERVICE).then_some(header.packet)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InputAlert {
+    Reconnecting,
+    Recovered,
+    Disconnected,
+    Failed,
+    MacPermission,
+    Handshake,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Phase {
@@ -194,6 +205,7 @@ pub enum Phase {
     Wake,
     WakeReady,
     WakeFailed,
+    InputStatus,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -209,6 +221,8 @@ pub struct Notice {
     pub share_input: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) deskflow_firewall: Option<crate::permissions::DeskflowFirewallIssue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_alert: Option<InputAlert>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -624,6 +638,7 @@ impl Lan {
             port,
             share_input,
             deskflow_firewall,
+            input_alert: None,
         };
         let signature = self.identity.sign_hex(&notice.signed_bytes()?);
         Ok(packet_bytes(Packet::Notice { notice, signature })?)
@@ -843,6 +858,54 @@ impl Lan {
         });
         true
     }
+
+    pub fn peer_address(&self, binding: &PeerBinding) -> Option<SocketAddr> {
+        self.presence
+            .lock()
+            .unwrap()
+            .address(binding)
+            .or(binding.last_address)
+    }
+
+    pub async fn notify_input_alert(
+        &self,
+        binding: &PeerBinding,
+        destination: SocketAddr,
+        alert: InputAlert,
+    ) -> bool {
+        let notice = Notice {
+            from: self.device.id,
+            to: binding.peer.id,
+            transition: Uuid::new_v4(),
+            sent_ms: now_ms(),
+            phase: Phase::InputStatus,
+            side: Side::Peer,
+            port: None,
+            share_input: false,
+            deskflow_firewall: None,
+            input_alert: Some(alert),
+        };
+        let Ok(signed) = notice.signed_bytes() else {
+            return false;
+        };
+        let signature = self.identity.sign_hex(&signed);
+        let Ok(bytes) = packet_bytes(Packet::Notice { notice, signature }) else {
+            return false;
+        };
+        let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await else {
+            return false;
+        };
+        if socket.send_to(&bytes, destination).await.is_err() {
+            return false;
+        }
+        tauri::async_runtime::spawn(async move {
+            for _ in 0..2 {
+                tokio::time::sleep(Duration::from_millis(75)).await;
+                let _ = socket.send_to(&bytes, destination).await;
+            }
+        });
+        true
+    }
 }
 
 async fn broadcast_socket() -> Result<UdpSocket> {
@@ -1030,12 +1093,18 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 if now >= next_link {
                     next_link = now + BEACON_INTERVAL;
                     lan.send_link_updates(&socket, &state, now).await;
-                    let allow = {
+                    let should_stop = {
                         let store = state.store.lock().await;
-                        store.value.sharing.input && store.value.peer_binding.as_ref()
-                            .and_then(|binding| lan.peer_services(binding)).is_some_and(|(_, peer)| peer.input)
+                        !store.value.sharing.input
+                            || store.value.peer_binding.is_none()
+                            || store
+                                .value
+                                .peer_binding
+                                .as_ref()
+                                .and_then(|binding| lan.peer_services(binding))
+                                .is_some_and(|(_, peer)| !peer.input)
                     };
-                    if !allow {
+                    if should_stop {
                         state.sharing.stop_if_idle(&state.ddc_access).await;
                     }
                 }
@@ -1327,7 +1396,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                     }
                     // Replies go to the requesting socket instead.
                     Phase::Ready | Phase::Wake | Phase::WakeReady | Phase::WakeFailed => {}
-                    Phase::Preview | Phase::Cancel | Phase::Applied => {
+                    Phase::Preview | Phase::Cancel | Phase::Applied | Phase::InputStatus => {
                         let app = app.clone();
                         tauri::async_runtime::spawn(async move {
                             commands::receive_lan_notice(
@@ -1598,6 +1667,7 @@ mod tests {
             phase: Phase::Preview,
             share_input: false,
             deskflow_firewall: None,
+            input_alert: None,
             side: Side::Local,
             port: None,
         };

@@ -80,6 +80,19 @@ interface OverlaySource {
   label: string | null;
 }
 
+export type InputAlertKind =
+  | "reconnecting"
+  | "recovered"
+  | "disconnected"
+  | "failed"
+  | "macPermission"
+  | "handshake";
+
+export interface InputAlertOverlayEvent {
+  id: string;
+  alert: InputAlertKind;
+}
+
 export interface SwitchOverlayEvent {
   id: string;
   phase: "preview" | "applied";

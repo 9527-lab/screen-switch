@@ -125,12 +125,12 @@ pub fn run() {
             let overlay =
                 WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("index.html".into()))
                     .title("ScreenSwitch")
-                    .inner_size(460.0, 180.0)
+                    .inner_size(520.0, 210.0)
                     .min_inner_size(320.0, 128.0)
                     .visible(false)
                     .decorations(false)
-                    // On Windows, WebView2 supplies the transparent backing;
-                    // the renderer paints only the rounded card.
+                    // Keep the outer window completely transparent on both macOS
+                    // and Windows so only the rounded HUD card is painted.
                     .transparent(true)
                     .always_on_top(true)
                     .skip_taskbar(true)
@@ -142,11 +142,13 @@ pub fn run() {
                     .initialization_script("window.__DDC_OVERLAY__ = true;")
                     .build()?;
             let _ = overlay.set_ignore_cursor_events(true);
-            apply_vibrancy(&overlay);
             crate::peer_services::paste_overlay::setup(app)?;
 
             tauri::async_runtime::spawn(crate::peer_services::run(app.handle().clone()));
             tauri::async_runtime::spawn(crate::peer_services::clipboard(app.handle().clone()));
+            tauri::async_runtime::spawn(crate::commands::supervise_input_sharing(
+                app.handle().clone(),
+            ));
             if listen_for_peers {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -253,7 +255,10 @@ pub(crate) fn show_switch_feedback(app: &AppHandle, result: Result<String, Strin
         Ok(warning)
             if matches!(
                 warning.as_str(),
-                "shareVideoOnly" | "shareVideoOnlyMacPermission" | "shareVideoOnlyHandshake"
+                "shareVideoOnly"
+                    | "shareVideoOnlyMacPermission"
+                    | "shareVideoOnlyHandshake"
+                    | "inputShareDisconnected"
             ) =>
         {
             // Don't steal focus just after switching to the other computer.

@@ -9,16 +9,25 @@ import { WindowsTitleBar } from "./components/WindowsTitleBar";
 import { I18nProvider } from "./services/i18n";
 import "./style.css";
 
+function syncDocumentTheme() {
+  const storedTheme = localStorage.getItem("ddc-theme");
+  const mode =
+    storedTheme === "light" || storedTheme === "dark" || storedTheme === "system"
+      ? storedTheme
+      : "system";
+  const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+  document.documentElement.dataset.theme =
+    mode === "system" ? (systemDark ? "dark" : "light") : mode;
+}
+
 // Apply the persisted / system theme to <html> before the first paint so the
-// renderer never flashes the wrong (dark) tokens before React mounts.
-const storedTheme = localStorage.getItem("ddc-theme");
-const initialMode =
-  storedTheme === "light" || storedTheme === "dark" || storedTheme === "system"
-    ? storedTheme
-    : "system";
-const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-document.documentElement.dataset.theme =
-  initialMode === "system" ? (systemDark ? "dark" : "light") : initialMode;
+// renderer never flashes the wrong (dark) tokens before React mounts, and keep
+// auxiliary windows (overlay / paste-overlay / tray) synchronized live.
+syncDocumentTheme();
+window.addEventListener("storage", (event) => {
+  if (!event.key || event.key === "ddc-theme") syncDocumentTheme();
+});
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncDocumentTheme);
 
 // The backend creates a second tiny window (label "overlay") and marks its
 // webview with this flag before the bundle loads, so it can render the

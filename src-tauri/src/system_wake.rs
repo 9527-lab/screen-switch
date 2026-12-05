@@ -24,7 +24,7 @@ fn schedule(app: &AppHandle, source: &'static str) {
 
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        crate::commands::reset_route_after_wake(&app, source).await;
+        crate::commands::reset_route_after_wake(&app, source, now).await;
     });
 }
 
@@ -36,34 +36,24 @@ pub fn start(app: &AppHandle) {
 mod platform {
     use super::*;
     use block2::RcBlock;
-    use objc2_app_kit::{
-        NSWorkspace, NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
-    };
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
     use objc2_foundation::NSNotification;
     use std::ptr::NonNull;
 
     pub(super) fn start(app: &AppHandle) {
         let center = NSWorkspace::sharedWorkspace().notificationCenter();
-        for (name, source) in unsafe {
-            [
-                (&*NSWorkspaceDidWakeNotification, "macos_did_wake"),
-                (
-                    &*NSWorkspaceScreensDidWakeNotification,
-                    "macos_screens_did_wake",
-                ),
-            ]
-        } {
-            let app = app.clone();
-            let callback = RcBlock::new(move |_notification: NonNull<NSNotification>| {
-                schedule(&app, source);
-            });
-            // NSNotificationCenter keeps the copied block until the returned
-            // token is removed. Keep both tokens alive for the app lifetime.
-            let observer = unsafe {
-                center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &callback)
-            };
-            std::mem::forget(observer);
-        }
+        // Only reset on full machine sleep/wake. Screen-only wake notifications
+        // (NSWorkspaceScreensDidWakeNotification) fire during display_wake::prepare
+        // (`caffeinate -u`) right as a DDC switch starts and would kill the new session.
+        let name = unsafe { &*NSWorkspaceDidWakeNotification };
+        let app = app.clone();
+        let callback = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+            schedule(&app, "macos_did_wake");
+        });
+        let observer = unsafe {
+            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &callback)
+        };
+        std::mem::forget(observer);
     }
 }
 

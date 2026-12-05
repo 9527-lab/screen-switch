@@ -5,7 +5,7 @@ use crate::{
     commands::AppState,
     device::DeviceIdentity,
     lan::{Lan, PeerBinding, Port},
-    sharing::{host_for_target, Offer, RouteFailure},
+    sharing::{host_for_target, EngineRole, Offer, RouteFailure},
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -150,6 +150,23 @@ pub struct Control {
     binding: PeerBinding,
 }
 
+async fn engine_role(state: &AppState, binding: &PeerBinding, local_is_host: bool) -> EngineRole {
+    // Only the persisted, authenticated peer identity determines its platform.
+    #[cfg(target_os = "macos")]
+    let reverse = {
+        let store = state.store.lock().await;
+        store.value.sharing.input && store.value.reverse_mouse_scroll
+    };
+    #[cfg(not(target_os = "macos"))]
+    let reverse = false;
+    EngineRole::for_sharing(
+        local_is_host,
+        &state.lan.local().platform,
+        &binding.peer.platform,
+        reverse,
+    )
+}
+
 impl Control {
     async fn send(&mut self, lan: &Lan, message: Message) -> Result<()> {
         let mut frame = Frame {
@@ -260,7 +277,14 @@ impl Control {
         tracing::info!(target: "screenswitch", event = "input_peer_accepted", %transition, host = local_host);
         state
             .sharing
-            .prepare(local, peer_id, address.ip(), peer, local_host, transition)
+            .prepare(
+                local,
+                peer_id,
+                address.ip(),
+                peer,
+                engine_role(state, &control.binding, local_host).await,
+                transition,
+            )
             .await
             .context(Stage::EngineStart)?;
         // Listen for authenticated peer failure even before the TLS session is up.
@@ -401,7 +425,14 @@ async fn serve(state: &AppState, mut stream: TcpStream, address: SocketAddr) -> 
             .context(Stage::PeerAcceptance)?;
         state
             .sharing
-            .prepare(local, peer, address.ip(), offer, local_host, transition)
+            .prepare(
+                local,
+                peer,
+                address.ip(),
+                offer,
+                engine_role(state, &control.binding, local_host).await,
+                transition,
+            )
             .await
             .context(Stage::EngineStart)?;
         state

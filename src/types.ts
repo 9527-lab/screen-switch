@@ -146,6 +146,7 @@ export function sourceLabel(
 export type SharingSetting = "input" | "clipboard" | "diagnostics";
 export type SharingPreferences = Record<SharingSetting, boolean>;
 export interface SharingSnapshot {
+  reverseMouseScroll?: boolean;
   local: SharingPreferences;
   logsAvailable: boolean;
   peerName: string | null;

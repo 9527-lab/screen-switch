@@ -46,6 +46,8 @@ pub fn run() {
             commands::lan_panel,
             commands::sharing_settings,
             commands::set_sharing_setting,
+            #[cfg(target_os = "macos")]
+            commands::set_reverse_mouse_scroll,
             crate::permissions::permission_status,
             crate::permissions::open_permission_settings,
             crate::permissions::guide_mac_permission,

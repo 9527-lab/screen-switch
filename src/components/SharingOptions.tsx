@@ -53,6 +53,11 @@ export function SharingOptions({ sharing, saving, error, update }: ReturnType<ty
     {sharing && (Object.keys(controls) as SharingSetting[]).map((setting) => <div className="sharing-option" key={setting}>
       <GlassSwitch label={t(controls[setting])} checked={sharing.local[setting]}
         disabled={saving} onChange={(enabled) => void update(() => api.setSharingSetting(setting, enabled))} />
+      {setting === "input" && sharing.reverseMouseScroll !== undefined && <div className="sharing-option__subsetting">
+        <GlassSwitch label={t("reverseMouseScroll")} checked={sharing.reverseMouseScroll}
+          disabled={saving || !sharing.local.input} onChange={(enabled) => void update(() => api.setReverseMouseScroll(enabled))} />
+        <p className="hint">{t(sharing.local.input ? "reverseMouseScrollHint" : "reverseMouseScrollNeedsSharing")}</p>
+      </div>}
       {setting === "clipboard" && sharing.local.clipboard && <p className="hint">{t("sharingClipboardHint")}</p>}
     </div>)}
     <p className="hint">{t("sharingDiagHint")}</p>
@@ -74,7 +79,7 @@ export function SharingOptions({ sharing, saving, error, update }: ReturnType<ty
         <GlassButton size="sm" variant="danger" onClick={() => void run("clear")}>{t("logsClearConfirmButton")}</GlassButton>
       </div>
     </div>}
-    {error && <p className="hint" role="alert">{error}</p>}
+    {error && <p className="hint" role="alert">{error === "reverseMouseScrollNeedsSharing" ? t(error) : error}</p>}
     {feedback && <p className="hint" role={feedback.error ? "alert" : "status"}>{t(feedback.key)}</p>}
   </GlassCard>;
 }

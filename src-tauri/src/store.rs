@@ -95,6 +95,8 @@ pub struct Stored {
     pub config: Config,
     pub display_name: String,
     pub shortcut_enabled: bool,
+    #[cfg(target_os = "macos")]
+    pub reverse_mouse_scroll: bool,
     pub profiles: Vec<Profile>,
     pub peer_binding: Option<PeerBinding>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -117,6 +119,8 @@ impl Default for Stored {
             config: Config::default(),
             display_name: String::new(),
             shortcut_enabled: true,
+            #[cfg(target_os = "macos")]
+            reverse_mouse_scroll: true,
             profiles: vec![],
             peer_binding: None,
             cached_peer_input: None,
@@ -178,6 +182,19 @@ impl Store {
         if let Err(error) = self.save() {
             self.value.cached_peer_input = previous;
             return Err(error);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_reverse_mouse_scroll(&mut self, enabled: bool) -> Result<(), String> {
+        if !self.value.sharing.input {
+            return Err("reverseMouseScrollNeedsSharing".into());
+        }
+        let previous = std::mem::replace(&mut self.value.reverse_mouse_scroll, enabled);
+        if let Err(error) = self.save() {
+            self.value.reverse_mouse_scroll = previous;
+            return Err(format!("{error:#}"));
         }
         Ok(())
     }
@@ -318,6 +335,25 @@ mod tests {
         });
         binding.pairing_id = Some(session);
         binding
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reverse_mouse_scroll_defaults_on_and_persists_when_disabled() {
+        let old: Stored = serde_json::from_str("{}").unwrap();
+        assert!(old.reverse_mouse_scroll);
+        let disk = TestStore::new();
+        let mut store = disk.load();
+        assert!(store.value.reverse_mouse_scroll);
+        store.value.sharing.input = false;
+        assert_eq!(
+            store.set_reverse_mouse_scroll(false),
+            Err("reverseMouseScrollNeedsSharing".into())
+        );
+        assert!(store.value.reverse_mouse_scroll);
+        store.value.sharing.input = true;
+        store.set_reverse_mouse_scroll(false).unwrap();
+        assert!(!disk.load().value.reverse_mouse_scroll);
     }
 
     #[test]

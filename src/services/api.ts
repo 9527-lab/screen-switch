@@ -23,6 +23,7 @@ export const api = {
   save: (request: { config: Config; identity: string | null; name: string }) =>
     invoke("save", { request }),
   switch: (target: Side) => invoke<string>("switch", { target }),
+  setReverseMouseScroll: (enabled: boolean) => invoke<SharingSnapshot>("set_reverse_mouse_scroll", { enabled }),
   setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   setTheme: (theme: ThemeMode) => invoke("set_theme", { theme }),
   pairingState: () => invoke<PairingSnapshot>("pairing_state"),

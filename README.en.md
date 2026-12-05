@@ -59,6 +59,7 @@ After pairing, both computers are visible at a glance.
 - **Keyboard and mouse:** Keep using the same keyboard and mouse after switching computers.
 - **Clipboard:** Copy text or files on one computer and press **⌘V** or **Ctrl+V** on the other. If a large file needs time to download, paste again when prompted.
 - Toggle either feature under **Settings → Device sharing**. Changes sync to the paired computer.
+- **Mac mouse wheel:** Reversal is on by default and can be changed under **Settings → Device sharing** when keyboard and mouse sharing is enabled. It only affects wheel input from Windows to Mac and takes effect the next time you switch back to the Mac.
 
 ## Software updates
 
@@ -103,7 +104,7 @@ rustup target add x86_64-pc-windows-msvc
 pnpm pack:win
 ```
 
-`pnpm pack:win` already prepares the engine, so no separate command is needed. The macOS scroll compatibility patch only affects macOS.
+`pnpm pack:win` already prepares the engine, so no separate command is needed.
 
 Output: `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe`. The installer includes the native engine and frontend; no development server is needed.
 
@@ -120,7 +121,7 @@ Output: `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
 - [m1ddc](https://github.com/waydabber/m1ddc) — Apple Silicon DDC/CI helper.
 - [MonitorControl](https://github.com/MonitorControl/MonitorControl) — reference for the [Intel macOS DDC bridge](src-tauri/resources/vendor/intel-ddc/README.md).
 - [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) — native macOS authorization guide.
-- [Mos](https://github.com/Caldis/Mos) and [Scroll Reverser](https://github.com/pilotmoon/Scroll-Reverser) — references for macOS scroll compatibility.
+- [Mos](https://github.com/Caldis/Mos) and [Scroll Reverser](https://github.com/pilotmoon/Scroll-Reverser) — references for macOS scrolling behavior.
 - [Tauri](https://github.com/tauri-apps/tauri), [React](https://github.com/facebook/react), and [Vite](https://github.com/vitejs/vite) — application shell, UI, and frontend tooling.
 
 ScreenSwitch is [MIT-licensed](LICENSE). Bundled components retain their own licenses; see the license notices and corresponding sources distributed with each build.

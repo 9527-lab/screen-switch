@@ -109,6 +109,35 @@ struct Peer {
     offer: Offer,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EngineRole {
+    Host,
+    Receiver { reverse_scroll: bool },
+}
+
+impl EngineRole {
+    pub(crate) fn for_sharing(
+        local_is_host: bool,
+        local_platform: &str,
+        peer_platform: &str,
+        reverse_mouse_scroll: bool,
+    ) -> Self {
+        if local_is_host {
+            Self::Host
+        } else {
+            Self::Receiver {
+                reverse_scroll: local_platform == "darwin"
+                    && peer_platform == "win32"
+                    && reverse_mouse_scroll,
+            }
+        }
+    }
+
+    fn reverse_scroll(self) -> bool {
+        matches!(self, Self::Receiver { reverse_scroll: true })
+    }
+}
+
 struct Engine {
     peer: Peer,
     child: Child,
@@ -117,7 +146,7 @@ struct Engine {
     connected: Arc<AtomicBool>,
     accessibility_denied: Arc<AtomicBool>,
     controls: PathBuf,
-    local_is_host: bool,
+    role: EngineRole,
 }
 
 pub struct Sharing {
@@ -237,15 +266,16 @@ impl Sharing {
         }
     }
 
-    pub async fn prepare(
+    pub(crate) async fn prepare(
         &self,
         local: Uuid,
         peer_id: Uuid,
         address: IpAddr,
         offer: Offer,
-        local_is_host: bool,
+        role: EngineRole,
         transition: Uuid,
     ) -> Result<()> {
+        let local_is_host = role == EngineRole::Host;
         ensure!(
             matches!(address, IpAddr::V4(ip) if !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast()),
             "invalid address"
@@ -267,7 +297,7 @@ impl Sharing {
         let mut running = self.engine.lock().await;
         if let Some(engine) = running.as_mut() {
             if engine.peer == peer
-                && engine.local_is_host == local_is_host
+                && engine.role == role
                 && engine.child.try_wait()?.is_none()
             {
                 return Ok(());
@@ -304,6 +334,9 @@ impl Sharing {
         }
         let _ = fs::remove_file(base.join("route"));
         let _ = fs::remove_file(base.join("route-result"));
+        // Deskflow applies these built-in client settings only when injecting
+        // received scroll events. No system-wide interception is involved.
+        let invert = if role.reverse_scroll() { "true" } else { "false" };
         fs::write(
             &settings,
             crate::deskflow::render_qsettings(&[
@@ -311,6 +344,8 @@ impl Sharing {
                 ("core/port", &PORT.to_string()),
                 ("client/remoteHost", &address.to_string()),
                 ("client/languageSync", "false"),
+                ("client/invertXScroll", invert),
+                ("client/invertYScroll", invert),
                 // Deskflow 1.27 reads screen names from these INI groups.
                 ("computer_local/name", &own),
                 ("computer_peer/name", &remote),
@@ -376,9 +411,9 @@ impl Sharing {
             connected,
             accessibility_denied,
             controls: base,
-            local_is_host,
+            role,
         });
-        tracing::info!(target: "screenswitch", event = "input_engine_started", %transition, host = local_is_host);
+        tracing::info!(target: "screenswitch", event = "input_engine_started", %transition, host = local_is_host, reverse_shared_scroll = role.reverse_scroll());
         Ok(())
     }
 
@@ -413,7 +448,7 @@ impl Sharing {
         let mut running = self.engine.lock().await;
         let engine = running.as_mut().context("engine missing")?;
         ensure!(
-            engine.local_is_host && engine.connected.load(Ordering::Acquire),
+            engine.role == EngineRole::Host && engine.connected.load(Ordering::Acquire),
             "not a connected host"
         );
         // Use a different request identifier even on retry; an earlier ACK
@@ -692,6 +727,23 @@ async fn observe(
 mod tests {
     use super::*;
 
+    #[test]
+    fn reverses_scroll_only_for_windows_input_received_on_macos() {
+        for local in ["darwin", "win32", "unsupported"] {
+            for peer in ["darwin", "win32", "unsupported"] {
+                for host in [true, false] {
+                    for enabled in [true, false] {
+                        let role = EngineRole::for_sharing(host, local, peer, enabled);
+                        assert_eq!(
+                            role.reverse_scroll(),
+                            !host && enabled && local == "darwin" && peer == "win32"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     #[ignore = "requires prepared Windows Deskflow resources; loopback only"]
@@ -877,7 +929,7 @@ mod tests {
                 remote,
                 std::net::Ipv4Addr::LOCALHOST.into(),
                 peer,
-                true,
+                EngineRole::Host,
                 Uuid::new_v4(),
             )
             .await
@@ -921,7 +973,7 @@ mod tests {
                     client_id,
                     address,
                     client.offer().await?,
-                    true,
+                    EngineRole::Host,
                     transition,
                 )
                 .await?;
@@ -931,7 +983,7 @@ mod tests {
                     server_id,
                     address,
                     server.offer().await?,
-                    false,
+                    EngineRole::Receiver { reverse_scroll: false },
                     transition,
                 )
                 .await?;
@@ -971,7 +1023,7 @@ mod tests {
                 Uuid::new_v4(),
                 std::net::Ipv4Addr::LOCALHOST.into(),
                 fake_host,
-                false,
+                EngineRole::Receiver { reverse_scroll: false },
                 transition,
             )
             .await

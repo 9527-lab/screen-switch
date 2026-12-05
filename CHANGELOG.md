@@ -2,11 +2,16 @@
 
 这里记录 ScreenSwitch 各版本的用户可见变更。安装包见 [GitHub Releases](https://github.com/9527-lab/screen-switch/releases)。
 
+## v0.1.3
+
+- macOS 键鼠共享新增滚轮反向，默认开启，仅影响 Windows 转发到 Mac 的滚轮，不影响本机鼠标或触控板。移除了 Deskflow 的滚动兼容实验补丁。
+- 统一左侧导航图标的视觉大小，并给 macOS 菜单栏面板加上轻微阴影。
+
 ## v0.1.2
 
 - macOS「权限与安全」现在检查 ScreenSwitch 和键鼠共享的防火墙入站规则，并提供授权引导。系统防火墙关闭时，无需额外授权。
 - 通过共享剪贴板粘贴文件时，接收端显示传输进度。
-- 改进 macOS 本机滚轮事件与 Mos、Scroll Reverser 等应用的兼容性。
+- 尝试改进 macOS 第三方滚动工具兼容性（此实验性改动已在 v0.1.3 移除）。
 
 ## v0.1.1
 

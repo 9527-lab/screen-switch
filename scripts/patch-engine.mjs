@@ -221,7 +221,6 @@ Server::~Server()
   showCursor();
   if (m_isPrimary) CGAssociateMouseAndMouseCursorPosition(true);`,
   )
-  patchMacPrimaryScroll(edit)
   edit(
     'src/lib/server/ClientProxy1_3.cpp',
     '    // reset alarm\n    resetHeartbeatTimer();',
@@ -232,90 +231,6 @@ Server::~Server()
     '  ProtocolUtil::writef(getStream(), kMsgCKeepAlive);',
     '  ProtocolUtil::writef(getStream(), kMsgCKeepAlive);\n  LOG_INFO("ddc transport heartbeat queued");',
   )
-}
-
-function patchMacPrimaryScroll(edit) {
-  const header = 'src/lib/platform/OSXComputer.h'
-  const source = 'src/lib/platform/OSXComputer.mm'
-  edit(header, '  bool m_cursorHidden;', `  bool m_cursorHidden;
-  CFMachPortRef m_remoteScrollTap = nullptr;
-  CFRunLoopSourceRef m_remoteScrollSource = nullptr;
-  void startRemoteScrollTap();
-  void stopRemoteScrollTap();
-  static CGEventRef handleRemoteScroll(CGEventTapProxy, CGEventType, CGEventRef, void *);`)
-  edit(source,
-    `        kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, kCGEventMaskForAllEvents, handleCGInputEvent,
-        this`,
-    `        kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
-        kCGEventMaskForAllEvents & ~CGEventMaskBit(kCGEventScrollWheel), handleCGInputEvent, this`)
-  edit(source, '  // A queued leave may have run while stopping the tap.',
-    '  stopRemoteScrollTap();\n  // A queued leave may have run while stopping the tap.')
-  edit(source, '  m_isOnComputer = true;\n  showCursor();',
-    '  m_isOnComputer = true;\n  stopRemoteScrollTap();\n  showCursor();')
-  edit(source, '  // now off computer\n  m_isOnComputer = false;',
-    '  // now off computer\n  m_isOnComputer = false;\n  if (m_isPrimary) startRemoteScrollTap();')
-  edit(source, `  case kCGEventScrollWheel:
-    computer->onMouseWheel(
-        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2)),
-        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1))
-    );
-    break;
-`, '')
-  const callback = '// Quartz event tap support\nCGEventRef OSXComputer::handleCGInputEvent('
-  edit(source, callback, `// No active wheel filter on the local route: Mos/Scroll Reverser can
-// process the original events without waiting for Deskflow's HID callback.
-// Entry/exit and these callbacks share the tap run loop; disable() cleans up
-// after that thread has joined.
-void OSXComputer::startRemoteScrollTap()
-{
-  if (!m_eventTapRunLoop || m_remoteScrollTap) return;
-  m_remoteScrollTap = CGEventTapCreate(
-      kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
-      CGEventMaskBit(kCGEventScrollWheel), handleRemoteScroll, this
-  );
-  if (m_remoteScrollTap)
-    m_remoteScrollSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, m_remoteScrollTap, 0);
-  if (!m_remoteScrollSource) {
-    stopRemoteScrollTap();
-    LOG_ERR("ddc remote scroll capture unavailable");
-    return;
-  }
-  CFRunLoopAddSource(m_eventTapRunLoop, m_remoteScrollSource, kCFRunLoopDefaultMode);
-  LOG_INFO("ddc remote scroll capture started");
-}
-
-void OSXComputer::stopRemoteScrollTap()
-{
-  if (!m_remoteScrollTap) return;
-  CGEventTapEnable(m_remoteScrollTap, false);
-  if (m_remoteScrollSource) {
-    CFRunLoopSourceInvalidate(m_remoteScrollSource);
-    CFRelease(m_remoteScrollSource);
-    m_remoteScrollSource = nullptr;
-  }
-  CFMachPortInvalidate(m_remoteScrollTap);
-  CFRelease(m_remoteScrollTap);
-  m_remoteScrollTap = nullptr;
-  LOG_INFO("ddc remote scroll capture stopped");
-}
-
-CGEventRef OSXComputer::handleRemoteScroll(CGEventTapProxy, CGEventType type, CGEventRef event, void *refcon)
-{
-  auto *computer = static_cast<OSXComputer *>(refcon);
-  if (computer->m_isOnComputer || !computer->m_remoteScrollTap) return event;
-  if (type == kCGEventTapDisabledByTimeout) {
-    if (computer->checkAXPermissions()) CGEventTapEnable(computer->m_remoteScrollTap, true);
-    return event;
-  }
-  if (type != kCGEventScrollWheel) return event;
-  computer->onMouseWheel(
-      computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2)),
-      computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1))
-  );
-  return nullptr;
-}
-
-${callback}`)
 }
 
 function patchMacReceiver(edit) {
@@ -419,7 +334,7 @@ void OSXComputer::refreshDdcReceiverShape(bool notify)
     '  delete[] displays;\n  refreshDdcReceiverShape(false);\n  // We want to notify the peer computer',
   )
   // The receiver only observes pointer activity to restore its cursor. A
-  // read-only tap cannot hold up native scroll processing or other modifiers.
+  // read-only tap does not consume or modify local pointer events.
   edit(
     'src/lib/platform/OSXComputer.mm',
     `    m_eventTapPort = CGEventTapCreate(
@@ -429,8 +344,7 @@ void OSXComputer::refreshDdcReceiverShape(bool notify)
     `    constexpr CGEventMask pointerActivity = CGEventMaskBit(kCGEventMouseMoved) |
         CGEventMaskBit(kCGEventLeftMouseDragged) | CGEventMaskBit(kCGEventRightMouseDragged) |
         CGEventMaskBit(kCGEventOtherMouseDragged) | CGEventMaskBit(kCGEventLeftMouseDown) |
-        CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown) |
-        CGEventMaskBit(kCGEventScrollWheel);
+        CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown);
     m_eventTapPort = CGEventTapCreate(
         kCGHIDEventTap, kCGTailAppendEventTap, kCGEventTapOptionListenOnly, pointerActivity,
         handleCGInputEventSecondary, this
@@ -479,11 +393,6 @@ void OSXComputer::refreshDdcReceiverShape(bool notify)
       `  CGEventRef event = CGEventCreateMouseEvent(m_ddcPointerSource, type, pos, static_cast<CGMouseButton>(${button}));
   if (!event) return;`)
   }
-  edit(receiverSource,
-    '    CGEventRef scrollEvent = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitLine, 2, delta.y, delta.x);',
-    `    // Keep a discrete wheel event and post it before session-level scroll tools.
-    CGEventRef scrollEvent = CGEventCreateScrollWheelEvent(m_ddcPointerSource, kCGScrollEventUnitLine, 2, delta.y, delta.x);
-    if (!scrollEvent) return;`)
   for (const [method, hidden] of [
     ['showCursor', false],
     ['hideCursor', true],
@@ -542,7 +451,6 @@ void OSXComputer::refreshDdcReceiverShape(bool notify)
   case kCGEventLeftMouseDown:
   case kCGEventRightMouseDown:
   case kCGEventOtherMouseDown:
-  case kCGEventScrollWheel:
     if (CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID) == 0)
       computer->showCursor();
     break;

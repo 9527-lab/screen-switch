@@ -884,6 +884,8 @@ pub struct SharingSnapshot {
     local: crate::store::SharingSettings,
     logs_available: bool,
     peer_name: Option<String>,
+    #[cfg(target_os = "macos")]
+    reverse_mouse_scroll: bool,
 }
 
 async fn current_sharing(state: &AppState) -> SharingSnapshot {
@@ -894,6 +896,8 @@ async fn current_sharing(state: &AppState) -> SharingSnapshot {
         local: store.value.sharing,
         logs_available: store.value.sharing.diagnostics && peer.is_some_and(|settings| settings.diagnostics),
         peer_name: binding.map(|b| b.peer.name.clone()),
+        #[cfg(target_os = "macos")]
+        reverse_mouse_scroll: store.value.reverse_mouse_scroll,
     }
 }
 
@@ -933,6 +937,22 @@ pub async fn set_sharing_setting(
         state.sharing.stop().await;
     }
     tracing::info!(target: "screenswitch", event = "sharing_settings_changed", ?setting, enabled);
+    Ok(current_sharing(&state).await)
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn set_reverse_mouse_scroll(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<SharingSnapshot, String> {
+    if window.label() != "main" {
+        return Err("invalid window".into());
+    }
+    let _switch = state.ddc_access.lock().await;
+    state.store.lock().await.set_reverse_mouse_scroll(enabled)?;
+    tracing::info!(target: "screenswitch", event = "reverse_shared_scroll_changed", enabled);
     Ok(current_sharing(&state).await)
 }
 

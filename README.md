@@ -59,6 +59,7 @@ macOS：解压后把 `ScreenSwitch.app` 移到「应用程序」。首次打开�
 - **键鼠共享**：画面切到哪台电脑，就用手头的键盘和鼠标操作哪台。
 - **剪切板共享**：在一台电脑上复制文字或文件，到另一台电脑按 **⌘V** 或 **Ctrl+V**。如果文件较大，收到下载就绪提示后再按一次粘贴。
 - 两项功能都可以在 **设置 → 设备间共享** 独立打开或关闭，设置会同步给已绑定的设备。
+- **Mac 鼠标滚轮：**开启键鼠共享后，可在「设置 → 设备共享」修改默认开启的滚轮反向。它只影响 Windows 共享到 Mac 的滚轮，重新切换到 Mac 后生效。
 
 ## 软件更新
 
@@ -103,7 +104,7 @@ rustup target add x86_64-pc-windows-msvc
 pnpm pack:win
 ```
 
-`pnpm pack:win` 已包含引擎准备步骤，无需单独运行。macOS 滚轮兼容补丁只在 macOS 上生效。
+`pnpm pack:win` 已包含引擎准备步骤，无需单独运行。
 
 安装包位于 `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe`，已内置原生引擎和前端，无需启动开发服务器。
 
@@ -120,7 +121,7 @@ pnpm pack:win
 - [m1ddc](https://github.com/waydabber/m1ddc) — Apple Silicon DDC/CI 辅助程序。
 - [MonitorControl](https://github.com/MonitorControl/MonitorControl) — [Intel macOS DDC 桥](src-tauri/resources/vendor/intel-ddc/README.md)的实现参考。
 - [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) — macOS 原生授权引导。
-- [Mos](https://github.com/Caldis/Mos) 与 [Scroll Reverser](https://github.com/pilotmoon/Scroll-Reverser) — macOS 滚动兼容性参考。
+- [Mos](https://github.com/Caldis/Mos) 与 [Scroll Reverser](https://github.com/pilotmoon/Scroll-Reverser) — macOS 滚动行为参考。
 - [Tauri](https://github.com/tauri-apps/tauri)、[React](https://github.com/facebook/react) 与 [Vite](https://github.com/vitejs/vite) — 应用外壳、界面与前端构建工具。
 
 ScreenSwitch 采用 [MIT 许可证](LICENSE)。随包组件保留各自的许可证，详见与构建产物一同分发的许可说明及对应源码。

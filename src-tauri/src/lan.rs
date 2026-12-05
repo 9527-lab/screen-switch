@@ -10,8 +10,10 @@ use crate::{
     model::Config,
 };
 use anyhow::{ensure, Context, Result};
+#[cfg(target_os = "macos")]
+pub(crate) use link::PeerInput;
 pub(crate) use link::RevokedBinding;
-use link::{Action, LinkMessage, Presence};
+use link::{Action, LinkMessage, Presence, SignedInput};
 pub use pairing::{Issue, Pending};
 use pairing::{Message, Room, Step};
 use serde::{Deserialize, Serialize};
@@ -80,6 +82,12 @@ impl Port {
             protocol: config.input_protocol(),
             value: config.local_input?,
             label: config.local_input_label.clone(),
+        })
+    }
+
+    fn valid_label(&self) -> bool {
+        self.label.as_ref().map_or(true, |label| {
+            label.chars().count() <= 64 && !label.chars().any(char::is_control)
         })
     }
 
@@ -154,6 +162,8 @@ enum Packet {
     Link {
         message: LinkMessage,
         signature: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_v1: Option<SignedInput>,
     },
     Pair {
         message: Message,
@@ -228,12 +238,7 @@ impl Notice {
         ensure!(self.sent_ms.abs_diff(now) <= FRESH_MS, "expired notice");
         ensure!(!self.transition.is_nil(), "invalid transition");
         ensure!(
-            self.port
-                .as_ref()
-                .and_then(|port| port.label.as_ref())
-                .map_or(true, |label| {
-                    label.chars().count() <= 64 && !label.chars().any(char::is_control)
-                }),
+            self.port.as_ref().map_or(true, Port::valid_label),
             "invalid input label"
         );
         DeviceIdentity::verify(
@@ -447,23 +452,37 @@ impl Lan {
         self.room.lock().unwrap().matching_binding(peer, pairing_id)
     }
 
-    fn link_packet(&self, binding: &PeerBinding, action: Action, nonce: Uuid) -> Packet {
-        self.link_packet_with_settings(binding, action, nonce, None, None)
+    #[cfg(target_os = "macos")]
+    pub(crate) fn peer_input(&self, binding: &PeerBinding) -> Option<PeerInput> {
+        self.presence.lock().unwrap().input(binding)
     }
 
-    fn link_packet_with_settings(
+    fn link_packet(&self, binding: &PeerBinding, action: Action, nonce: Uuid) -> Packet {
+        self.sign_link(LinkMessage::new(self, binding, action, nonce), None)
+    }
+
+    fn link_pong(
         &self,
         binding: &PeerBinding,
-        action: Action,
         nonce: Uuid,
-        settings: Option<crate::store::SharingSettings>,
+        settings: crate::store::SharingSettings,
         revisions: Option<crate::store::SharingRevisions>,
+        port: Option<Port>,
     ) -> Packet {
-        let mut message = LinkMessage::new(self, binding, action, nonce);
-        message.settings = settings;
+        let mut message = LinkMessage::new(self, binding, Action::Pong, nonce);
+        message.settings = Some(settings);
         message.revisions = revisions;
+        let input = SignedInput::new(self, &message, port);
+        self.sign_link(message, Some(input))
+    }
+
+    fn sign_link(&self, message: LinkMessage, input_v1: Option<SignedInput>) -> Packet {
         let signature = message.sign(self);
-        Packet::Link { message, signature }
+        Packet::Link {
+            message,
+            signature,
+            input_v1,
+        }
     }
 
     async fn send_link_updates(&self, socket: &UdpSocket, state: &AppState, now: Instant) {
@@ -636,11 +655,18 @@ impl Lan {
         let broadcasts = tokio::task::spawn_blocking(broadcast_addresses)
             .await
             .unwrap_or_else(|_| vec![BROADCAST.into()]);
-        let destinations = direct
+        let known = self.presence.lock().unwrap().address(binding);
+        let mut destinations = Vec::new();
+        for address in known
             .into_iter()
-            .chain(binding.last_address.filter(|saved| Some(*saved) != direct))
+            .chain(direct)
+            .chain(binding.last_address)
             .chain(broadcasts)
-            .collect::<Vec<_>>();
+        {
+            if !destinations.contains(&address) {
+                destinations.push(address);
+            }
+        }
         self.await_ready(&socket, &destinations, binding, transition, side, share_input)
             .await
     }
@@ -1071,7 +1097,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                     .await;
                 }
             }
-            Packet::Link { message, signature } => {
+            Packet::Link { message, signature, input_v1 } => {
                 if message.to != lan.device.id {
                     continue;
                 }
@@ -1106,28 +1132,54 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 }
                 match message.action {
                     Action::Ping => {
-                        let (settings, revisions) = {
+                        let (settings, revisions, port) = {
                             let store = state.store.lock().await;
-                            (store.value.sharing, store.value.sharing_revisions)
+                            // Do not send configuration to a revoked or superseded pairing.
+                            if !store
+                                .value
+                                .peer_binding
+                                .as_ref()
+                                .is_some_and(|b| b.same_pairing(&binding))
+                            {
+                                continue;
+                            }
+                            (
+                                store.value.sharing,
+                                store.value.sharing_revisions,
+                                Port::from_config(&store.value.config),
+                            )
                         };
                         send_packet(
                             &socket,
-                            lan.link_packet_with_settings(
+                            lan.link_pong(
                                 &binding,
-                                Action::Pong,
                                 message.nonce,
-                                Some(settings),
+                                settings,
                                 revisions.authored_by(lan.device.id),
+                                port,
                             ),
                             address,
                         )
                         .await
                     }
                     Action::Pong => {
-                        let fresh = lan.presence.lock().unwrap().pong(
-                            &binding, message.nonce, address, Instant::now(), message.settings,
-                        );
-                        if let (true, Some(values), Some(revisions)) = (fresh, message.settings, message.revisions) {
+                        let input = input_v1.and_then(|signed| signed.verify(&message, &binding).ok());
+                        let Some(changed) = lan.presence.lock().unwrap().pong(
+                            &binding,
+                            message.nonce,
+                            address,
+                            Instant::now(),
+                            message.settings,
+                            input,
+                        ) else {
+                            continue;
+                        };
+                        if changed {
+                            tracing::debug!(target: "screenswitch", event = "lan_peer_snapshot_changed");
+                            #[cfg(target_os = "macos")]
+                            crate::tray::invalidate_peer_input(&app);
+                        }
+                        if let (Some(values), Some(revisions)) = (message.settings, message.revisions) {
                             let app = app.clone();
                             tauri::async_runtime::spawn(async move {
                                 commands::sync_peer_sharing(&app.state::<AppState>(), &binding, values, revisions).await;

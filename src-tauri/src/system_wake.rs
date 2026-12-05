@@ -109,7 +109,7 @@ mod platform {
 
     unsafe fn message_loop() {
         let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
-        if instance == 0 {
+        if instance.is_null() {
             tracing::warn!(target: "screenswitch", event = "system_wake_monitor_failed", platform = "windows");
             return;
         }
@@ -135,12 +135,12 @@ mod platform {
                 0,
                 0,
                 HWND_MESSAGE,
-                0,
+                std::ptr::null_mut(),
                 instance,
-                std::ptr::null(),
+                std::ptr::null_mut(),
             )
         };
-        if window == 0 {
+        if window.is_null() {
             unsafe { UnregisterClassW(class_name.as_ptr(), instance) };
             tracing::warn!(target: "screenswitch", event = "system_wake_monitor_failed", platform = "windows");
             return;
@@ -149,7 +149,7 @@ mod platform {
             unsafe { RegisterSuspendResumeNotification(window, DEVICE_NOTIFY_WINDOW_HANDLE) };
         let mut message: MSG = unsafe { std::mem::zeroed() };
         loop {
-            let result = unsafe { GetMessageW(&mut message, 0, 0, 0) };
+            let result = unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) };
             if result <= 0 {
                 break;
             }

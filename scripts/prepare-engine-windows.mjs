@@ -78,7 +78,7 @@ export function prepareWindowsCore({ root, cache, source, sourceRevision, target
   run('cmake.exe', ['-E', 'tar', 'xf', qtSource, '--', `${qtSourceName}/LICENSES`], patchedRoot)
   cpSync(join(patchedRoot, qtSourceName, 'LICENSES'), join(target, 'licenses', 'qtbase'), { recursive: true })
   copyFileSync(join(sslSource, 'LICENSE.txt'), join(target, 'licenses', 'OPENSSL-LICENSE.txt'))
-  copyFileSync(opensslArchive, join(target, `openssl-${opensslVersion}.tar.gz`))
+  copyFileSync(opensslArchive, join(target, `openssl-${opensslVersion}-source.tar.gz`))
   copyFileSync(qtSource, join(target, `${qtSourceName}.tar.xz`))
   return { patchSha256, qtVersion, opensslVersion }
 }

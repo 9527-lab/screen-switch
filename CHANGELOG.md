@@ -2,6 +2,11 @@
 
 这里记录 ScreenSwitch 各版本的用户可见变更。安装包见 [GitHub Releases](https://github.com/9527-lab/screen-switch/releases)。
 
+## v0.1.5
+
+- 修复 Windows 版本在 `windows-sys 0.61` 下因窗口指针类型不兼容而无法编译的问题。
+- 修复 Windows 发布包缺少 OpenSSL 对应源码归档的问题，确保后续版本可完整复现和发布。
+
 ## v0.1.4
 
 - 应用内更新后不再丢失 macOS 的辅助功能、输入监控与防火墙授权：本地打包改用稳定的 Apple Development 签名，ScreenSwitch 与内置 Deskflow 使用同一身份。

@@ -7,15 +7,12 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { compareVersions, isUploaded, makeManifest, platformAssets, repositoryFromEndpoint, validateReleaseVersion } from './release-artifacts.mjs'
 
-const root = fileURLToPath(new URL('../', import.meta.url))
-const target = join(root, 'src-tauri', 'target')
+const defaultRoot = fileURLToPath(new URL('../', import.meta.url))
+let root, target, buildEnv, publicEnv
 const configFile = 'src-tauri/tauri.conf.json'
 const versionFiles = ['package.json', configFile, 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock']
 const text = (file) => readFileSync(file, 'utf8')
 const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
-const buildEnv = { ...process.env, CARGO_TARGET_DIR: target }
-const publicEnv = { ...buildEnv, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' }
-for (const key of ['TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PATH', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD', 'TAURI_PRIVATE_KEY', 'TAURI_PRIVATE_KEY_PATH', 'TAURI_PRIVATE_KEY_PASSWORD', 'APPLE_PASSWORD', 'APPLE_API_KEY']) delete publicEnv[key]
 
 function run(cmd, args, { capture = false, quiet = false, env = publicEnv } = {}) {
   const result = spawnSync(cmd, args, {
@@ -210,7 +207,7 @@ function verifyDraft(repository, tag, version, draft, profiles, pubkey, dir) {
     verifyArtifact(join(dir, platform.update), signature, pubkey, dir, version, platform.builtName)
     signatures.set(platform.signature, signature)
   }
-  return makeManifest({ repository, version, notes: draft.body ?? '', date: new Date(), assets, signatures })
+  return makeManifest({ repository, version, notes: draft.body ?? '', date: new Date(), assets, signatures, draftUrl: draft.html_url })
 }
 
 async function confirmPublicFeed(endpoint, expected) {
@@ -269,20 +266,29 @@ async function publishDraft({ repository, endpoint, tag, version, profiles, pubk
 
 async function main() {
   const { positionals: [platform, requested, ...extra], values } = parseArgs({
-    allowPositionals: true, options: { 'notes-file': { type: 'string' }, 'build-only': { type: 'boolean' }, notarize: { type: 'boolean' } },
+    allowPositionals: true, options: { 'notes-file': { type: 'string' }, 'build-only': { type: 'boolean' }, notarize: { type: 'boolean' }, 'source-dir': { type: 'string' } },
   })
-  if (extra.length || !['macos', 'windows', 'finalize'].includes(platform)) throw new Error('Usage: <macos|windows|finalize> VERSION [--notes-file FILE] [--build-only] [--notarize (macOS only)]')
+  if (extra.length || !['macos', 'windows', 'finalize'].includes(platform)) throw new Error('Usage: <macos|windows|finalize> VERSION [--notes-file FILE] [--build-only] [--notarize (macOS only)] [--source-dir TAG_CHECKOUT]')
   if (values.notarize && platform !== 'macos') throw new Error('--notarize is for macOS builds only.')
   const version = validateReleaseVersion(requested)
   const tag = `v${version}`
   if ((platform === 'macos' && process.platform !== 'darwin') || (platform === 'windows' && process.platform !== 'win32')) {
     throw new Error(`Run the ${platform} release script on its native operating system.`)
   }
+  if (values['source-dir'] !== undefined && (!values['source-dir'] || values['build-only'])) {
+    throw new Error('--source-dir requires an existing draft and a clean checkout of its tag.')
+  }
+  // Use fixed tooling to resume an existing draft without rebuilding from a different commit.
+  root = values['source-dir'] ? realpathSync(values['source-dir']) : defaultRoot
+  target = join(root, 'src-tauri', 'target')
+  buildEnv = { ...process.env, CARGO_TARGET_DIR: target }
+  publicEnv = { ...buildEnv, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' }
+  for (const key of ['TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PATH', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD', 'TAURI_PRIVATE_KEY', 'TAURI_PRIVATE_KEY_PATH', 'TAURI_PRIVATE_KEY_PASSWORD', 'APPLE_PASSWORD', 'APPLE_API_KEY']) delete publicEnv[key]
   const config = JSON.parse(text(join(root, configFile)))
   const current = validateReleaseVersion(config.version)
   const finalize = platform === 'finalize'
   if (finalize && (values['build-only'] || values['notes-file'] || version !== current)) {
-    throw new Error('Finalize from the exact release tag; edit notes on the draft first. No extra flags are accepted.')
+    throw new Error('Finalize from the exact release tag; edit notes on the draft first. Only --source-dir is accepted.')
   }
   const { endpoints: [endpoint], pubkey, requireSignedVersion } = config.plugins.updater
   if (!requireSignedVersion || !pubkey || !config.bundle.createUpdaterArtifacts) throw new Error('Updater signing and signed-version checks must be enabled.')
@@ -325,6 +331,7 @@ async function main() {
     if (values['build-only']) syncVersion(current, version)
     else {
       draft = ensureCurrentRelease(listReleases(repository), version, tag)
+      if (values['source-dir'] && (!draft || current !== version)) throw new Error('--source-dir requires an existing draft and a clean checkout of its tag.')
       pushTag = initializeSource(current, version, tag, draft)
     }
     const info = profiles[platform === 'macos' ? 0 : 1]

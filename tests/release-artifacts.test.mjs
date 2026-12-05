@@ -36,6 +36,18 @@ test('a draft manifest does not invent artifacts for an absent or incomplete pla
   assert.throws(() => makeManifest(assetsFor()), /No complete/);
 });
 
+test('a verified draft asset with a temporary GitHub slug uses the final tag URL', () => {
+  const args = assetsFor(profiles[0]);
+  const slug = 'untagged-1234567890abcdef';
+  args.draftUrl = `https://github.com/${repository}/releases/tag/${slug}`;
+  const asset = args.assets.get(profiles[0].update);
+  asset.browser_download_url = `https://github.com/${repository}/releases/download/${slug}/${profiles[0].update}`;
+  assert.equal(makeManifest(args).platforms['darwin-aarch64'].url, baseUrl + profiles[0].update);
+  assert.throws(() => makeManifest({ ...args, draftUrl: undefined }), /valid GitHub download URL/);
+  assert.throws(() => makeManifest({ ...args, draftUrl: args.draftUrl + '0' }), /valid GitHub download URL/);
+  assert.throws(() => makeManifest({ ...args, draftUrl: args.draftUrl.replace(repository, 'other/project') }), /valid GitHub download URL/);
+});
+
 test('manifest rejects an unverified signature or a URL for a different tag/asset', () => {
   const args = assetsFor(profiles[1]);
   args.assets.get(profiles[1].update).browser_download_url = baseUrl + profiles[1].signature;

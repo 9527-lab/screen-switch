@@ -40,18 +40,23 @@ export function isUploaded(asset) {
 }
 
 // `signatures` contains exact .sig file contents, pre-verified against the actual
-// downloaded assets. Use the URL returned by GitHub, never an assumed file name.
-export function makeManifest({ repository, version, notes, date, assets, signatures }) {
+// downloaded assets. Drafts can use an `untagged-*` URL that will change on publication.
+export function makeManifest({ repository, version, notes, date, assets, signatures, draftUrl }) {
+  const releaseBase = `https://github.com/${repository}/releases/`
+  const draftPrefix = `${releaseBase}tag/`
+  const draftSlug = draftUrl?.startsWith(draftPrefix) ? draftUrl.slice(draftPrefix.length) : ''
+  const temporarySlug = /^untagged-[a-f0-9]+$/.test(draftSlug) ? draftSlug : null
   const platforms = {}
   for (const platform of platformAssets(version)) {
     if (!platform.names.every((name) => isUploaded(assets.get(name)))) continue
     const signature = signatures.get(platform.signature)
     const url = assets.get(platform.update).browser_download_url
-    const expected = `https://github.com/${repository}/releases/download/v${version}/${platform.update}`
-    if (typeof signature !== 'string' || !signature.trim() || url !== expected) {
+    const expected = `${releaseBase}download/v${version}/${platform.update}`
+    const temporary = temporarySlug && `${releaseBase}download/${temporarySlug}/${platform.update}`
+    if (typeof signature !== 'string' || !signature.trim() || (url !== expected && (!temporary || url !== temporary))) {
       throw new Error(`Missing a verified signature or valid GitHub download URL for ${platform.update}.`)
     }
-    for (const target of platform.targets) platforms[target] = { signature, url }
+    for (const target of platform.targets) platforms[target] = { signature, url: expected }
   }
   if (!Object.keys(platforms).length) throw new Error('No complete, verified platform assets exist on this release.')
   return { version, notes, pub_date: new Date(date).toISOString(), platforms }

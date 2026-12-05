@@ -1,8 +1,12 @@
-# ScreenSwitch
+<p align="center">
+  <img src="src-tauri/icons/icon.png" width="112" alt="ScreenSwitch">
+</p>
 
-简体中文 · [English](README.en.md)
+<h1 align="center">ScreenSwitch</h1>
 
-**一块屏，两台电脑，一套键鼠。不用额外买 KVM。**
+<p align="center"><strong>一台显示器，两台电脑。一键切换画面，共享键鼠和剪贴板。</strong></p>
+
+<p align="center">简体中文 · <a href="README.en.md">English</a></p>
 
 Mac 写代码，Windows 跑游戏或测试？把它们接到同一台显示器，按 **Ctrl + Shift + →** 就能切换信号源。开启键鼠共享后，手不用离开原来的键盘和鼠标，继续操作屏幕上那台电脑。
 

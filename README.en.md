@@ -1,8 +1,12 @@
-# ScreenSwitch
+<p align="center">
+  <img src="src-tauri/icons/icon.png" width="112" alt="ScreenSwitch">
+</p>
 
-[简体中文](README.md) · English
+<h1 align="center">ScreenSwitch</h1>
 
-**One monitor. Two computers. One keyboard and mouse. No extra KVM.**
+<p align="center"><strong>One monitor, two computers. Switch between them with a shortcut and share your keyboard, mouse, and clipboard.</strong></p>
+
+<p align="center"><a href="README.md">简体中文</a> · English</p>
 
 Code on your Mac and test or play on Windows? Connect both computers to the same monitor and press **Ctrl + Shift + →** to change its input. With input sharing on, keep using the keyboard and mouse already under your hands to control the computer on screen.
 

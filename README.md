@@ -31,6 +31,8 @@ Mac 写代码，Windows 跑游戏或测试？把它们接到同一台显示器�
 
 从 [GitHub Releases](https://github.com/9527-lab/screen-switch/releases) 查看对应版本：macOS 选通用版 App 归档，Windows 选 x64 安装包。若没有适用的安装包，请[从源码构建](#从源码构建)。
 
+macOS：解压后把 `ScreenSwitch.app` 移到「应用程序」。首次打开若因未公证而被拦截，请先确认是从上述官方仓库下载的，再到 **系统设置 → 隐私与安全性** 点击 **仍要打开**。无需关闭系统安全检查。
+
 ## 使用条件
 
 - 两台电脑连到同一台显示器，并在同一个可信局域网运行相同版本的 ScreenSwitch。
@@ -88,7 +90,7 @@ pnpm pack:mac:universal
 
 产物位于 `src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app`。仅修改应用代码时可复用已准备好的运行时。首次构建，或拉取含有引擎源码、补丁、依赖或架构变更的分支后，请先运行 `pnpm prepare:engine:universal`；仅运行 `pnpm pack:mac:universal` 不会重编引擎。仅构建 Apple Silicon 版可运行 `pnpm prepare:engine -- --arch arm64`，再运行 `pnpm pack:mac --target aarch64-apple-darwin`。仅构建 Intel 版时分别使用 `x64` 和 `x86_64-apple-darwin`。
 
-本地反复打包时，在仓库外设置 `APPLE_SIGNING_IDENTITY`，或通过 `git config --local screenswitch.macos-signing-identity <证书指纹>` 指定签名。沿用同一签名身份，并覆盖同一安装位置的 App；使用临时签名则可能每次重编都需要重新授权。公开分发时使用 Developer ID Application 证书，在仓库外配置 `APPLE_SIGNING_IDENTITY`、`APPLE_TEAM_ID`、`APPLE_ID` 和 `APPLE_PASSWORD`，再运行 `pnpm pack:mac:release` 完成签名与公证。
+本地反复打包时，在仓库外设置 `APPLE_SIGNING_IDENTITY`，或通过 `git config --local screenswitch.macos-signing-identity <证书指纹>` 指定签名。沿用同一签名身份，并覆盖同一安装位置的 App；使用临时签名则可能每次重编都需要重新授权。发布包默认使用免费的 ad-hoc 签名，不做 Apple 公证；这不影响应用独立验证 GitHub Releases 的更新包签名。
 
 ### Windows x64
 

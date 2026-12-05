@@ -14,7 +14,7 @@ interface Port {
   protocol: InputProtocol;
 }
 interface PeerInput { port: Port | null }
-interface Peer { id: string; pairing: string | null; name: string; input: PeerInput | null }
+interface Peer { name: string; input: PeerInput | null }
 interface Snapshot extends ShortcutStatus {
   displayName: string;
   locale: Locale;
@@ -25,7 +25,6 @@ interface Snapshot extends ShortcutStatus {
 
 type Action = "hide" | "settings" | "quit";
 const perform = (action: Action) => invoke<void>("tray_action", { action });
-const bindingKey = (peer: Peer | null) => peer ? `${peer.id}/${peer.pairing ?? ""}` : "";
 const portName = (port: Port) => port.label?.trim() || sourceLabel(
   port.protocol === "input-alt" ? ALT_SOURCES : STANDARD_SOURCES, port.value,
 );
@@ -34,7 +33,6 @@ export default function MacTray() {
   useTheme();
   const { t, setLocale } = useI18n();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [legacyInput, setLegacyInput] = useState<{ key: string; input: PeerInput } | null>(null);
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState<Side | "shortcut" | "action" | null>(null);
   const pending = useRef(false);
@@ -47,35 +45,13 @@ export default function MacTray() {
   useEffect(() => {
     let live = true;
     let generation = 0;
-    let knownPeer: string | undefined;
-    let probe: { key: string } | undefined;
-    let retryLegacy = false;
-    const refresh = async (probeLegacy = false) => {
-      retryLegacy ||= probeLegacy;
+    const refresh = async () => {
       const request = ++generation;
       try {
         const next = await invoke<Snapshot>("tray_snapshot");
         if (!live || request !== generation) return;
         setSnapshot(next);
         setLocale(next.locale);
-        const peer = next.peer;
-        const key = bindingKey(peer);
-        const shouldProbe = retryLegacy || key !== knownPeer;
-        retryLegacy = false;
-        if (key !== knownPeer) {
-          knownPeer = key;
-          probe = undefined;
-          setLegacyInput(null);
-        }
-        if (!peer || peer.input || !shouldProbe || probe?.key === key) return;
-        const lookup = { key };
-        probe = lookup;
-        try {
-          const input = await invoke<PeerInput | null>("tray_legacy_peer_input", { id: peer.id, pairing: peer.pairing });
-          if (live && probe === lookup && input) setLegacyInput({ key, input });
-        } finally {
-          if (probe === lookup) probe = undefined;
-        }
       } catch (error) {
         if (live && request === generation) setFeedback(String(error));
       }
@@ -85,9 +61,9 @@ export default function MacTray() {
         if (!live) return;
         panel.current?.focus({ preventScroll: true });
         if (!pending.current) setFeedback("");
-        void refresh(true);
+        void refresh();
       }, { target: "tray-panel" }),
-      listen("tray-peer-input-changed", () => { if (live) void refresh(true); }, { target: "tray-panel" }),
+      listen("tray-peer-input-changed", () => { if (live) void refresh(); }, { target: "tray-panel" }),
       listen("tray-changed", () => { if (live) void refresh(); }, { target: "tray-panel" }),
     ];
     // Subscribe before the initial snapshot so a change during startup is not lost.
@@ -141,7 +117,7 @@ export default function MacTray() {
 
   const peer = snapshot?.peer ?? null;
   const local = snapshot?.local ?? null;
-  const remote = peer?.input ?? (legacyInput?.key === bindingKey(peer) ? legacyInput?.input : null);
+  const remote = peer?.input;
   const selected = snapshot?.lastTarget ?? (local ? "local" : null);
   const rows = [
     ...(local ? [{ side: "local" as const, label: portName(local), hint: t("trayThisComputer"), ready: true }] : []),
@@ -182,9 +158,9 @@ export default function MacTray() {
       {feedback && <div className="mac-tray__feedback" role="status">{t(feedback)}</div>}
       <footer className="mac-tray__footer">
         <button type="button" title={t("traySettings")} aria-label={t("traySettings")} disabled={busy === "action"}
-          onClick={() => void perform("settings").catch(error => setFeedback(String(error)))}><SettingsIcon size={17}/></button>
+          onClick={() => void perform("settings").catch(error => setFeedback(String(error)))}><SettingsIcon size={14} strokeWidth={2.2} /></button>
         <button type="button" title={t("trayQuit")} aria-label={t("trayQuit")} disabled={busy !== null}
-          onClick={() => void run("action", () => perform("quit"))}><PowerIcon size={17}/></button>
+          onClick={() => void run("action", () => perform("quit"))}><PowerIcon size={18} /></button>
       </footer>
     </section>
   );

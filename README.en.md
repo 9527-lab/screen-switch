@@ -21,7 +21,7 @@ Code on your Mac and test or play on Windows? Connect both computers to the same
 - **Keep your keyboard and mouse.** They follow the computer on screen.
 - **Paste text and files across computers.** Large file transfers start only when you paste.
 
-## macOS menu bar
+## Quick switching from the menu bar
 
 Switch computers without opening the main window. Open ScreenSwitch from the menu bar to see each computer and its video input, then pick the one you want on screen. Use the toggle at the top to pause the switching shortcut, or the gear at the bottom to open Settings.
 

@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  DesktopIcon,
   InfoIcon,
   MonitorIcon,
   RefreshIcon,
@@ -514,7 +515,7 @@ function Sidebar(props: {
           className={view === "main" ? "is-active" : ""}
           onClick={() => onNavigate("main")}
         >
-          <MonitorIcon size={17} />
+          <span className="sidebar__nav-icon"><DesktopIcon size={17} /></span>
           <span>{t("navSwitch")}</span>
         </button>
         <button
@@ -522,7 +523,7 @@ function Sidebar(props: {
           className={view === "settings" ? "is-active" : ""}
           onClick={() => onNavigate("settings")}
         >
-          <SettingsIcon size={17} />
+          <span className="sidebar__nav-icon"><SettingsIcon size={15} strokeWidth={2} /></span>
           <span>{t("navSettings")}</span>
         </button>
         <button
@@ -530,7 +531,7 @@ function Sidebar(props: {
           className={view === "about" ? "is-active" : ""}
           onClick={() => onNavigate("about")}
         >
-          <InfoIcon size={17} />
+          <span className="sidebar__nav-icon"><InfoIcon size={18} strokeWidth={1.65} /></span>
           <span>{t("navAbout")}</span>
         </button>
       </nav>

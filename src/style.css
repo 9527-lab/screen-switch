@@ -177,6 +177,15 @@ input {
   transition: background 0.14s ease, color 0.14s ease;
 }
 
+/* Center the optically sized glyphs without shifting the labels. */
+.sidebar__nav-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 18px;
+}
+
 .sidebar__nav button:hover {
   background: var(--glass-bg);
   color: var(--text-primary);

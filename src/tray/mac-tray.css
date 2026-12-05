@@ -2,6 +2,11 @@ html[data-surface="tray"], html[data-surface="tray"] body, html[data-surface="tr
   height: auto;
 }
 
+/* Transparent space for the shadow; match the window gutters in tray/macos.rs. */
+.mac-tray-frame {
+  padding: 5px 10px 12px;
+}
+
 .mac-tray {
   display: flex;
   flex-direction: column;
@@ -9,6 +14,7 @@ html[data-surface="tray"], html[data-surface="tray"] body, html[data-surface="tr
   padding: 6px;
   border-radius: 13px;
   background: var(--window-bg);
+  box-shadow: 0 2px 7px var(--shadow-color), 0 1px 2px var(--card-shadow);
   font-size: 13px;
   overflow: hidden;
   max-height: 320px;

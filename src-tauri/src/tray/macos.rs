@@ -11,15 +11,16 @@ use tauri::{
 };
 
 const PANEL: &str = "tray-panel";
-const WIDTH: f64 = 274.0;
-const INITIAL_HEIGHT: f64 = 139.0;
-const INSET: f64 = 5.0;
+// Include the transparent shadow gutters from mac-tray.css.
+const WIDTH: f64 = 274.0 + 2.0 * 10.0;
+const VERTICAL_GUTTER: u32 = 5 + 12;
+const INITIAL_HEIGHT: u32 = 139 + VERTICAL_GUTTER;
 
 pub(crate) fn setup(app: &App, _locale: &str) -> tauri::Result<()> {
     let panel =
         WebviewWindowBuilder::new(app, PANEL, WebviewUrl::App("index.html?view=tray".into()))
             .title("ScreenSwitch")
-            .inner_size(WIDTH, INITIAL_HEIGHT)
+            .inner_size(WIDTH, f64::from(INITIAL_HEIGHT))
             .visible(false)
             .focused(false)
             .decorations(false)
@@ -77,12 +78,12 @@ fn toggle_panel(tray: &TrayIcon, panel: &WebviewWindow) -> tauri::Result<()> {
         let window = button.window()?;
         let frame = window.frame();
         let work = window.screen()?.visibleFrame();
-        let left = work.origin.x + INSET;
-        let right = (work.origin.x + work.size.width - WIDTH - INSET).max(left);
+        let left = work.origin.x;
+        let right = (work.origin.x + work.size.width - WIDTH).max(left);
         let center = frame.origin.x + frame.size.width / 2.0;
         // AppKit frames are already in points on every screen. Tao's logical
         // position uses the same x axis but flips y around the primary height.
-        let y = frame.origin.y.min(work.origin.y + work.size.height) - INSET;
+        let y = frame.origin.y.min(work.origin.y + work.size.height);
         Some(LogicalPosition::new(
             (center - WIDTH / 2.0).clamp(left, right),
             core_graphics::display::CGDisplay::main().pixels_high() as f64 - y,
@@ -207,7 +208,10 @@ pub(crate) async fn tray_switch(
 pub(crate) fn tray_resize(window: WebviewWindow, height: u32) -> Result<(), String> {
     require_panel(&window)?;
     window
-        .set_size(LogicalSize::new(WIDTH, f64::from(height.clamp(100, 320))))
+        .set_size(LogicalSize::new(
+            WIDTH,
+            f64::from(height.clamp(100 + VERTICAL_GUTTER, 320 + VERTICAL_GUTTER)),
+        ))
         .map_err(|error| error.to_string())
 }
 

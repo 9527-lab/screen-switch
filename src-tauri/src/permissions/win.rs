@@ -122,14 +122,11 @@ fn firewall_image(path: &Path) -> Vec<u16> {
         .collect()
 }
 
-fn rules_for(engine: bool, input: bool, services: bool) -> Vec<FirewallRule> {
+fn app_rules(input: bool, services: bool) -> Vec<FirewallRule> {
     let tcp = |ports| FirewallRule {
         protocol: NET_FW_IP_PROTOCOL_TCP,
         ports,
     };
-    if engine {
-        return vec![tcp(vec![crate::sharing::PORT])];
-    }
     let mut rules = vec![FirewallRule {
         protocol: NET_FW_IP_PROTOCOL_UDP,
         ports: vec![crate::lan::PORT],
@@ -164,19 +161,14 @@ impl FirewallRule {
             .join(",")
     }
 
-    fn name(&self, image: &[u16], engine: bool) -> String {
+    fn name(&self, image: &[u16]) -> String {
         let mut hash = Sha256::new();
         for unit in image {
             hash.update(unit.to_le_bytes());
         }
         let id = hex::encode(&hash.finalize()[..8]);
-        let app = if engine {
-            "ScreenSwitch Deskflow"
-        } else {
-            "ScreenSwitch"
-        };
         format!(
-            "{app} Local Subnet {} {} ({id})",
+            "ScreenSwitch Local Subnet {} {} ({id})",
             self.protocol_name(),
             self.port_list()
         )
@@ -269,9 +261,8 @@ fn elevated_netsh(parameters: &[u16], owner: isize) -> Result<bool> {
     Ok(true)
 }
 
-pub(super) fn authorize(
+pub(super) fn authorize_app_firewall(
     path: &Path,
-    engine: bool,
     input: bool,
     services: bool,
     owner: isize,
@@ -294,8 +285,8 @@ pub(super) fn authorize(
     let _apartment = Apartment::init_with(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)?;
     let policy: INetFwPolicy2 =
         unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)? };
-    for rule in rules_for(engine, input, services) {
-        let name = rule.name(&image, engine);
+    for rule in app_rules(input, services) {
+        let name = rule.name(&image);
         let read_rule = || rule.installed(&unsafe { policy.Rules()? }, &image, &name);
         match read_rule() {
             Ok(true) => continue,
@@ -332,7 +323,7 @@ pub(super) fn authorize(
     let mgr: INetFwMgr = unsafe { CoCreateInstance(&NetFwMgr, None, CLSCTX_INPROC_SERVER)? };
     let path = OsString::from_wide(&image);
     Ok(
-        match firewall_status(&mgr, Path::new(&path), engine, input, services) {
+        match app_firewall_status(&mgr, Path::new(&path), input, services) {
             Status::Granted => FirewallAuthorization::Ready,
             _ => FirewallAuthorization::NotEffective,
         },
@@ -342,31 +333,16 @@ pub(super) fn authorize(
 // Called by the authorization page and before Windows may host Deskflow.
 pub(super) fn engine_firewall(path: &Path) -> Status {
     fn check(path: &Path) -> Result<Status> {
-        let _apartment = Apartment::init_with(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)?;
-        let policy: INetFwPolicy2 =
-            unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)? };
-        let rule = &rules_for(true, false, false)[0];
-        let image = firewall_image(path);
-        let installed = rule.installed(
-            &unsafe { policy.Rules()? },
-            &image,
-            &rule.name(&image, true),
-        )?;
+        let _apartment = Apartment::init()?;
         let mgr: INetFwMgr = unsafe { CoCreateInstance(&NetFwMgr, None, CLSCTX_INPROC_SERVER)? };
-        let path = OsString::from_wide(&image);
-        Ok(
-            match allowed(
-                &mgr,
-                Path::new(&path),
-                crate::sharing::PORT,
-                NET_FW_IP_PROTOCOL_TCP,
-            ) {
-                Some(true) => Status::Granted,
-                Some(false) if installed => Status::Ineffective,
-                Some(false) => Status::Missing,
-                None => Status::Unknown,
-            },
-        )
+        let path = OsString::from_wide(&firewall_image(path));
+        // Check effective access regardless of who created the existing rule.
+        Ok(combine([allowed(
+            &mgr,
+            Path::new(&path),
+            crate::sharing::PORT,
+            NET_FW_IP_PROTOCOL_TCP,
+        )]))
     }
     check(path).unwrap_or_else(|err| {
         tracing::warn!(target: "screenswitch", event = "deskflow_firewall_check_failed", error = %format_args!("{err:#}"));
@@ -374,15 +350,14 @@ pub(super) fn engine_firewall(path: &Path) -> Status {
     })
 }
 
-fn firewall_status(
+fn app_firewall_status(
     mgr: &INetFwMgr,
     path: &Path,
-    engine: bool,
     input: bool,
     services: bool,
 ) -> Status {
     combine(
-        rules_for(engine, input, services)
+        app_rules(input, services)
             .iter()
             .flat_map(|rule| rule.ports.iter().map(move |&port| (port, rule.protocol)))
             .map(|(port, protocol)| allowed(mgr, path, port, protocol)),
@@ -407,7 +382,7 @@ pub(super) fn firewall(
     let app = std::env::current_exe()
         .ok()
         .map_or(Status::Unknown, |path| {
-            firewall_status(&mgr, &path, false, input, clipboard || diagnostics)
+            app_firewall_status(&mgr, &path, input, clipboard || diagnostics)
         });
     (app, engine)
 }
@@ -416,7 +391,7 @@ pub(super) fn firewall(
 mod tests {
     use super::*;
     #[test]
-    fn scopes_rules_by_executable_and_enabled_service() {
+    fn app_rules_only_cover_enabled_screen_switch_services() {
         let describe = |rules: Vec<FirewallRule>| {
             rules
                 .into_iter()
@@ -424,39 +399,35 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            describe(rules_for(true, true, true)),
-            [("TCP", "48220".into())]
-        );
-        assert_eq!(
-            describe(rules_for(false, false, false)),
+            describe(app_rules(false, false)),
             [("UDP", "48219".into())]
         );
         assert_eq!(
-            describe(rules_for(false, false, true)),
+            describe(app_rules(false, true)),
             [("UDP", "48219".into()), ("TCP", "48221".into())]
         );
         assert_eq!(
-            describe(rules_for(false, true, true)),
+            describe(app_rules(true, true)),
             [("UDP", "48219".into()), ("TCP", "48219,48221".into())]
         );
     }
 
     #[test]
     fn netsh_request_covers_both_network_profiles_but_only_the_local_subnet() {
-        let rule = &rules_for(true, true, true)[0];
+        let rule = &app_rules(true, true)[1];
         let path = |s: &str| s.encode_utf16().collect::<Vec<_>>();
-        let image = firewall_image(Path::new(r"C:\Users\我的电脑\App Data/deskflow-core.exe"));
+        let image = firewall_image(Path::new(r"C:\Users\我的电脑\App Data/ScreenSwitch.exe"));
         assert_eq!(
             image,
-            firewall_image(Path::new(r"C:\Users\我的电脑\App Data\deskflow-core.exe"))
+            firewall_image(Path::new(r"C:\Users\我的电脑\App Data\ScreenSwitch.exe"))
         );
-        let name = rule.name(&image, true);
+        let name = rule.name(&image);
         let args = rule.args(&image, &name).unwrap();
         assert_eq!(args.last(), Some(&0));
         assert_eq!(
             String::from_utf16(&args[..args.len() - 1]).unwrap(),
             format!(
-                r#"advfirewall firewall add rule name="{name}" dir=in action=allow enable=yes profile=private,public remoteip=localsubnet protocol=TCP localport=48220 program="C:\Users\我的电脑\App Data\deskflow-core.exe""#
+                r#"advfirewall firewall add rule name="{name}" dir=in action=allow enable=yes profile=private,public remoteip=localsubnet protocol=TCP localport=48219,48221 program="C:\Users\我的电脑\App Data\ScreenSwitch.exe""#
             ),
         );
         assert!(rule.args(&path(r#"C:\app.exe" other=arg"#), &name).is_err());

@@ -52,7 +52,7 @@ After pairing, both computers are visible at a glance.
 
 Open **Permissions & Security** in the sidebar and follow the prompts. On macOS, the guide closes once permission takes effect and takes you back to the permissions page if the system asks you to reopen the app.
 
-On Windows, before switching displays, select **Authorize** under **Permissions & Security → Deskflow firewall**. The bundled Deskflow briefly listens so Windows can show **Allow access**, without switching displays or starting an input-sharing session. Windows decides whether to show the prompt. If it does not appear, choose **Add a rule instead** to allow only inbound TCP `48220` from the local subnet on Public and Private networks. You do not need to change your network type, and normal upgrades keep the authorized executable path.
+On Windows, before switching displays, select **Authorize** under **Permissions & Security → Deskflow firewall**. The bundled Deskflow briefly listens so Windows can show **Allow access**, without switching displays or starting an input-sharing session. Windows decides whether to show the prompt and may not show it again after dismissal. If access is not confirmed, choose **Open Windows Firewall settings** and use “Allow an app through Windows Firewall” to allow the bundled Deskflow for the network type you are using. If it is not listed, browse to `%APPDATA%\com.screenswitch.desktop\input-engine\runtime-windows\runtime\deskflow-core.exe`. You do not need to change your network type, and normal upgrades keep the authorized executable path.
 
 Can't find your other computer or get sharing to work? [See the usage and troubleshooting guide](docs/usage.md#english).
 

@@ -26,7 +26,7 @@ pub enum Permission {
 enum Status {
     Granted,
     Missing,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     Ineffective,
     Unknown,
 }
@@ -77,7 +77,6 @@ pub(crate) async fn deskflow_firewall_issue(state: &AppState) -> Option<Deskflow
     Some(match status {
         Status::Granted => return None,
         Status::Missing => DeskflowFirewallIssue::AuthorizationRequired,
-        Status::Ineffective => DeskflowFirewallIssue::NotEffective,
         Status::Unknown => DeskflowFirewallIssue::Unverified,
     })
 }
@@ -218,7 +217,6 @@ pub async fn authorize_windows_firewall(
     window: WebviewWindow,
     state: State<'_, AppState>,
     permission: Permission,
-    manual: bool,
 ) -> Result<FirewallAuthorization, String> {
     if window.label() != "main" {
         return Err("invalid window".into());
@@ -240,7 +238,7 @@ pub async fn authorize_windows_firewall(
                 tracing::warn!(target: "screenswitch", event = "firewall_runtime_unavailable", error = %format_args!("{err:#}"));
                 "permissionFirewallRuntimeUnavailable".to_string()
             })?;
-        if engine && !manual {
+        if engine {
             return Ok(match state.sharing.probe_windows_firewall(&path).await {
                 Ok(true) => FirewallAuthorization::Ready,
                 Ok(false) => FirewallAuthorization::PromptNotConfirmed,
@@ -252,9 +250,8 @@ pub async fn authorize_windows_firewall(
         }
         let owner = window.hwnd().map_err(|err| err.to_string())?.0 as isize;
         return tokio::task::spawn_blocking(move || {
-            win::authorize(
+            win::authorize_app_firewall(
                 &path,
-                engine,
                 sharing.input,
                 sharing.clipboard || sharing.diagnostics,
                 owner,
@@ -269,7 +266,7 @@ pub async fn authorize_windows_firewall(
     }
     #[cfg(not(windows))]
     {
-        let _ = (state, permission, manual);
+        let _ = (state, permission);
         Err("unsupported permission".into())
     }
 }

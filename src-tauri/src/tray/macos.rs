@@ -9,7 +9,6 @@ use tauri::{
     App, AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
-use uuid::Uuid;
 
 const PANEL: &str = "tray-panel";
 const WIDTH: f64 = 274.0;
@@ -126,8 +125,6 @@ pub(crate) struct Snapshot {
 
 #[derive(Serialize)]
 struct Peer {
-    id: Uuid,
-    pairing: Option<Uuid>,
     name: String,
     input: Option<PeerInput>,
 }
@@ -166,8 +163,6 @@ pub(crate) async fn tray_snapshot(
             listener.status(stored.shortcut_enabled),
             Port::from_config(&stored.config),
             stored.peer_binding.as_ref().map(|binding| Peer {
-                id: binding.peer.id,
-                pairing: binding.pairing_id,
                 name: binding.peer.name.clone(),
                 input: state.lan.peer_input(binding),
             }),
@@ -182,50 +177,6 @@ pub(crate) async fn tray_snapshot(
         peer,
         last_target,
     })
-}
-
-#[tauri::command]
-pub(crate) async fn tray_legacy_peer_input(
-    window: WebviewWindow,
-    state: State<'_, AppState>,
-    id: Uuid,
-    pairing: Option<Uuid>,
-) -> Result<Option<PeerInput>, String> {
-    require_panel(&window)?;
-    let Some(binding) = state
-        .store
-        .lock()
-        .await
-        .value
-        .peer_binding
-        .clone()
-        .filter(|binding| binding.peer.id == id && binding.pairing_id == pairing)
-    else {
-        return Ok(None);
-    };
-    if let Some(input) = state.lan.peer_input(&binding) {
-        return Ok(Some(input));
-    }
-    // Mixed versions can still read a signed Ready reply. Keep an explicit
-    // "no port configured" distinct from a timeout and never use this cache
-    // to authorize a switch.
-    let reply = state
-        .lan
-        .ready_peer(&binding, Uuid::new_v4(), Side::Peer, false)
-        .await;
-    let store = state.store.lock().await;
-    if !store
-        .value
-        .peer_binding
-        .as_ref()
-        .is_some_and(|current| current.same_pairing(&binding))
-    {
-        return Ok(None);
-    }
-    Ok(state
-        .lan
-        .peer_input(&binding)
-        .or_else(|| reply.map(|(_, reply)| PeerInput { port: reply.port })))
 }
 
 #[tauri::command]

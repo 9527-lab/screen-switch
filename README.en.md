@@ -31,6 +31,8 @@ Left- or right-click the menu bar icon to switch inputs, pause the switch shortc
 
 Check [GitHub Releases](https://github.com/9527-lab/screen-switch/releases) for a universal macOS app archive or a Windows x64 installer. If a suitable download isn’t available, [build from source](#build-from-source).
 
+On macOS, unzip the download and move `ScreenSwitch.app` to Applications. If macOS blocks the first launch because the app is not notarized, confirm that you downloaded it from the official repository above, then go to **System Settings → Privacy & Security** and choose **Open Anyway**. You do not need to disable system security checks.
+
 ## Requirements
 
 - Connect two computers to the same monitor and run the same ScreenSwitch version on a trusted LAN.
@@ -88,7 +90,7 @@ pnpm pack:mac:universal
 
 Output: `src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app`. Run `pnpm prepare:engine:universal` on a fresh checkout and after pulling changes to engine sources, patches, dependencies, or architectures. `pnpm pack:mac:universal` alone does not rebuild the engine. For an Apple Silicon-only build, use `pnpm prepare:engine -- --arch arm64` followed by `pnpm pack:mac --target aarch64-apple-darwin`. Use `x64` and `x86_64-apple-darwin` respectively for Intel-only builds.
 
-For repeat local builds, set `APPLE_SIGNING_IDENTITY` outside the repository or configure `git config --local screenswitch.macos-signing-identity <certificate-fingerprint>`. Reuse the same signing identity for stable upgrades; ad-hoc signatures may require reauthorizing permissions after each rebuild. Replace the app at the same installed path rather than alternating between copies. For public macOS builds use a Developer ID Application certificate, set `APPLE_SIGNING_IDENTITY`, `APPLE_TEAM_ID`, `APPLE_ID`, and `APPLE_PASSWORD` outside the repository, and run `pnpm pack:mac:release` to sign and notarize.
+For repeat local builds, set `APPLE_SIGNING_IDENTITY` outside the repository or configure `git config --local screenswitch.macos-signing-identity <certificate-fingerprint>`. Reuse the same signing identity for stable upgrades; ad-hoc signatures may require reauthorizing permissions after each rebuild. Replace the app at the same installed path rather than alternating between copies. Release builds default to free ad-hoc signing without Apple notarization. The app still independently verifies the signature of each update from GitHub Releases.
 
 ### Windows x64
 

@@ -40,6 +40,8 @@ pub(super) struct LinkMessage {
     pub settings: Option<SharingSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revisions: Option<SharingRevisions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<PeerInput>,
 }
 
 impl LinkMessage {
@@ -52,11 +54,12 @@ impl LinkMessage {
             nonce,
             settings: None,
             revisions: None,
+            input: None,
         }
     }
 
     fn bytes(&self) -> Vec<u8> {
-        serde_json::to_vec(&(SERVICE, "link", self)).expect("serializable link message")
+        serde_json::to_vec(&(SERVICE, "link-v2", self)).expect("serializable link message")
     }
 
     pub fn sign(&self, lan: &Lan) -> String {
@@ -73,6 +76,14 @@ impl LinkMessage {
             Action::Ping | Action::Pong => !self.nonce.is_nil(),
             Action::Revoke | Action::Revoked => self.nonce.is_nil(),
         });
+        ensure!(
+            match (&self.action, &self.input) {
+                (Action::Pong, Some(input)) => input.port.as_ref().map_or(true, Port::valid_label),
+                (Action::Pong, None) | (_, Some(_)) => false,
+                (_, None) => true,
+            },
+            "invalid input snapshot"
+        );
         DeviceIdentity::verify(
             &self.from.to_string(),
             &binding.peer.public_key,
@@ -82,44 +93,10 @@ impl LinkMessage {
     }
 }
 
-/// A read-only snapshot attached to a Pong, not a switch readiness reply.
-/// The outer attachment has its own signature so old clients can ignore it
-/// and still verify the unchanged LinkMessage (including sharing settings).
+/// Configuration from a bound peer, not an authorization to switch inputs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PeerInput {
     pub(crate) port: Option<Port>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct SignedInput {
-    input: PeerInput,
-    signature: String,
-}
-
-impl SignedInput {
-    fn bytes(message: &LinkMessage, input: &PeerInput) -> Vec<u8> {
-        serde_json::to_vec(&(SERVICE, "link-input-v1", message, input))
-            .expect("serializable input snapshot")
-    }
-
-    pub(super) fn new(lan: &Lan, message: &LinkMessage, port: Option<Port>) -> Self {
-        let input = PeerInput { port };
-        let signature = lan.sign(&Self::bytes(message, &input));
-        Self { input, signature }
-    }
-
-    // The caller has already checked the message's sender, recipient and pairing.
-    pub(super) fn verify(self, message: &LinkMessage, binding: &PeerBinding) -> Result<PeerInput> {
-        ensure!(message.action == Action::Pong);
-        ensure!(self.input.port.as_ref().map_or(true, Port::valid_label));
-        DeviceIdentity::verify(
-            &message.from.to_string(),
-            &binding.peer.public_key,
-            &Self::bytes(message, &self.input),
-            &self.signature,
-        )?;
-        Ok(self.input)
-    }
 }
 
 #[derive(Default)]
@@ -149,22 +126,17 @@ impl Presence {
         address: SocketAddr,
         now: Instant,
         settings: Option<SharingSettings>,
-        input: Option<PeerInput>,
+        input: PeerInput,
     ) -> Option<bool> {
         if self.matches(binding)
             && self
                 .pending
                 .is_some_and(|(sent, at)| sent == nonce && now.duration_since(at) < REPLY_FOR)
         {
-            let changed = !self.online(binding, now)
-                || input
-                    .as_ref()
-                    .is_some_and(|input| self.input.as_ref() != Some(input));
+            let changed = !self.online(binding, now) || self.input.as_ref() != Some(&input);
             self.pending = None;
             self.last = Some((address, now, settings));
-            if input.is_some() {
-                self.input = input;
-            }
+            self.input = Some(input);
             Some(changed)
         } else {
             None
@@ -227,21 +199,33 @@ mod tests {
         let now = Instant::now();
         let addr = SocketAddr::from(([127, 0, 0, 1], 48219));
         let nonce = presence.probe(&a_binding, now);
-        let pong = LinkMessage::new(&b, &b_binding, Action::Pong, nonce);
+        let empty = PeerInput { port: None };
+        let mut pong = LinkMessage::new(&b, &b_binding, Action::Pong, nonce);
+        assert!(pong
+            .verify(a.local().id, &a_binding, &pong.sign(&b))
+            .is_err());
+        pong.input = Some(empty.clone());
         let signature = pong.sign(&b);
         assert!(pong.verify(a.local().id, &a_binding, &signature).is_ok());
         assert!(pong
             .verify(a.local().id, &a_binding, &pong.sign(&a))
             .is_err());
-        presence.pong(&a_binding, Uuid::new_v4(), addr, now, None, None);
+        presence.pong(&a_binding, Uuid::new_v4(), addr, now, None, empty.clone());
         assert!(!presence.online(&a_binding, now));
-        presence.pong(&a_binding, nonce, addr, now + REPLY_FOR, None, None);
+        presence.pong(
+            &a_binding,
+            nonce,
+            addr,
+            now + REPLY_FOR,
+            None,
+            empty.clone(),
+        );
         assert!(!presence.online(&a_binding, now + REPLY_FOR));
         let now = now + REPLY_FOR;
         let nonce = presence.probe(&a_binding, now);
-        presence.pong(&a_binding, nonce, addr, now, None, None);
+        presence.pong(&a_binding, nonce, addr, now, None, empty.clone());
         assert!(presence.online(&a_binding, now));
-        presence.pong(&a_binding, nonce, addr, now + ONLINE_FOR, None, None);
+        presence.pong(&a_binding, nonce, addr, now + ONLINE_FOR, None, empty);
         assert!(!presence.online(&a_binding, now + ONLINE_FOR));
         a_binding.pairing_id = Some(Uuid::new_v4());
         assert!(!presence.online(&a_binding, now));
@@ -249,7 +233,7 @@ mod tests {
 
     #[test]
     fn input_update_is_pair_scoped_and_preserves_the_last_verified_port() {
-        let (_a, b, mut binding, mut reverse) = pair();
+        let (a, b, mut binding, mut reverse) = pair();
         let pairing = Uuid::new_v4();
         binding.pairing_id = Some(pairing);
         reverse.pairing_id = Some(pairing);
@@ -257,59 +241,48 @@ mod tests {
         let addr = SocketAddr::from(([127, 0, 0, 1], 48219));
         let now = Instant::now();
         let nonce = presence.probe(&binding, now);
-        let message = LinkMessage::new(&b, &reverse, Action::Pong, nonce);
+        let mut message = LinkMessage::new(&b, &reverse, Action::Pong, nonce);
         let port = Port {
             protocol: crate::ddc::InputProtocol::Standard,
             value: 17,
             label: Some("工作主机 · HDMI 1".into()),
         };
-        let signed = SignedInput::new(&b, &message, Some(port.clone()));
-        let mut tampered = signed.clone();
-        tampered.input.port.as_mut().unwrap().label = Some("other name".into());
-        assert!(tampered.verify(&message, &binding).is_err());
-        let newer = LinkMessage::new(&b, &reverse, Action::Pong, Uuid::new_v4());
-        assert!(signed.clone().verify(&newer, &binding).is_err());
-        let input = signed.verify(&message, &binding).unwrap();
+        let input = PeerInput {
+            port: Some(port.clone()),
+        };
+        message.input = Some(input.clone());
+        let signature = message.sign(&b);
+        assert!(message.verify(a.local().id, &binding, &signature).is_ok());
+        let mut tampered = message.clone();
+        tampered
+            .input
+            .as_mut()
+            .unwrap()
+            .port
+            .as_mut()
+            .unwrap()
+            .label = Some("other name".into());
+        assert!(tampered.verify(a.local().id, &binding, &signature).is_err());
+        tampered = message.clone();
+        tampered.nonce = Uuid::new_v4();
+        assert!(tampered.verify(a.local().id, &binding, &signature).is_err());
         assert_eq!(
-            presence.pong(&binding, newer.nonce, addr, now, None, Some(input.clone())),
+            presence.pong(&binding, tampered.nonce, addr, now, None, input.clone()),
             None
         );
         assert_eq!(presence.input(&binding), None);
         assert_eq!(
-            presence.pong(&binding, nonce, addr, now, None, Some(input)),
+            presence.pong(&binding, nonce, addr, now, None, input.clone()),
             Some(true)
         );
         assert_eq!(
-            presence.pong(
-                &binding,
-                nonce,
-                addr,
-                now,
-                None,
-                Some(PeerInput { port: None })
-            ),
+            presence.pong(&binding, nonce, addr, now, None, PeerInput { port: None }),
             None
         );
         assert!(!presence.online(&binding, now + ONLINE_FOR));
-        assert_eq!(
-            presence.input(&binding),
-            Some(PeerInput {
-                port: Some(port.clone())
-            })
-        );
+        assert_eq!(presence.input(&binding), Some(input));
 
         let now = now + ONLINE_FOR;
-        let nonce = presence.probe(&binding, now);
-        assert_eq!(
-            presence.pong(&binding, nonce, addr, now, None, None),
-            Some(true)
-        );
-        assert_eq!(
-            presence.input(&binding),
-            Some(PeerInput {
-                port: Some(port.clone())
-            })
-        );
         let renamed = Port {
             label: Some("Console".into()),
             ..port
@@ -319,19 +292,19 @@ mod tests {
             port: Some(renamed.clone()),
         };
         assert_eq!(
-            presence.pong(&binding, nonce, addr, now, None, Some(input.clone())),
+            presence.pong(&binding, nonce, addr, now, None, input.clone()),
             Some(true)
         );
         assert_eq!(presence.input(&binding), Some(input.clone()));
         let nonce = presence.probe(&binding, now);
         assert_eq!(
-            presence.pong(&binding, nonce, addr, now, None, Some(input)),
+            presence.pong(&binding, nonce, addr, now, None, input),
             Some(false)
         );
         let nonce = presence.probe(&binding, now);
         let empty = PeerInput { port: None };
         assert_eq!(
-            presence.pong(&binding, nonce, addr, now, None, Some(empty.clone())),
+            presence.pong(&binding, nonce, addr, now, None, empty.clone()),
             Some(true)
         );
         assert_eq!(presence.input(&binding), Some(empty));
@@ -340,17 +313,8 @@ mod tests {
     }
 
     #[test]
-    fn legacy_heartbeat_keeps_its_signature_with_the_input_extension() {
+    fn signed_heartbeat_fits_the_lan_datagram_with_a_maximum_label() {
         use super::super::{packet_bytes, read_packet, Packet, MAX_PACKET};
-
-        #[derive(Deserialize)]
-        #[serde(tag = "kind", rename_all = "lowercase")]
-        enum LegacyPacket {
-            Link {
-                message: LinkMessage,
-                signature: String,
-            },
-        }
 
         let (a, b, binding, reverse) = pair();
         let nonce = Uuid::new_v4();
@@ -377,27 +341,13 @@ mod tests {
         ))
         .unwrap();
         assert!(bytes.len() <= MAX_PACKET);
-        let LegacyPacket::Link { message, signature } = serde_json::from_slice(&bytes).unwrap();
+        let Some(Packet::Link { message, signature }) = read_packet(&bytes) else {
+            panic!("expected a signed heartbeat");
+        };
         assert!(message.verify(a.local().id, &binding, &signature).is_ok());
         assert_eq!(message.revisions, Some(revisions));
         assert_eq!(message.nonce, nonce);
-        let Some(Packet::Link {
-            message,
-            input_v1: Some(signed),
-            ..
-        }) = read_packet(&bytes)
-        else {
-            panic!("new client should decode the input extension");
-        };
-        assert_eq!(
-            signed.verify(&message, &binding).unwrap(),
-            PeerInput { port: Some(port) }
-        );
-        let old = serde_json::json!({"service": SERVICE, "kind": "link", "message": message, "signature": signature});
-        assert!(matches!(
-            read_packet(&serde_json::to_vec(&old).unwrap()),
-            Some(Packet::Link { input_v1: None, .. })
-        ));
+        assert_eq!(message.input, Some(PeerInput { port: Some(port) }));
     }
 
     #[test]

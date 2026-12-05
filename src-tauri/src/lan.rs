@@ -10,10 +10,9 @@ use crate::{
     model::Config,
 };
 use anyhow::{ensure, Context, Result};
-#[cfg(target_os = "macos")]
 pub(crate) use link::PeerInput;
 pub(crate) use link::RevokedBinding;
-use link::{Action, LinkMessage, Presence, SignedInput};
+use link::{Action, LinkMessage, Presence};
 pub use pairing::{Issue, Pending};
 use pairing::{Message, Room, Step};
 use serde::{Deserialize, Serialize};
@@ -162,8 +161,6 @@ enum Packet {
     Link {
         message: LinkMessage,
         signature: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        input_v1: Option<SignedInput>,
     },
     Pair {
         message: Message,
@@ -458,7 +455,7 @@ impl Lan {
     }
 
     fn link_packet(&self, binding: &PeerBinding, action: Action, nonce: Uuid) -> Packet {
-        self.sign_link(LinkMessage::new(self, binding, action, nonce), None)
+        self.sign_link(LinkMessage::new(self, binding, action, nonce))
     }
 
     fn link_pong(
@@ -472,17 +469,13 @@ impl Lan {
         let mut message = LinkMessage::new(self, binding, Action::Pong, nonce);
         message.settings = Some(settings);
         message.revisions = revisions;
-        let input = SignedInput::new(self, &message, port);
-        self.sign_link(message, Some(input))
+        message.input = Some(PeerInput { port });
+        self.sign_link(message)
     }
 
-    fn sign_link(&self, message: LinkMessage, input_v1: Option<SignedInput>) -> Packet {
+    fn sign_link(&self, message: LinkMessage) -> Packet {
         let signature = message.sign(self);
-        Packet::Link {
-            message,
-            signature,
-            input_v1,
-        }
+        Packet::Link { message, signature }
     }
 
     async fn send_link_updates(&self, socket: &UdpSocket, state: &AppState, now: Instant) {
@@ -1097,7 +1090,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                     .await;
                 }
             }
-            Packet::Link { message, signature, input_v1 } => {
+            Packet::Link { message, signature } => {
                 if message.to != lan.device.id {
                     continue;
                 }
@@ -1163,7 +1156,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         .await
                     }
                     Action::Pong => {
-                        let input = input_v1.and_then(|signed| signed.verify(&message, &binding).ok());
+                        let Some(input) = message.input else { continue; };
                         let Some(changed) = lan.presence.lock().unwrap().pong(
                             &binding,
                             message.nonce,

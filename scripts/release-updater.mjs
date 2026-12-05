@@ -161,7 +161,7 @@ function initializeSource(current, version, tag, draft) {
   }
 }
 
-function buildPlatform(platform, info, version, pubkey, scratch, thumbprint) {
+function buildPlatform(platform, info, version, pubkey, scratch, thumbprint, notarize) {
   const out = join(root, 'release', `v${version}`, info.id)
   mkdirSync(out, { recursive: true })
   const mac = platform === 'macos'
@@ -173,7 +173,7 @@ function buildPlatform(platform, info, version, pubkey, scratch, thumbprint) {
   rmSync(`${update}.sig`, { force: true })
   if (mac) {
     pnpm(['prepare:engine:universal'])
-    pnpm(['pack:mac:release', '--updater'], { env: buildEnv })
+    pnpm(['pack:mac:release', '--updater', ...(notarize ? ['--notarize'] : [])], { env: buildEnv })
     run('lipo', [join(bundle, 'Contents', 'MacOS', 'ScreenSwitch'), '-verify_arch', 'arm64', 'x86_64'])
   } else {
     pnpm(['prepare:engine'])
@@ -269,9 +269,10 @@ async function publishDraft({ repository, endpoint, tag, version, profiles, pubk
 
 async function main() {
   const { positionals: [platform, requested, ...extra], values } = parseArgs({
-    allowPositionals: true, options: { 'notes-file': { type: 'string' }, 'build-only': { type: 'boolean' } },
+    allowPositionals: true, options: { 'notes-file': { type: 'string' }, 'build-only': { type: 'boolean' }, notarize: { type: 'boolean' } },
   })
-  if (extra.length || !['macos', 'windows', 'finalize'].includes(platform)) throw new Error('Usage: <macos|windows|finalize> VERSION [--notes-file FILE] [--build-only]')
+  if (extra.length || !['macos', 'windows', 'finalize'].includes(platform)) throw new Error('Usage: <macos|windows|finalize> VERSION [--notes-file FILE] [--build-only] [--notarize (macOS only)]')
+  if (values.notarize && platform !== 'macos') throw new Error('--notarize is for macOS builds only.')
   const version = validateReleaseVersion(requested)
   const tag = `v${version}`
   if ((platform === 'macos' && process.platform !== 'darwin') || (platform === 'windows' && process.platform !== 'win32')) {
@@ -287,9 +288,9 @@ async function main() {
   if (!requireSignedVersion || !pubkey || !config.bundle.createUpdaterArtifacts) throw new Error('Updater signing and signed-version checks must be enabled.')
   const repository = repositoryFromEndpoint(endpoint)
   const thumbprint = process.env.SCREENSWITCH_WINDOWS_CERTIFICATE_THUMBPRINT?.replace(/\s/g, '')
-  if (platform === 'macos' && (!process.env.APPLE_SIGNING_IDENTITY || process.env.APPLE_SIGNING_IDENTITY === '-' ||
+  if (values.notarize && (!process.env.APPLE_SIGNING_IDENTITY?.trim() || process.env.APPLE_SIGNING_IDENTITY.trim() === '-' ||
       !process.env.APPLE_ID || !process.env.APPLE_PASSWORD || !process.env.APPLE_TEAM_ID)) {
-    throw new Error('Configure Developer ID Application and Apple notarization environment variables before releasing macOS.')
+    throw new Error('Configure Developer ID Application and Apple notarization environment variables to use --notarize.')
   }
   if (platform === 'windows' && thumbprint && !/^[a-f\d]{40}$/i.test(thumbprint)) throw new Error('Expected a 40-digit Authenticode certificate thumbprint.')
   const notesFile = values['notes-file'] && resolve(values['notes-file'])
@@ -327,7 +328,7 @@ async function main() {
       pushTag = initializeSource(current, version, tag, draft)
     }
     const info = profiles[platform === 'macos' ? 0 : 1]
-    const out = buildPlatform(platform, info, version, pubkey, scratch, thumbprint)
+    const out = buildPlatform(platform, info, version, pubkey, scratch, thumbprint, values.notarize)
     ensureClean()
     console.log(`Verified local release files: ${out}`)
     if (values['build-only']) return

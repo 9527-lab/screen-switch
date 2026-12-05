@@ -11,11 +11,10 @@ const controls = {
   diagnostics: "sharingDiagnostics",
 } as const;
 
-export function SharingOptions({ sharing, saving, error, update, isMac }: ReturnType<typeof useSharingSettings> & { isMac: boolean }) {
+export function SharingOptions({ sharing, saving, error, update }: ReturnType<typeof useSharingSettings>) {
   const { t } = useI18n();
   const [reading, setReading] = useState(false);
   const [logError, setLogError] = useState<string | null>(null);
-  const [permissionError, setPermissionError] = useState<string | null>(null);
   const [logs, setLogs] = useState<string | null>(null);
 
   async function readLogs() {
@@ -25,12 +24,6 @@ export function SharingOptions({ sharing, saving, error, update, isMac }: Return
     try { setLogs(await api.peerDiagnostics()); }
     catch { setLogError(t("peerLogsUnavailable")); }
     finally { setReading(false); }
-  }
-
-  async function openPermission(action: () => Promise<void>) {
-    setPermissionError(null);
-    try { await action(); }
-    catch (cause) { setPermissionError(String(cause)); }
   }
 
   const canRead = !!sharing?.logsAvailable;
@@ -46,25 +39,13 @@ export function SharingOptions({ sharing, saving, error, update, isMac }: Return
         {setting === "clipboard" && sharing.local.clipboard && <p className="hint">{t("sharingClipboardHint")}</p>}
       </div>)}
       <p className="hint">{t("sharingDiagHint")}</p>
-      {isMac && (sharing.local.input || sharing.local.clipboard) && <>
-        <p className="hint">{t("sharingMacPermissionHint")}</p>
-        {sharing.local.clipboard && sharing.filePasteReady === false && <p className="hint">{t("sharingPastePermission")}</p>}
-        <div className="settings-actions">
-          {sharing.local.input && <GlassButton size="sm" onClick={() => void openPermission(api.revealInputEngine)}>
-            {t("sharingRevealEngine")}
-          </GlassButton>}
-          <GlassButton size="sm" onClick={() => void openPermission(api.openMacAccessibility)}>
-            {t("sharingOpenAccessibility")}
-          </GlassButton>
-        </div>
-      </>}
       {sharing.peerName && <div className="settings-actions">
         <GlassButton size="sm" disabled={!canRead || reading} onClick={() => void readLogs()}>
           {t(reading ? "lanWorking" : "peerLogs")}
         </GlassButton>
       </div>}
     </>}
-    {(error || logError || permissionError) && <p className="hint" role="alert">{error || logError || permissionError}</p>}
+    {(error || logError) && <p className="hint" role="alert">{error || logError}</p>}
     {canRead && logs !== null && (logs
       ? <textarea className="peer-logs" aria-label={t("peerLogs")} readOnly value={logs} />
       : <p className="hint" role="status">{t("peerLogsEmpty")}</p>)}

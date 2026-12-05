@@ -154,3 +154,12 @@ export function LaptopIcon({ size, strokeWidth, className }: IconProps) {
     </Svg>
   );
 }
+
+export function ShieldIcon({ size, strokeWidth, className }: IconProps) {
+  return (
+    <Svg size={size} strokeWidth={strokeWidth} className={className}>
+      <path d="M12 22s7-3.5 7-10V5l-7-3-7 3v7c0 6.5 7 10 7 10Z" />
+      <path d="m9 12 2 2 4-4" />
+    </Svg>
+  );
+}

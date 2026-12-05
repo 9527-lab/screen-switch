@@ -4,7 +4,9 @@ import {
   MonitorIcon,
   RefreshIcon,
   SettingsIcon,
+  ShieldIcon,
 } from "./components/icons";
+import { PermissionGuide, PermissionReminders } from "./components/PermissionGuide";
 import { SharingOptions } from "./components/SharingOptions";
 import { PeerPairing } from "./components/PeerPairing";
 import { ShortcutRecorder } from "./components/ShortcutRecorder";
@@ -20,6 +22,7 @@ import { api } from "./services/api";
 import { useTheme } from "./hooks/useTheme";
 import { usePairing } from "./hooks/usePairing";
 import { useLanPanel } from "./hooks/useLanPanel";
+import { usePermissions } from "./hooks/usePermissions";
 import { useSharingSettings } from "./hooks/useSharingSettings";
 import { sameInputMapping } from "./services/pairing";
 import { useI18n, type Locale } from "./services/i18n";
@@ -31,6 +34,8 @@ import {
   type Display,
   type InputProtocol,
   type ProtocolChoice,
+  type PermissionCheck,
+  type PermissionId,
   type Side,
   type Source,
   type StateSnapshot,
@@ -55,6 +60,13 @@ export default function App() {
   );
   const lanPanel = useLanPanel(view === "main");
   const sharingSettings = useSharingSettings();
+  const { input, clipboard, diagnostics } = sharingSettings.sharing?.local ?? {};
+  const permissions = usePermissions(input, clipboard, diagnostics);
+  const [permissionTarget, setPermissionTarget] = useState<{ id: PermissionId } | null>(null);
+  function openPermissions(id?: PermissionId) {
+    setPermissionTarget(id ? { id } : null);
+    setView("permissions");
+  }
   const [displayId, setDisplayId] = useState("");
   const [identity, setIdentity] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState("");
@@ -280,23 +292,26 @@ export default function App() {
         onNavigate={setView}
         mode={mode}
         onChangeTheme={changeTheme}
+        onOpenPermissions={openPermissions}
+        selectedPermission={view === "permissions" ? permissionTarget?.id : undefined}
+        pendingPermissions={permissions.checks?.filter(({ status }) => status !== "granted") ?? []}
       />
 
       <main className="content">
         <header className="content-header">
           <div className="content-header__titles">
-            <h1>{view === "main" ? t("switchTitle") : t("settingsTitle")}</h1>
-            <p>{view === "main" ? t("switchSubtitle") : t("settingsSubtitle")}</p>
+            <h1>{t(view === "main" ? "switchTitle" : view === "settings" ? "settingsTitle" : "permissionTitle")}</h1>
+            <p>{t(view === "main" ? "switchSubtitle" : view === "settings" ? "settingsSubtitle" : "permissionSubtitle")}</p>
           </div>
-          {pairing && <span className={`status-pill ${binding ? "ok" : "idle"}`}>
+          {view !== "permissions" && pairing && <span className={`status-pill ${binding ? "ok" : "idle"}`}>
             <span className="status-dot" />
             {binding ? t("lanBound") : t("lanNotPaired")}
           </span>}
         </header>
 
-        {snapshot && !snapshot.available && <div className="notice">{t("bridgeUnavailable")}</div>}
+        {view !== "permissions" && snapshot && !snapshot.available && <div className="notice">{t("bridgeUnavailable")}</div>}
 
-        <div className="content-scroll">
+        <div className="content-scroll" key={view}>
           {view === "main" ? (
             <>
               <GlassCard
@@ -347,6 +362,8 @@ export default function App() {
               <PeerPairing pairing={pairing} {...lanPanel} switching={switching || saving}
                 unsavedMapping={!!unsavedMapping} onSwitch={(side) => void switchSide(side)} />
             </>
+          ) : view === "permissions" ? (
+            <PermissionGuide {...permissions} target={permissionTarget} />
           ) : (
             <>
               <GlassCard title={t("shortcutTitle")}>
@@ -381,7 +398,13 @@ export default function App() {
                 </GlassField>
               </GlassCard>
 
-              <SharingOptions {...sharingSettings} isMac={snapshot?.platform === "darwin"} />
+              <SharingOptions {...sharingSettings} />
+
+              <GlassCard title={t("permissionTitle")} action={<GlassButton size="sm" onClick={() => openPermissions()}>
+                <ShieldIcon size={14} />{t("permissionView")}
+              </GlassButton>}>
+                <p className="hint">{t("permissionSettingsHint")}</p>
+              </GlassCard>
 
               <GlassCard title={t("advancedTitle")}>
                 <GlassField label={t("protocolLabel")}>
@@ -422,6 +445,9 @@ export default function App() {
 function Sidebar(props: {
   view: View;
   onNavigate: (view: View) => void;
+  onOpenPermissions: (id: PermissionId) => void;
+  pendingPermissions: PermissionCheck[];
+  selectedPermission?: PermissionId;
   mode: "light" | "dark" | "system";
   onChangeTheme: (mode: "light" | "dark" | "system") => void;
 }) {
@@ -455,6 +481,8 @@ function Sidebar(props: {
           <span>{t("navSettings")}</span>
         </button>
       </nav>
+
+      <PermissionReminders pending={props.pendingPermissions} selected={props.selectedPermission} onOpen={props.onOpenPermissions} />
 
       <div className="sidebar__footer">
         <SegmentedControl

@@ -28,7 +28,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const PORT: u16 = 48221;
+pub(crate) const PORT: u16 = 48221;
 const CLIPBOARD: u8 = 1;
 const DIAGNOSTICS: u8 = 2;
 const MAX_CLIPBOARD: usize = 32 * 1024;

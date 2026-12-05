@@ -9,6 +9,24 @@ export function patchEngine(source, root) {
       throw new Error(`Pinned engine patch context changed: ${name}`)
     writeFileSync(file, text.replace(before, after))
   }
+  // Ask from the actual signed executable, without starting Qt, an event tap,
+  // or a Deskflow session. TCC permission for ScreenSwitch is not equivalent.
+  edit('src/apps/deskflow-core/deskflow-core.cpp', '#include <QThread>',
+    `#include <QThread>
+#if defined(Q_OS_MACOS)
+#include <ApplicationServices/ApplicationServices.h>
+#include <cstdio>
+#include <cstring>
+#endif`)
+  const entry = 'int main(int argc, char **argv)\n{'
+  edit('src/apps/deskflow-core/deskflow-core.cpp', entry,
+    `${entry}
+#if defined(Q_OS_MACOS)
+  if (argc == 2 && std::strcmp(argv[1], "--screenswitch-accessibility-status") == 0) {
+    std::puts(AXIsProcessTrusted() ? "granted" : "missing");
+    return 0;
+  }
+#endif`)
   for (const [file, target] of [
     ['primary-entry.h', 'DdcPrimaryEntry.h'],
     ['primary-route.h', 'DdcPrimaryRoute.h'],

@@ -959,6 +959,7 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "arboard",
+ "block2",
  "core-foundation",
  "core-graphics",
  "ed25519-dalek",
@@ -985,6 +986,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "window-vibrancy",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

@@ -1,7 +1,7 @@
 export type ProtocolChoice = "auto" | "standard" | "input-alt";
 export type InputProtocol = "standard" | "input-alt";
 export type Side = "local" | "peer";
-export type View = "main" | "settings";
+export type View = "main" | "settings" | "permissions";
 export type ThemeMode = "light" | "dark" | "system";
 
 export interface Config {
@@ -144,7 +144,14 @@ export type SharingSetting = "input" | "clipboard" | "diagnostics";
 export type SharingPreferences = Record<SharingSetting, boolean>;
 export interface SharingSnapshot {
   local: SharingPreferences;
-  filePasteReady: boolean | null;
   logsAvailable: boolean;
   peerName: string | null;
+}
+
+export type PermissionId = "localNetwork" | "deskflowAccessibility" | "clipboardAccessibility"
+  | "inputMonitoring" | "appFirewall" | "deskflowFirewall";
+export type PermissionStatus = "granted" | "missing" | "unknown";
+export interface PermissionCheck {
+  id: PermissionId;
+  status: PermissionStatus;
 }

@@ -20,7 +20,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const PORT: u16 = 48220;
+pub(crate) const PORT: u16 = 48220;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Offer {
@@ -110,6 +110,7 @@ pub struct Sharing {
     resources: PathBuf,
     identity: OnceCell<Identity>,
     engine: Mutex<Option<Engine>>,
+    runtime_lock: Mutex<()>,
 }
 
 impl Sharing {
@@ -119,6 +120,7 @@ impl Sharing {
             resources,
             identity: OnceCell::new(),
             engine: Mutex::new(None),
+            runtime_lock: Mutex::new(()),
         }
     }
 
@@ -364,20 +366,10 @@ impl Sharing {
         Err(anyhow!("route not confirmed"))
     }
 
-    #[cfg(target_os = "macos")]
-    pub(crate) async fn reveal_app(&self) -> Result<()> {
-        // Reveal the exact extracted app used by prepare(), not an unrelated
-        // Deskflow installation or the archive inside ScreenSwitch.app.
-        let _engine = self.engine.lock().await;
-        let executable = self.unpack().await?;
-        let bundle = executable.ancestors().find(|path| path.extension().is_some_and(|ext| ext == "app"))
-            .context("Deskflow app bundle not found")?;
-        ensure!(Command::new("/usr/bin/open").arg("-R").arg(bundle).status().await?.success(),
-            "could not show Deskflow in Finder");
-        Ok(())
-    }
-
-    async fn unpack(&self) -> Result<PathBuf> {
+    pub(crate) async fn unpack(&self) -> Result<PathBuf> {
+        // Preparing a session and checking permissions may both need the engine.
+        // Serialize extraction and keep verifying the actual executable on use.
+        let _runtime = self.runtime_lock.lock().await;
         let meta = self.manifest()?;
         ensure!(
             meta.binary
@@ -391,7 +383,7 @@ impl Sharing {
             &hash(meta.archive_sha256.as_bytes())[..16]
         ));
         let executable = runtime.join(meta.binary);
-        if fs::read(&executable).is_ok_and(|bytes| hash(&bytes) == meta.sha256) {
+        if tokio::fs::read(&executable).await.is_ok_and(|bytes| hash(&bytes) == meta.sha256) {
             return Ok(executable);
         }
         ensure!(

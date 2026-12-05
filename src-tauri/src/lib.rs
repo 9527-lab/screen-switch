@@ -9,6 +9,7 @@ pub mod input_router;
 mod lan;
 pub mod model;
 mod peer_services;
+mod permissions;
 pub mod platform;
 pub mod sharing;
 pub mod store;

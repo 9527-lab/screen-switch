@@ -3,5 +3,7 @@
 <plist version="1.0"><dict>
   <key>NSLocalNetworkUsageDescription</key>
   <string>Find and pair ScreenSwitch computers and show input-switch notifications after pairing.</string>
-<key>LSUIElement</key><true/>
+  <key>NSBonjourServices</key>
+  <array><string>_screenswitch._tcp</string></array>
+  <key>LSUIElement</key><true/>
 </dict></plist>

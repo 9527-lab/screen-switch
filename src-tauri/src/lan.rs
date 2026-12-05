@@ -26,7 +26,7 @@ use tokio::{net::UdpSocket, sync::OnceCell, time::Instant};
 use uuid::Uuid;
 
 const SERVICE: &str = "screenswitch-lan-v2";
-const PORT: u16 = 48219;
+pub(crate) const PORT: u16 = 48219;
 const BROADCAST: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::BROADCAST, PORT);
 const MAX_PACKET: usize = 1536;
 const FRESH_MS: u64 = 15_000;

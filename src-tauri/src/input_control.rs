@@ -23,7 +23,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-const CONTROL_PORT: u16 = 48219; // TCP; discovery and display readiness use UDP.
+pub(crate) const CONTROL_PORT: u16 = 48219; // TCP; discovery and display readiness use UDP.
 const MAX_FRAME: usize = 2048;
 const NETWORK: Duration = Duration::from_secs(5);
 const FINISH: Duration = Duration::from_secs(18);

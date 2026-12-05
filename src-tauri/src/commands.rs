@@ -890,7 +890,6 @@ mod tests {
 #[serde(rename_all = "camelCase")]
 pub struct SharingSnapshot {
     local: crate::store::SharingSettings,
-    file_paste_ready: Option<bool>,
     logs_available: bool,
     peer_name: Option<String>,
 }
@@ -901,32 +900,9 @@ async fn current_sharing(state: &AppState) -> SharingSnapshot {
     let peer = binding.and_then(|b| state.lan.peer_services(b)).map(|(_, settings)| settings);
     SharingSnapshot {
         local: store.value.sharing,
-        file_paste_ready: state.clipboard.file_paste_ready(),
         logs_available: store.value.sharing.diagnostics && peer.is_some_and(|settings| settings.diagnostics),
         peer_name: binding.map(|b| b.peer.name.clone()),
     }
-}
-
-#[tauri::command]
-pub async fn reveal_input_engine(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
-    if window.label() != "main" { return Err("invalid window".into()); }
-    #[cfg(target_os = "macos")]
-    return state.sharing.reveal_app().await.map_err(|error| format!("{error:#}"));
-    #[cfg(not(target_os = "macos"))]
-    { let _ = state; Err("macOS only".into()) }
-}
-
-#[tauri::command]
-pub async fn open_mac_accessibility(window: tauri::WebviewWindow) -> Result<(), String> {
-    if window.label() != "main" { return Err("invalid window".into()); }
-    #[cfg(target_os = "macos")]
-    {
-        let status = tokio::process::Command::new("/usr/bin/open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-            .status().await.map_err(|error| error.to_string())?;
-        if status.success() { return Ok(()); }
-    }
-    Err("could not open macOS Accessibility settings".into())
 }
 
 #[tauri::command]

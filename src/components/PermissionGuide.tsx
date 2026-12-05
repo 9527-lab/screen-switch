@@ -49,25 +49,20 @@ export function PermissionReminders({ pending, selected, onOpen }: {
   </section>;
 }
 
-export function PermissionGuide({ checks, checking, failed, networkOptIn, recheck, pending, selected, target, onSelect }:
-  ReturnType<typeof usePermissions> & {
-    pending: PermissionCheck[];
-    selected?: PermissionId;
-    target: { id: PermissionId } | null;
-    onSelect: (id: PermissionId) => void;
-  }) {
+export function PermissionGuide({ checks, checking, failed, networkOptIn, recheck, pending, target }:
+  ReturnType<typeof usePermissions> & { pending: PermissionCheck[]; target: { id: PermissionId } | null }) {
   const { t, locale } = useI18n();
   const [opening, setOpening] = useState(false);
   const [message, setMessage] = useState<{ id: PermissionId; key: string; error?: boolean } | null>(null);
-  const options = useRef<Partial<Record<PermissionId, HTMLInputElement | null>>>({});
+  const headings = useRef<Partial<Record<PermissionId, HTMLHeadingElement | null>>>({});
   const granted = checks?.filter(({ status }) => status === "granted") ?? [];
 
-  const targetPending = target !== null && target.id === selected;
+  const targetPending = target !== null && pending.some(({ id }) => id === target.id);
   useEffect(() => {
     if (!target || !targetPending) return;
-    const option = options.current[target.id];
-    option?.focus({ preventScroll: true });
-    option?.scrollIntoView({ block: "nearest" });
+    const heading = headings.current[target.id];
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: "nearest" });
   }, [target, targetPending]);
 
   async function openGuide(id: PermissionId) {
@@ -112,26 +107,20 @@ export function PermissionGuide({ checks, checking, failed, networkOptIn, rechec
       </div>
       {failed && checks !== null && <p className="hint" role="status">{t("permissionCheckFailed")}</p>}
     </GlassCard>
-    {selected && <GlassCard className="permission-card">
-      <div className="permission-options" role="radiogroup" aria-label={t("permissionNeedsAttention")}>
-        {pending.map(({ id, status }) => <label key={id} className="permission-option">
-          <input type="radio" name="permission-guide-target" checked={id === selected}
-            ref={(el) => { options.current[id] = el; }} onChange={() => onSelect(id)}
-            aria-labelledby={`permission-title-${id}`} aria-describedby={`permission-purpose-${id} permission-status-${id}`} />
-          <span className="permission-option__copy">
-            <span id={`permission-title-${id}`} className="permission-option__title">{t(permissions[id].title)}</span>
-            <span id={`permission-purpose-${id}`} className="permission-option__purpose">{t(permissions[id].purpose)}</span>
-          </span>
-          <span id={`permission-status-${id}`} className={`permission-tag permission-tag--${status}`}>{t(statusKey[status])}</span>
-        </label>)}
+    {pending.map(({ id, status }) => <GlassCard key={id} className="permission-card">
+      <div className="permission-card__head">
+        <h2 id={`permission-title-${id}`} ref={(el) => { headings.current[id] = el; }} tabIndex={-1}>
+          {t(permissions[id].title)}
+        </h2>
+        <span className={`permission-tag permission-tag--${status}`}>{t(statusKey[status])}</span>
       </div>
-      <div className="permission-card__actions">
-        <GlassButton size="sm" variant="primary" disabled={opening || checking} onClick={() => void openGuide(selected)}>
-          {t("permissionOpenGuide")}
-        </GlassButton>
-      </div>
-      {message?.id === selected && <p className="hint" role={message.error ? "alert" : "status"}>{t(message.key)}</p>}
-    </GlassCard>}
+      <p className="permission-card__purpose">{t(permissions[id].purpose)}</p>
+      <GlassButton className="permission-card__action" size="sm" variant="primary" disabled={opening || checking}
+        aria-describedby={`permission-title-${id}`} onClick={() => void openGuide(id)}>
+        {t("permissionOpenGuide")}
+      </GlassButton>
+      {message?.id === id && <p className="hint" role={message.error ? "alert" : "status"}>{t(message.key)}</p>}
+    </GlassCard>)}
     {granted.length > 0 && <GlassCard title={t("permissionGrantedTitle")} className="permission-granted">
       <ul>{granted.map(({ id }) => <li key={id}><span>{t(permissions[id].title)}</span>
         <span className="permission-tag permission-tag--granted">{t("permissionGranted")}</span></li>)}</ul>

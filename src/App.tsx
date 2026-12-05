@@ -64,7 +64,6 @@ export default function App() {
   const permissions = usePermissions(input, clipboard, diagnostics);
   const [permissionTarget, setPermissionTarget] = useState<{ id: PermissionId } | null>(null);
   const pendingPermissions = permissions.checks?.filter(({ status }) => status !== "granted") ?? [];
-  const selectedPermission = pendingPermissions.find(({ id }) => id === permissionTarget?.id)?.id ?? pendingPermissions[0]?.id;
   function openPermissions(id?: PermissionId) {
     setPermissionTarget(id ? { id } : null);
     setView("permissions");
@@ -305,7 +304,7 @@ export default function App() {
         mode={mode}
         onChangeTheme={changeTheme}
         onOpenPermissions={openPermissions}
-        selectedPermission={view === "permissions" ? selectedPermission : undefined}
+        selectedPermission={view === "permissions" ? permissionTarget?.id : undefined}
         pendingPermissions={pendingPermissions}
       />
 
@@ -375,8 +374,7 @@ export default function App() {
                 unsavedMapping={!!unsavedMapping} onSwitch={(side) => void switchSide(side)} />
             </>
           ) : view === "permissions" ? (
-            <PermissionGuide {...permissions} pending={pendingPermissions} selected={selectedPermission}
-              target={permissionTarget} onSelect={openPermissions} />
+            <PermissionGuide {...permissions} pending={pendingPermissions} target={permissionTarget} />
           ) : (
             <>
               <GlassCard title={t("shortcutTitle")}>

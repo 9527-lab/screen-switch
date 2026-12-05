@@ -112,6 +112,9 @@ input {
    ========================================================================== */
 
 .sidebar {
+  --sidebar-row-height: 38px;
+  --sidebar-row-gap: 4px;
+  --sidebar-row-inset: 10px;
   flex: none;
   width: 224px;
   display: flex;
@@ -153,7 +156,7 @@ input {
 .sidebar__nav {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--sidebar-row-gap);
 }
 
 .sidebar__nav button {
@@ -161,8 +164,8 @@ input {
   align-items: center;
   gap: 10px;
   width: 100%;
-  height: 38px;
-  padding: 0 10px;
+  height: var(--sidebar-row-height);
+  padding: 0 var(--sidebar-row-inset);
   border-radius: 10px;
   border: none;
   background: transparent;
@@ -1352,7 +1355,7 @@ input {
 
 .permission-reminders {
   margin-top: 8px;
-  padding-top: 10px;
+  padding-top: var(--sidebar-row-gap);
   border-top: 1px solid var(--glass-border);
   min-height: 0;
   overflow-y: auto;
@@ -1360,21 +1363,24 @@ input {
 .permission-reminders h2 {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0 9px 5px;
+  gap: 10px;
+  min-height: var(--sidebar-row-height);
+  margin: 0 0 var(--sidebar-row-gap);
+  padding-inline: var(--sidebar-row-inset);
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 650;
 }
 .permission-reminders ul, .permission-granted ul { list-style: none; margin: 0; padding: 0; }
+.permission-reminders ul { display: grid; gap: var(--sidebar-row-gap); }
 .permission-reminders button {
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 5px;
-  min-height: 32px;
-  padding: 5px 8px;
+  min-height: var(--sidebar-row-height);
+  padding: 5px var(--sidebar-row-inset);
   border: 1px solid transparent;
   border-radius: var(--radius-control);
   background: transparent;

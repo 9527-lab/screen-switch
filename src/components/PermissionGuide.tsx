@@ -37,7 +37,7 @@ export function PermissionReminders({ pending, selected, onOpen }: {
   const { t } = useI18n();
   if (pending.length === 0) return null;
   return <section className="permission-reminders" aria-labelledby="permission-reminder-title">
-    <h2 id="permission-reminder-title"><ShieldIcon size={15} />{t("permissionTitle")}</h2>
+    <h2 id="permission-reminder-title"><ShieldIcon size={17} />{t("permissionTitle")}</h2>
     <ul>
       {pending.map(({ id, status }) => <li key={id}>
         <button type="button" onClick={() => onOpen(id)} aria-current={selected === id ? "location" : undefined}>

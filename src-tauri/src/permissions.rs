@@ -1,5 +1,5 @@
-//! Read-only permission checks, separate from opening the OS settings. No TCC
-//! database reads, privileged helpers or writes to firewall/system policy.
+//! Permission checks and explicit, local user actions. Checks do not prompt
+//! for privileges or change system policy.
 use crate::commands::AppState;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -135,6 +135,72 @@ pub async fn open_permission_settings(
 }
 
 #[tauri::command]
+pub async fn guide_mac_permission(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    permission: Permission,
+    locale: String,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("invalid window".into());
+    }
+    #[cfg(target_os = "macos")]
+    return mac::guide(window, &state, permission, &locale)
+        .await
+        .map_err(|err| err.to_string());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (state, permission, locale);
+        Err("unsupported permission".into())
+    }
+}
+
+#[tauri::command]
+pub async fn authorize_windows_firewall(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    permission: Permission,
+) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("invalid window".into());
+    }
+    #[cfg(windows)]
+    {
+        let engine = match permission {
+            Permission::AppFirewall => false,
+            Permission::DeskflowFirewall => true,
+            _ => return Err("unsupported permission".into()),
+        };
+        let sharing = state.store.lock().await.value.sharing;
+        if engine && !sharing.input {
+            return Err("input sharing is disabled".into());
+        }
+        let path = app_path(&state, engine)
+            .await
+            .map_err(|err| err.to_string())?;
+        return tokio::task::spawn_blocking(move || {
+            win::authorize(
+                &path,
+                engine,
+                sharing.input,
+                sharing.clipboard || sharing.diagnostics,
+            )
+            .map_err(|err| {
+                tracing::warn!(target: "screenswitch", event = "firewall_authorization_failed", %err);
+                "could not add or verify the private firewall rules".into()
+            })
+        })
+        .await
+        .map_err(|err| err.to_string())?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (state, permission);
+        Err("unsupported permission".into())
+    }
+}
+
+#[tauri::command]
 pub async fn reveal_permission_app(
     window: WebviewWindow,
     state: State<'_, AppState>,
@@ -201,22 +267,25 @@ async fn app_path(state: &AppState, engine: bool) -> Result<PathBuf> {
     }
 }
 
+#[cfg(target_os = "macos")]
+async fn mac_app_bundle(state: &AppState, permission: Permission) -> Result<PathBuf> {
+    let engine = match permission {
+        Permission::DeskflowAccessibility => true,
+        Permission::ClipboardAccessibility | Permission::InputMonitoring => false,
+        _ => anyhow::bail!("unsupported permission"),
+    };
+    let executable = app_path(state, engine).await?;
+    executable
+        .ancestors()
+        .find(|path| path.extension().is_some_and(|ext| ext == "app"))
+        .map(PathBuf::from)
+        .context("app bundle not found")
+}
+
 async fn reveal(state: &AppState, permission: Permission) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let engine = matches!(permission, Permission::DeskflowAccessibility);
-        ensure!(
-            engine
-                || matches!(
-                    permission,
-                    Permission::ClipboardAccessibility | Permission::InputMonitoring
-                )
-        );
-        let executable = app_path(state, engine).await?;
-        let bundle = executable
-            .ancestors()
-            .find(|path| path.extension().is_some_and(|ext| ext == "app"))
-            .context("app bundle not found")?;
+        let bundle = mac_app_bundle(state, permission).await?;
         return launch(Command::new("/usr/bin/open").arg("-R").arg(bundle)).await;
     }
     #[cfg(windows)]

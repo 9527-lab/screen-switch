@@ -45,6 +45,8 @@ pub fn run() {
             commands::set_sharing_setting,
             crate::permissions::permission_status,
             crate::permissions::open_permission_settings,
+            crate::permissions::guide_mac_permission,
+            crate::permissions::authorize_windows_firewall,
             crate::permissions::reveal_permission_app,
             commands::peer_diagnostics,
             commands::request_pairing,

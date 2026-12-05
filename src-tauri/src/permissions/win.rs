@@ -1,13 +1,26 @@
 use super::*;
-use std::{os::windows::ffi::OsStrExt, path::Path};
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::OsString,
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        io::{FromRawHandle, OwnedHandle},
+    },
+    path::Path,
+    sync::Mutex,
+};
 use windows::{
-    core::BSTR,
+    core::{w, BSTR, HRESULT, PCWSTR},
     Win32::{
+        Foundation::{ERROR_CANCELLED, WAIT_OBJECT_0},
         NetworkManagement::WindowsFirewall::*,
         System::{
             Com::*,
+            SystemInformation::GetSystemDirectoryW,
+            Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE},
             Variant::{VariantClear, VARIANT, VT_BOOL},
         },
+        UI::{Shell::*, WindowsAndMessaging::SW_HIDE},
     },
 };
 
@@ -24,8 +37,12 @@ pub(super) fn system_exe(name: &str) -> Result<PathBuf> {
 struct Apartment;
 impl Apartment {
     fn init() -> windows::core::Result<Self> {
+        Self::init_with(COINIT_MULTITHREADED)
+    }
+
+    fn init_with(flags: COINIT) -> windows::core::Result<Self> {
         unsafe {
-            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+            CoInitializeEx(None, flags).ok()?;
         }
         Ok(Self)
     }
@@ -81,6 +98,194 @@ fn combine(results: impl IntoIterator<Item = Option<bool>>) -> Status {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct FirewallRule {
+    protocol: NET_FW_IP_PROTOCOL,
+    ports: Vec<u16>,
+}
+
+fn rules_for(engine: bool, input: bool, services: bool) -> Vec<FirewallRule> {
+    let tcp = |ports| FirewallRule {
+        protocol: NET_FW_IP_PROTOCOL_TCP,
+        ports,
+    };
+    if engine {
+        return vec![tcp(vec![crate::sharing::PORT])];
+    }
+    let mut rules = vec![FirewallRule {
+        protocol: NET_FW_IP_PROTOCOL_UDP,
+        ports: vec![crate::lan::PORT],
+    }];
+    let mut ports = Vec::new();
+    if input {
+        ports.push(crate::input_control::CONTROL_PORT);
+    }
+    if services {
+        ports.push(crate::peer_services::PORT);
+    }
+    if !ports.is_empty() {
+        rules.push(tcp(ports));
+    }
+    rules
+}
+
+impl FirewallRule {
+    fn protocol_name(&self) -> &'static str {
+        if self.protocol == NET_FW_IP_PROTOCOL_UDP {
+            "UDP"
+        } else {
+            "TCP"
+        }
+    }
+
+    fn port_list(&self) -> String {
+        self.ports
+            .iter()
+            .map(u16::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn name(&self, image: &[u16], engine: bool) -> String {
+        let mut hash = Sha256::new();
+        for unit in image {
+            hash.update(unit.to_le_bytes());
+        }
+        let id = hex::encode(&hash.finalize()[..8]);
+        let app = if engine {
+            "ScreenSwitch Deskflow"
+        } else {
+            "ScreenSwitch"
+        };
+        format!(
+            "{app} Private LAN {} {} ({id})",
+            self.protocol_name(),
+            self.port_list()
+        )
+    }
+
+    fn args(&self, image: &[u16], name: &str) -> Result<Vec<u16>> {
+        // ShellExecute passes this directly to netsh.exe, not a shell. Keep the
+        // application a single quoted argument, even for non-ASCII paths. Do
+        // not accept embedded quotes or paths that netsh might expand.
+        ensure!(image.iter().all(|&ch| !matches!(ch, 0..=31 | 34 | 37)));
+        ensure!(image.last() != Some(&(b'\\' as u16)));
+        let mut args: Vec<u16> = format!(
+            "advfirewall firewall add rule name=\"{name}\" dir=in action=allow enable=yes profile=private remoteip=localsubnet protocol={} localport={} program=\"",
+            self.protocol_name(), self.port_list(),
+        ).encode_utf16().collect();
+        args.extend_from_slice(image);
+        args.extend([b'"' as u16, 0]);
+        Ok(args)
+    }
+
+    fn installed(&self, rules: &INetFwRules, image: &[u16], name: &str) -> Result<bool> {
+        unsafe {
+            let rule = match rules.Item(&BSTR::from(name)) {
+                Ok(rule) => rule,
+                Err(err) if err.code() == HRESULT::from_win32(2) => return Ok(false),
+                Err(err) => return Err(err.into()),
+            };
+            ensure!(
+                rule.Enabled()?.as_bool()
+                    && rule.Profiles()? == NET_FW_PROFILE2_PRIVATE.0
+                    && rule.Direction()? == NET_FW_RULE_DIR_IN
+                    && rule.Action()? == NET_FW_ACTION_ALLOW
+                    && rule.Protocol()? == self.protocol.0
+                    && rule.LocalPorts()?.to_string() == self.port_list()
+                    && rule
+                        .RemoteAddresses()?
+                        .to_string()
+                        .eq_ignore_ascii_case("LocalSubnet")
+                    && rule
+                        .ApplicationName()?
+                        .to_string()
+                        .eq_ignore_ascii_case(&String::from_utf16_lossy(image)),
+                "existing firewall rule differs from the requested rule: {name}"
+            );
+            Ok(true)
+        }
+    }
+}
+
+// Only elevate the OS's netsh, never ScreenSwitch, Deskflow or a generated
+// script. One UAC confirmation per missing protocol rule may be necessary.
+fn elevated_netsh(parameters: &[u16]) -> Result<bool> {
+    let mut system = vec![0u16; 32_768];
+    let length = unsafe { GetSystemDirectoryW(Some(&mut system)) } as usize;
+    ensure!(
+        length > 0 && length < system.len(),
+        "Windows system directory not found"
+    );
+    system.truncate(length + 1);
+    let exe = PathBuf::from(OsString::from_wide(&system[..length])).join("netsh.exe");
+    let program: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let mut request = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(program.as_ptr()),
+        lpDirectory: PCWSTR(system.as_ptr()),
+        lpParameters: PCWSTR(parameters.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    unsafe {
+        if let Err(err) = ShellExecuteExW(&mut request) {
+            if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+                return Ok(false);
+            }
+            return Err(err.into());
+        }
+        ensure!(
+            !request.hProcess.is_invalid(),
+            "no firewall process returned"
+        );
+        let _handle = OwnedHandle::from_raw_handle(request.hProcess.0);
+        ensure!(WaitForSingleObject(request.hProcess, INFINITE) == WAIT_OBJECT_0);
+        let mut code = 0;
+        GetExitCodeProcess(request.hProcess, &mut code)?;
+        ensure!(code == 0, "netsh returned exit code {code}");
+    }
+    Ok(true)
+}
+
+pub(super) fn authorize(path: &Path, engine: bool, input: bool, services: bool) -> Result<bool> {
+    static REQUEST: Mutex<()> = Mutex::new(());
+    let _request = REQUEST
+        .try_lock()
+        .ok()
+        .context("another firewall request is in progress")?;
+    ensure!(
+        path.is_absolute()
+            && path.is_file()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    );
+    let image: Vec<_> = path.as_os_str().encode_wide().collect();
+    // ShellExecuteEx may delegate to COM shell extensions; initialize this
+    // worker's apartment before using the shell and the firewall automation API.
+    let _apartment = Apartment::init_with(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)?;
+    let policy: INetFwPolicy2 =
+        unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER)? };
+    let rules = unsafe { policy.Rules()? };
+    for rule in rules_for(engine, input, services) {
+        let name = rule.name(&image, engine);
+        if rule.installed(&rules, &image, &name)? {
+            continue;
+        }
+        if !elevated_netsh(&rule.args(&image, &name)?)? {
+            return Ok(false);
+        }
+        ensure!(
+            rule.installed(&rules, &image, &name)?,
+            "Windows did not add the rule"
+        );
+    }
+    Ok(true)
+}
+
 pub(super) fn firewall(
     engine: Option<PathBuf>,
     input: bool,
@@ -98,16 +303,14 @@ pub(super) fn firewall(
     let app = std::env::current_exe()
         .ok()
         .map_or(Status::Unknown, |path| {
-            let mut ports = vec![(crate::lan::PORT, NET_FW_IP_PROTOCOL_UDP)];
-            if input {
-                ports.push((crate::input_control::CONTROL_PORT, NET_FW_IP_PROTOCOL_TCP));
-            }
-            if clipboard || diagnostics {
-                ports.push((crate::peer_services::PORT, NET_FW_IP_PROTOCOL_TCP));
-            }
             combine(
-                ports
+                rules_for(false, input, clipboard || diagnostics)
                     .into_iter()
+                    .flat_map(|rule| {
+                        rule.ports
+                            .into_iter()
+                            .map(move |port| (port, rule.protocol))
+                    })
                     .map(|(port, protocol)| allowed(&mgr, &path, port, protocol)),
             )
         });
@@ -125,6 +328,50 @@ pub(super) fn firewall(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scopes_rules_by_executable_and_enabled_service() {
+        let describe = |rules: Vec<FirewallRule>| {
+            rules
+                .into_iter()
+                .map(|rule| (rule.protocol_name(), rule.port_list()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            describe(rules_for(true, true, true)),
+            [("TCP", "48220".into())]
+        );
+        assert_eq!(
+            describe(rules_for(false, false, false)),
+            [("UDP", "48219".into())]
+        );
+        assert_eq!(
+            describe(rules_for(false, false, true)),
+            [("UDP", "48219".into()), ("TCP", "48221".into())]
+        );
+        assert_eq!(
+            describe(rules_for(false, true, true)),
+            [("UDP", "48219".into()), ("TCP", "48219,48221".into())]
+        );
+    }
+
+    #[test]
+    fn netsh_request_is_private_and_quotes_the_exact_image() {
+        let rule = &rules_for(true, true, true)[0];
+        let path = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        let image = path(r"C:\Users\我的电脑\App Data\deskflow-core.exe");
+        let name = rule.name(&image, true);
+        let args = rule.args(&image, &name).unwrap();
+        assert_eq!(args.last(), Some(&0));
+        assert_eq!(
+            String::from_utf16(&args[..args.len() - 1]).unwrap(),
+            format!(
+                r#"advfirewall firewall add rule name="{name}" dir=in action=allow enable=yes profile=private remoteip=localsubnet protocol=TCP localport=48220 program="C:\Users\我的电脑\App Data\deskflow-core.exe""#
+            ),
+        );
+        assert!(rule.args(&path(r#"C:\app.exe" other=arg"#), &name).is_err());
+        assert!(rule.args(&path(r"%LOCALAPPDATA%\app.exe"), &name).is_err());
+    }
+
     #[test]
     fn reports_confirmed_blocks_and_preserves_unknown_results() {
         assert_eq!(combine([Some(true), Some(true)]), Status::Granted);

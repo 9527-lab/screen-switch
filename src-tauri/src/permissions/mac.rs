@@ -10,6 +10,32 @@ extern "C" {
     fn CGPreflightPostEventAccess() -> bool;
 }
 
+extern "C" {
+    fn screenswitch_show_permission_guide(
+        input_monitoring: bool,
+        app_path: *const c_char,
+        locale: *const c_char,
+    );
+}
+
+pub(super) async fn guide(
+    window: WebviewWindow,
+    state: &AppState,
+    permission: Permission,
+    locale: &str,
+) -> Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let bundle = super::mac_app_bundle(state, permission).await?;
+    let path = CString::new(bundle.as_os_str().as_bytes())?;
+    let locale = CString::new(if locale == "zh-CN" { "zh-Hans" } else { "en" })?;
+    let monitoring = matches!(permission, Permission::InputMonitoring);
+    window.run_on_main_thread(move || unsafe {
+        // The Swift bridge copies both strings before this closure returns.
+        screenswitch_show_permission_guide(monitoring, path.as_ptr(), locale.as_ptr());
+    })?;
+    Ok(())
+}
+
 // Local Network privacy controls first appeared in macOS 15. If the
 // version cannot be determined, keep the check available as unverified.
 pub(super) fn has_local_network_setting() -> bool {

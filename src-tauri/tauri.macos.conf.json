@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "resources/permission-flow/PermissionFlow_PermissionFlow.bundle/": "PermissionFlow_PermissionFlow.bundle/",
+      "resources/permission-flow/PermissionFlow-LICENSE": "resources/permission-flow/PermissionFlow-LICENSE"
+    }
+  }
+}

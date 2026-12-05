@@ -8,3 +8,5 @@
 /src-tauri/gen/schemas/
 /src-tauri/resources/native/
 /src-tauri/resources/deskflow/
+/src-tauri/resources/permission-flow/
+/native/permission-flow/.build/

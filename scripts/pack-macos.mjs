@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const publicRelease = process.argv.includes('--release') || process.env.GITHUB_REF_TYPE === 'tag'
+const publicRelease = process.argv.includes('--release')
 const args = process.argv.slice(2).filter(arg => arg !== '--release')
 const exec = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: 'inherit' })
 const localIdentity = () => {

@@ -90,7 +90,7 @@ pnpm pack:win
 ### 开发与发布
 
 - 准备好原生运行时后，使用 `pnpm tauri dev` 启动开发版。可运行 `pnpm typecheck`、`pnpm test:input` 和 `cargo test --manifest-path src-tauri/Cargo.toml --locked` 执行检查。
-- 不要将安装包、构建产物、签名密钥和本机配置提交到 Git。发布 macOS 应用归档或 Windows NSIS 安装包时，请一并提供校验和、许可证以及对应的 `*-deskflow-sources.tar.gz`。详见[随包源码声明](src-tauri/resources/SOURCES.txt)。若使用 GitHub Actions，请先配置好 macOS 签名与公证再发布。
+- 不要将安装包、构建产物、签名密钥和本机配置提交到 Git。发布 macOS 应用归档或 Windows NSIS 安装包时，请一并提供校验和、许可证以及对应的 `*-deskflow-sources.tar.gz`。详见[随包源码声明](src-tauri/resources/SOURCES.txt)。仓库的 GitHub Actions 构建的是未公证的测试包；公开分发请使用上面的签名与公证流程。
 - `src/` 为 React／TypeScript 界面，`src-tauri/` 为 Rust 后端及引擎补丁，`native/` 和 `scripts/` 包含平台辅助程序与构建脚本。
 
 ## 致谢

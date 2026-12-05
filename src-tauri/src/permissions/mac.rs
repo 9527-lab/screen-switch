@@ -170,9 +170,9 @@ pub(super) fn remember_reopen(window: &WebviewWindow, permission: Permission) {
         temp.persist(directory.join(REOPEN_FILE))?;
         Ok(())
     })();
-    if let Err(error) = result {
+    if result.is_err() {
         // Failing to restore a page must not prevent opening the system guide.
-        tracing::warn!(target: "screenswitch", event = "permission_reopen_save_failed", %error);
+        tracing::warn!(target: "screenswitch", event = "permission_reopen_save_failed", ?permission);
     }
 }
 

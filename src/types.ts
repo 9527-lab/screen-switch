@@ -1,7 +1,7 @@
 export type ProtocolChoice = "auto" | "standard" | "input-alt";
 export type InputProtocol = "standard" | "input-alt";
 export type Side = "local" | "peer";
-export type View = "main" | "settings" | "permissions";
+export type View = "main" | "settings" | "permissions" | "about";
 export type ThemeMode = "light" | "dark" | "system";
 
 export interface Config {
@@ -13,13 +13,16 @@ export interface Config {
   shortcut: string;
 }
 
-export interface StateSnapshot {
+export interface ShortcutStatus {
+  shortcutEnabled: boolean;
+  shortcutRegistered: boolean;
+}
+
+export interface StateSnapshot extends ShortcutStatus {
   platform: string;
   available: boolean;
   config: Config;
   autostart: boolean;
-  shortcut: string;
-  shortcutRegistered: boolean;
   locale: string;
 }
 

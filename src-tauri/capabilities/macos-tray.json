@@ -1,0 +1,6 @@
+{
+  "identifier": "macos-tray",
+  "platforms": ["macOS"],
+  "windows": ["tray-panel"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

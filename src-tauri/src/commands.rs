@@ -7,14 +7,11 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
+use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use uuid::Uuid;
 
 type Mutex<T> = tokio::sync::Mutex<T>;
@@ -35,13 +32,12 @@ pub struct AppState {
     pub sharing: crate::sharing::Sharing,
     pub clipboard: Arc<crate::peer_services::Clipboard>,
     pub overlay_transition: Mutex<Option<Uuid>>,
-    pub shortcut: Arc<Mutex<String>>,
-    pub shortcut_registered: Arc<AtomicBool>,
+    pub(crate) shortcut: Mutex<crate::shortcut::Listener>,
 }
 
 #[derive(Default)]
 pub struct SwitchTargets {
-    paired: Option<Side>,
+    pub(crate) paired: Option<Side>,
 }
 
 const OVERLAY_PREVIEW_MS: u64 = 500;
@@ -169,6 +165,8 @@ async fn pairing_snapshot(state: &AppState) -> PairingSnapshot {
 
 async fn publish_pairing(app: &AppHandle, state: &AppState) {
     let _ = app.emit_to("main", "pairing-changed", pairing_snapshot(state).await);
+    #[cfg(target_os = "macos")]
+    crate::tray::invalidate(app);
 }
 
 #[tauri::command]
@@ -198,12 +196,16 @@ pub async fn request_pairing(state: State<'_, AppState>, id: Uuid) -> Result<(),
     if store.value.peer_binding.is_some() {
         return Err("请先解除现有绑定 / Unbind the current device first".into());
     }
-    state.lan.begin(id).map_err(|error| format!("{error:#}"))
+    let result = state.lan.begin(id);
+    tracing::info!(target: "screenswitch", event = "pairing_requested", ok = result.is_ok());
+    result.map_err(|error| format!("{error:#}"))
 }
 
 #[tauri::command]
 pub async fn confirm_pairing(state: State<'_, AppState>, id: Uuid) -> Result<(), String> {
-    state.lan.confirm(id).map_err(|error| format!("{error:#}"))
+    let result = state.lan.confirm(id);
+    tracing::info!(target: "screenswitch", event = "pairing_confirmed_locally", ok = result.is_ok());
+    result.map_err(|error| format!("{error:#}"))
 }
 
 #[tauri::command]
@@ -316,8 +318,6 @@ pub(crate) async fn acknowledge_unbind(state: &AppState, binding: &PeerBinding) 
 
 async fn clear_pairing_runtime(app: &AppHandle, state: &AppState) {
     state.sharing.stop().await;
-    let locale = state.store.lock().await.value.locale.clone();
-    crate::desktop::refresh_tray_menu(app, &locale);
     state.lan.cancel(None).await;
     *state.targets.lock().await = SwitchTargets::default();
     hide_switch_overlay(app, state, None).await;
@@ -345,7 +345,7 @@ pub async fn receive_lan_notice(
         phase = ?notice.phase, sender_target = ?notice.side);
     let plan = SwitchPlan::new(Port::from_config(&config), notice.port);
     match notice.phase {
-        Phase::Probe | Phase::Ready => {}
+        Phase::Probe | Phase::Ready | Phase::Wake | Phase::WakeReady | Phase::WakeFailed => {}
         Phase::Preview => {
             if let Ok(plan) = plan {
                 show_switch_overlay(
@@ -382,8 +382,8 @@ pub struct StateSnapshot {
     pub available: bool,
     pub config: Config,
     pub autostart: bool,
-    pub shortcut: String,
-    pub shortcut_registered: bool,
+    #[serde(flatten)]
+    shortcut: crate::shortcut::Status,
     pub locale: String,
 }
 
@@ -397,8 +397,15 @@ pub struct SaveRequest {
 
 #[tauri::command]
 pub async fn state(app: AppHandle, state: State<'_, AppState>) -> Result<StateSnapshot, String> {
-    let config = state.store.lock().await.value.config.clone();
-    let shortcut = state.shortcut.lock().await.clone();
+    let (config, locale, shortcut) = {
+        let listener = state.shortcut.lock().await;
+        let store = state.store.lock().await;
+        (
+            store.value.config.clone(),
+            store.value.locale.clone(),
+            listener.status(store.value.shortcut_enabled),
+        )
+    };
     let available = state.platform.available().await;
     let autostart = app.autolaunch().is_enabled().unwrap_or(false);
     Ok(StateSnapshot {
@@ -407,14 +414,15 @@ pub async fn state(app: AppHandle, state: State<'_, AppState>) -> Result<StateSn
         config,
         autostart,
         shortcut,
-        shortcut_registered: state.shortcut_registered.load(Ordering::Acquire),
-        locale: state.store.lock().await.value.locale.clone(),
+        locale,
     })
 }
 
 #[tauri::command]
 pub async fn scan_displays(state: State<'_, AppState>) -> Result<Value, String> {
-    state.platform.list().await.map_err(|e| format!("{e:#}"))
+    let result = state.platform.list().await;
+    tracing::info!(target: "screenswitch", event = "display_scan_result", ok = result.is_ok());
+    result.map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -467,6 +475,9 @@ pub async fn detect(
         None => None,
     };
 
+    for reading in &readings {
+        tracing::info!(target: "screenswitch", event = "ddc_probe_result", protocol = ?reading.protocol, read_ok = reading.error.is_none(), value_reported = reading.current_input.is_some());
+    }
     Ok(Detection::new(
         display_id,
         identity,
@@ -483,6 +494,10 @@ pub async fn save(
 ) -> Result<(), String> {
     let config = request.config;
     config.validate().map_err(|e| format!("{e:#}"))?;
+    config
+        .shortcut
+        .parse::<tauri_plugin_global_shortcut::Shortcut>()
+        .map_err(|error| format!("快捷键格式无效 / Invalid shortcut: {error}"))?;
 
     {
         let _access = state.ddc_access.lock().await;
@@ -490,12 +505,18 @@ pub async fn save(
         let previous = store.value.clone();
         let same_inputs = same_route(&previous.config, &config);
         store.value.config = config.clone();
+        if let Some(name) = request.name.filter(|name| !name.trim().is_empty()) {
+            store.value.display_name = name;
+        } else if previous.config.display_id != config.display_id {
+            store.value.display_name.clear();
+        }
 
         if let Some(identity) = request.identity.as_deref() {
             if let Some(local_input) = config.local_input {
+                let name = store.value.display_name.clone();
                 store.upsert_profile(Profile {
                     identity: identity.to_string(),
-                    name: request.name.unwrap_or_default(),
+                    name,
                     platform: platform().to_string(),
                     protocol: config.input_protocol(),
                     local_input,
@@ -509,10 +530,12 @@ pub async fn save(
             }
         }
         if let Err(error) = store.save() {
+            tracing::warn!(target: "screenswitch", event = "display_config_save_failed");
             store.value = previous;
             return Err(format!("{error:#}"));
         }
         drop(store);
+        tracing::info!(target: "screenswitch", event = "display_config_saved", protocol = ?config.input_protocol(), input_configured = config.local_input.is_some(), route_changed = !same_inputs);
         if !same_inputs {
             state.sharing.stop().await;
             *state.targets.lock().await = SwitchTargets::default();
@@ -521,7 +544,7 @@ pub async fn save(
         publish_pairing(&app, &state).await;
     }
 
-    register_shortcut(&app, state.inner(), &config.shortcut).await?;
+    crate::shortcut::refresh(&app, &state).await?;
 
     Ok(())
 }
@@ -545,7 +568,7 @@ pub async fn toggle(app: AppHandle, state: State<'_, AppState>) -> Result<String
     toggle_side(&app, state.inner()).await
 }
 
-async fn toggle_side(app: &AppHandle, state: &AppState) -> Result<String, String> {
+pub(crate) async fn toggle_side(app: &AppHandle, state: &AppState) -> Result<String, String> {
     let _access = state.ddc_access.lock().await;
     let next = match state.targets.lock().await.paired {
         None | Some(Side::Local) => Side::Peer,
@@ -680,6 +703,30 @@ async fn apply_side_locked(
         Side::Peer => plan.peer_ddc_value,
     };
 
+    match side {
+        Side::Local => {
+            if crate::display_wake::prepare(false).await.is_err() {
+                tracing::warn!(target: "screenswitch", event = "display_wake_failed", %transition, peer = false);
+                return Err("switchLocalWakeFailed".into());
+            }
+        }
+        Side::Peer => {
+            match state
+                .lan
+                .wake_peer(&binding, address, transition, plan.peer.clone())
+                .await
+            {
+                Some(true) => {}
+                result => {
+                    tracing::warn!(target: "screenswitch", event = "peer_display_wake_not_confirmed", %transition, ?result);
+                    return Err("switchPeerWakeFailed".into());
+                }
+            }
+        }
+    }
+    tracing::info!(target: "screenswitch", event = "display_wake_prepared", %transition, target_side = ?side);
+    let signal_settle = tokio::time::Instant::now() + crate::display_wake::SETTLE;
+
     let preview = if side == Side::Peer {
         show_switch_overlay(app, state, transition, OverlayPhase::Preview, &binding, &plan).await
     } else {
@@ -695,13 +742,17 @@ async fn apply_side_locked(
             )
             .await
     };
+    tracing::info!(target: "screenswitch", event = "switch_preview_result", %transition, shown = preview);
     if preview {
         tokio::time::sleep(Duration::from_millis(OVERLAY_PREVIEW_MS)).await;
     }
 
+    // Run the cut-away preview during the same warm-up window.
+    tokio::time::sleep_until(signal_settle).await;
+
     // Firewall permissions were preflighted without starting Deskflow. Keep
     // the existing video-only fallback for failures that require a live session.
-    tracing::info!(target: "screenswitch", event = "ddc_write_requested", %transition);
+    tracing::info!(target: "screenswitch", event = "ddc_write_requested", %transition, protocol = ?plan.local.protocol, input_value = value);
     if let Err(error) = state
         .platform
         .input_with_protocol(&config.display_id, value, plan.local.protocol)
@@ -722,7 +773,7 @@ async fn apply_side_locked(
     tracing::info!(target: "screenswitch", event = "ddc_write_returned_ok", %transition);
     state.sharing.stop().await;
     state.targets.lock().await.paired = Some(side);
-    state
+    let notified = state
         .lan
         .notify(
             &binding,
@@ -733,6 +784,7 @@ async fn apply_side_locked(
             Some(plan.local.clone()),
         )
         .await;
+    tracing::info!(target: "screenswitch", event = "switch_applied_notification", %transition, notified);
     if side == Side::Local {
         show_switch_overlay(app, state, transition, OverlayPhase::Applied, &binding, &plan).await;
     }
@@ -753,7 +805,8 @@ async fn apply_side_locked(
         if let Err(error) = route {
             state.sharing.stop().await;
             let stage = crate::input_control::failure_stage(&error);
-            tracing::warn!(target: "screenswitch", event = "input_route_unavailable_after_ddc", %transition, ?stage);
+            let reason = error.downcast_ref::<crate::sharing::RouteFailure>();
+            tracing::warn!(target: "screenswitch", event = "input_route_unavailable_after_ddc", %transition, ?stage, ?reason);
             let warning = match error.downcast_ref::<crate::sharing::RouteFailure>() {
                 Some(crate::sharing::RouteFailure::MacAccessibility) => "shareVideoOnlyMacPermission",
                 None if stage == Some(crate::input_control::Stage::PeerAcceptance) => {
@@ -763,84 +816,15 @@ async fn apply_side_locked(
             };
             return Ok(warning.into());
         }
+    } else {
+        tracing::info!(target: "screenswitch", event = "input_route_skipped", %transition, local_enabled = share_input, peer_enabled = ready.share_input);
     }
+    tracing::info!(target: "screenswitch", event = "switch_completed", %transition, target_side = ?side);
     Ok(match side {
         Side::Local => "local",
         Side::Peer => "peer",
     }
     .into())
-}
-
-/// (Re)register the global switch shortcut. The previous binding is released
-/// first so a changed shortcut never leaks a stale handler.
-pub async fn register_shortcut(
-    app: &AppHandle,
-    state: &AppState,
-    shortcut: &str,
-) -> Result<(), String> {
-    let plugin = app.global_shortcut();
-
-    let previous = state.shortcut.lock().await.clone();
-    let already_registered = state.shortcut_registered.load(Ordering::Acquire);
-
-    if !previous.is_empty() && previous != shortcut {
-        let _ = plugin.unregister(previous.as_str());
-    } else if already_registered && previous == shortcut {
-        // The handler is already installed for this exact combo. Calling
-        // `on_shortcut` again would try to register the same OS hotkey a
-        // second time and fail with `RegisterEventHotKey failed`.
-        return Ok(());
-    }
-
-    let result = plugin.on_shortcut(shortcut, move |app, _shortcut, event| {
-        if event.state() == ShortcutState::Pressed {
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let state = app.state::<AppState>();
-                crate::desktop::show_switch_feedback(&app, toggle_side(&app, state.inner()).await);
-            });
-        }
-    });
-
-    match result {
-        Ok(()) => {
-            *state.shortcut.lock().await = shortcut.to_string();
-            state.shortcut_registered.store(true, Ordering::Release);
-            Ok(())
-        }
-        Err(e) => {
-            state.shortcut_registered.store(false, Ordering::Release);
-            tracing::warn!(target: "screenswitch", event = "shortcut_registration_failed");
-            Err(format!("快捷键注册失败：{e:#}"))
-        }
-    }
-}
-
-/// Temporarily release the global switch shortcut while the recorder is
-/// listening. Otherwise, the OS-level handler would swallow the registered
-/// combo before it reaches the webview, preventing it from being recorded again.
-#[tauri::command]
-pub async fn set_shortcut_paused(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    paused: bool,
-) -> Result<bool, String> {
-    if paused {
-        let previous = state.shortcut.lock().await.clone();
-        if !previous.is_empty() {
-            let plugin = app.global_shortcut();
-            let _ = plugin.unregister(previous.as_str());
-        }
-        state.shortcut_registered.store(false, Ordering::Release);
-        Ok(false)
-    } else {
-        let shortcut = state.shortcut.lock().await.clone();
-        if shortcut.is_empty() {
-            return Ok(false);
-        }
-        register_shortcut(&app, state.inner(), &shortcut).await?;
-        Ok(state.shortcut_registered.load(Ordering::Acquire))
-    }
 }
 
 /// Persist the UI language and refresh the native tray menu so it follows the
@@ -855,14 +839,15 @@ pub async fn set_locale(
         "en-US" => "en-US".to_string(),
         _ => "zh-CN".to_string(),
     };
-    state.store.lock().await.value.locale = locale.clone();
-    state
-        .store
-        .lock()
-        .await
-        .save()
-        .map_err(|e| format!("{e:#}"))?;
-    crate::desktop::refresh_tray_menu(&app, &locale);
+    {
+        let mut store = state.store.lock().await;
+        let previous = std::mem::replace(&mut store.value.locale, locale.clone());
+        if let Err(error) = store.save() {
+            store.value.locale = previous;
+            return Err(format!("{error:#}"));
+        }
+    }
+    crate::tray::refresh_locale(&app, &locale);
     Ok(locale)
 }
 
@@ -948,16 +933,23 @@ pub async fn set_sharing_setting(
     };
     {
         let mut store = state.store.lock().await;
+        let was_recording = store.value.sharing.diagnostics;
         store.set_sharing(setting, enabled, state.lan.local().id)
             .map_err(|error| format!("{error:#}"))?;
         if matches!(setting, SharingSetting::Diagnostics) {
+            if was_recording && !enabled {
+                tracing::info!(target: "screenswitch", event = "diagnostic_session_stopped");
+            }
             crate::diagnostics::set_enabled(enabled);
+            if !was_recording && enabled {
+                tracing::info!(target: "screenswitch", event = "diagnostic_session_started", build = env!("CARGO_PKG_VERSION"), platform = std::env::consts::OS, arch = std::env::consts::ARCH, paired = store.value.peer_binding.is_some(), input = store.value.sharing.input, clipboard = store.value.sharing.clipboard);
+            }
         }
     }
     if matches!(setting, SharingSetting::Input) && !enabled {
         state.sharing.stop().await;
     }
-    tracing::info!(target: "screenswitch", event = "sharing_settings_changed");
+    tracing::info!(target: "screenswitch", event = "sharing_settings_changed", ?setting, enabled);
     Ok(current_sharing(&state).await)
 }
 
@@ -987,9 +979,71 @@ pub(crate) async fn sync_peer_sharing(
     tracing::info!(target: "screenswitch", event = "sharing_synced_from_peer");
 }
 
+async fn check_log_export(state: &AppState, include_peer: bool) -> Result<(), String> {
+    let snapshot = current_sharing(state).await;
+    if !snapshot.local.diagnostics {
+        return Err("logsLocalUnavailable".into());
+    }
+    if include_peer && !snapshot.logs_available {
+        return Err("logsPeerUnavailable".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub async fn peer_diagnostics(state: State<'_, AppState>) -> Result<String, String> {
-    crate::peer_services::diagnostics(&state)
-        .await
-        .map_err(|_| "peerLogsUnavailable".to_owned())
+pub async fn export_diagnostics(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    include_peer: bool,
+    title: String,
+) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("logsExportFailed".into());
+    }
+    check_log_export(&state, include_peer).await?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window.dialog().file()
+        .set_title(title)
+        .set_parent(&window)
+        .set_file_name(if include_peer { "ScreenSwitch-local-and-peer.log" } else { "ScreenSwitch-local.log" })
+        .add_filter("ScreenSwitch", &["log"])
+        .save_file(move |path| { let _ = tx.send(path); });
+    let Some(path) = rx.await.map_err(|_| "logsExportFailed")? else {
+        return Ok(false);
+    };
+    let path = path.into_path().map_err(|_| "logsExportFailed")?;
+    check_log_export(&state, include_peer).await?;
+    let peer = if include_peer {
+        Some(crate::peer_services::diagnostics(&state).await.map_err(|_| "logsPeerUnavailable")?)
+    } else {
+        None
+    };
+    // Revalidate the exact pairing before using the received snapshot.
+    let store = state.store.lock().await;
+    if !store.value.sharing.diagnostics {
+        return Err("logsLocalUnavailable".into());
+    }
+    if let Some((binding, _)) = &peer {
+        if !crate::peer_services::diagnostics_authorized(&state.lan, &store.value, binding) {
+            return Err("logsPeerUnavailable".into());
+        }
+    }
+    drop(store);
+    tokio::task::spawn_blocking(move || {
+        let local = crate::diagnostics::snapshot(crate::diagnostics::EXPORT_LIMIT)?;
+        crate::diagnostics::save_export(&path, &local, peer.as_ref().map(|(_, bytes)| bytes.as_slice()))
+    })
+    .await.map_err(|_| "logsExportFailed")?
+    .map_err(|_| "logsExportFailed")?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn clear_diagnostics(window: WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("logsClearFailed".into());
+    }
+    tokio::task::spawn_blocking(crate::diagnostics::clear)
+        .await.map_err(|_| "logsClearFailed")?
+        .map_err(|_| "logsClearFailed".into())
 }

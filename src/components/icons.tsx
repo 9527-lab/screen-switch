@@ -49,6 +49,10 @@ export function SettingsIcon({ size, strokeWidth, className }: IconProps) {
   );
 }
 
+export function InfoIcon(props: IconProps) {
+  return <Svg {...props}><circle cx="12" cy="12" r="9" /><path d="M12 11v5m0-8h.01" /></Svg>;
+}
+
 export function SunIcon({ size, strokeWidth, className }: IconProps) {
   return (
     <Svg size={size} strokeWidth={strokeWidth} className={className}>
@@ -162,4 +166,12 @@ export function ShieldIcon({ size, strokeWidth, className }: IconProps) {
       <path d="m9 12 2 2 4-4" />
     </Svg>
   );
+}
+
+export function PortIcon(props: IconProps) {
+  return <Svg {...props}><rect x="3" y="8" width="18" height="8" rx="3" /><path d="M8 12h8" /></Svg>;
+}
+
+export function PowerIcon(props: IconProps) {
+  return <Svg {...props}><path d="M12 3v9m-5.7-6.7a8 8 0 1 0 11.4 0" /></Svg>;
 }

@@ -1,12 +1,16 @@
-# ScreenSwitch
+<p align="center">
+  <img src="src-tauri/icons/icon.png" width="112" alt="ScreenSwitch">
+</p>
 
-[简体中文](README.md) · English
+<h1 align="center">ScreenSwitch</h1>
 
-**One monitor. Two computers. One keyboard and mouse. No extra KVM.**
+<p align="center"><strong>One monitor, two computers. Switch between them with a shortcut and share your keyboard, mouse, and clipboard.</strong></p>
+
+<p align="center"><a href="README.md">简体中文</a> · English</p>
 
 Code on your Mac and test or play on Windows? Connect both computers to the same monitor and press **Ctrl + Shift + →** to change its input. With input sharing on, keep using the keyboard and mouse already under your hands to control the computer on screen.
 
-[Downloads](https://github.com/9527-lab/deskflow/releases) · [Get started](#get-started) · [Build from source](#build-from-source)
+[Downloads](https://github.com/9527-lab/screen-switch/releases) · [Get started](#get-started) · [Build from source](#build-from-source)
 
 <img src="assets/readme/en/switch.gif" width="100%" alt="Switching demo: the highlight moves from the MacBook on the left to the Windows PC on the right">
 
@@ -17,9 +21,15 @@ Code on your Mac and test or play on Windows? Connect both computers to the same
 - **Keep your keyboard and mouse.** They follow the computer on screen.
 - **Paste text and files across computers.** Large file transfers start only when you paste.
 
+## macOS menu bar
+
+Left- or right-click the menu bar icon to switch inputs, pause the switch shortcut, or open Settings.
+
+<img src="assets/readme/en/macos-tray.webp" width="100%" alt="ScreenSwitch macOS menu bar panel with two video inputs, a shortcut toggle, Settings, and Quit">
+
 ## Install
 
-Check [GitHub Releases](https://github.com/9527-lab/deskflow/releases) for a universal macOS app archive or a Windows x64 installer. If a suitable download isn’t available, [build from source](#build-from-source).
+Check [GitHub Releases](https://github.com/9527-lab/screen-switch/releases) for a universal macOS app archive or a Windows x64 installer. If a suitable download isn’t available, [build from source](#build-from-source).
 
 ## Requirements
 
@@ -47,6 +57,12 @@ After pairing, both computers are visible at a glance.
 - **Keyboard and mouse:** Keep using the same keyboard and mouse after switching computers.
 - **Clipboard:** Copy text or files on one computer and press **⌘V** or **Ctrl+V** on the other. If a large file needs time to download, paste again when prompted.
 - Toggle either feature under **Settings → Device sharing**. Changes sync to the paired computer.
+
+## Software updates
+
+Open **About → Software Update** in the sidebar to see your current version, check for updates, and choose when to install them.
+
+<img src="assets/readme/en/about.webp" width="100%" alt="ScreenSwitch About page with software update details">
 
 ## Permissions
 
@@ -87,10 +103,10 @@ pnpm pack:win
 
 Output: `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe`. The installer includes the native engine and frontend; no development server is needed.
 
-### Development and release
+### Development
 
 - `pnpm tauri dev` runs the desktop app for local development after the native resources are prepared. `pnpm typecheck`, `pnpm test:input`, and `cargo test --manifest-path src-tauri/Cargo.toml --locked` run the checks.
-- Keep installers, build output, signing keys, and local configuration out of Git. Distribute the macOS app archive or Windows NSIS installer with checksums, licenses, and the matching `*-deskflow-sources.tar.gz`. See [bundled source notices](src-tauri/resources/SOURCES.txt). If using GitHub Actions, configure signing and notarization before publishing a macOS release.
+- Keep installers, build output, signing keys, and local configuration out of Git. See the [bundled source notices](src-tauri/resources/SOURCES.txt) for bundled dependencies and their corresponding sources.
 - `src/` contains the React/TypeScript interface, `src-tauri/` the Rust backend and engine patches, and `native/` and `scripts/` the platform helpers and build tooling.
 
 ## Acknowledgments

@@ -291,8 +291,8 @@ pub(super) fn authorize_app_firewall(
         match read_rule() {
             Ok(true) => continue,
             Ok(false) => {}
-            Err(err) => {
-                tracing::warn!(target: "screenswitch", event = "firewall_rule_precheck_failed", rule = %name, error = %format_args!("{err:#}"));
+            Err(_) => {
+                tracing::warn!(target: "screenswitch", event = "firewall_rule_precheck_failed", rule = %name);
                 return Ok(FirewallAuthorization::VerificationFailed);
             }
         }
@@ -302,8 +302,8 @@ pub(super) fn authorize_app_firewall(
         {
             Ok(true) => {}
             Ok(false) => return Ok(FirewallAuthorization::Cancelled),
-            Err(err) => {
-                tracing::warn!(target: "screenswitch", event = "firewall_rule_add_failed", rule = %name, error = %format_args!("{err:#}"));
+            Err(_) => {
+                tracing::warn!(target: "screenswitch", event = "firewall_rule_add_failed", rule = %name);
                 return Ok(FirewallAuthorization::AddFailed);
             }
         }
@@ -311,11 +311,8 @@ pub(super) fn authorize_app_firewall(
             Ok(true) => {
                 tracing::info!(target: "screenswitch", event = "firewall_rule_added", rule = %name)
             }
-            result => {
-                let err = result
-                    .err()
-                    .unwrap_or_else(|| anyhow::anyhow!("rule not found after netsh succeeded"));
-                tracing::warn!(target: "screenswitch", event = "firewall_rule_readback_failed", rule = %name, error = %format_args!("{err:#}"));
+            _ => {
+                tracing::warn!(target: "screenswitch", event = "firewall_rule_readback_failed", rule = %name);
                 return Ok(FirewallAuthorization::VerificationFailed);
             }
         }
@@ -344,10 +341,7 @@ pub(super) fn engine_firewall(path: &Path) -> Status {
             NET_FW_IP_PROTOCOL_TCP,
         )]))
     }
-    check(path).unwrap_or_else(|err| {
-        tracing::warn!(target: "screenswitch", event = "deskflow_firewall_check_failed", error = %format_args!("{err:#}"));
-        Status::Unknown
-    })
+    check(path).unwrap_or(Status::Unknown)
 }
 
 fn app_firewall_status(

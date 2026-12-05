@@ -7,10 +7,11 @@ use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 #[cfg(any(windows, target_os = "macos"))]
 use std::path::PathBuf;
+use std::{collections::HashMap, sync::{LazyLock, Mutex}};
 use tauri::{Manager, State, WebviewWindow};
 use tokio::process::Command;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Permission {
     LocalNetwork,
@@ -31,7 +32,7 @@ enum Status {
     Unknown,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub enum FirewallAuthorization {
@@ -100,6 +101,29 @@ fn check(id: Permission, status: impl Into<Status>) -> Check {
     Check {
         id,
         status: status.into(),
+    }
+}
+
+#[derive(Default)]
+struct ObservedChecks {
+    session: u64,
+    statuses: HashMap<Permission, Status>,
+}
+
+fn record_checks(checks: &[Check], check_network: bool) {
+    static OBSERVED: LazyLock<Mutex<ObservedChecks>> = LazyLock::new(Default::default);
+    let Some(session) = crate::diagnostics::session() else { return; };
+    let mut observed = OBSERVED.lock().unwrap();
+    if observed.session != session {
+        observed.statuses.clear();
+        observed.session = session;
+    }
+    for Check { id, status } in checks {
+        // The cheap poll doesn't actually check the macOS network permission.
+        if *id == Permission::LocalNetwork && !check_network { continue; }
+        if observed.statuses.insert(*id, *status) != Some(*status) {
+            tracing::info!(target: "screenswitch", event = "permission_status", permission = ?id, ?status);
+        }
     }
 }
 
@@ -173,6 +197,7 @@ pub async fn permission_status(
     {
         let _ = (sharing, check_network, &mut checks);
     }
+    record_checks(&checks, check_network);
     Ok(checks)
 }
 
@@ -186,9 +211,10 @@ pub async fn open_permission_settings(
     }
     #[cfg(target_os = "macos")]
     mac::remember_reopen(&window, permission);
-    open_settings(permission)
-        .await
-        .map_err(|err| err.to_string())
+    tracing::info!(target: "screenswitch", event = "permission_settings_requested", ?permission);
+    let result = open_settings(permission).await;
+    tracing::info!(target: "screenswitch", event = "permission_settings_result", ?permission, ok = result.is_ok());
+    result.map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -202,9 +228,12 @@ pub async fn guide_mac_permission(
         return Err("invalid window".into());
     }
     #[cfg(target_os = "macos")]
-    return mac::guide(window, &state, permission, &locale)
-        .await
-        .map_err(|err| err.to_string());
+    {
+        tracing::info!(target: "screenswitch", event = "permission_guide_requested", ?permission);
+        let result = mac::guide(window, &state, permission, &locale).await;
+        tracing::info!(target: "screenswitch", event = "permission_guide_result", ?permission, ok = result.is_ok());
+        return result.map_err(|err| err.to_string());
+    }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (state, permission, locale);
@@ -232,37 +261,42 @@ pub async fn authorize_windows_firewall(
         if engine && !sharing.input {
             return Err("input sharing is disabled".into());
         }
+        tracing::info!(target: "screenswitch", event = "firewall_authorization_requested", ?permission);
         let path = app_path(&state, engine)
             .await
-            .map_err(|err| {
-                tracing::warn!(target: "screenswitch", event = "firewall_runtime_unavailable", error = %format_args!("{err:#}"));
+            .map_err(|_| {
+                tracing::warn!(target: "screenswitch", event = "firewall_runtime_unavailable", ?permission);
                 "permissionFirewallRuntimeUnavailable".to_string()
             })?;
         if engine {
-            return Ok(match state.sharing.probe_windows_firewall(&path).await {
+            let outcome = match state.sharing.probe_windows_firewall(&path).await {
                 Ok(true) => FirewallAuthorization::Ready,
                 Ok(false) => FirewallAuthorization::PromptNotConfirmed,
-                Err(err) => {
-                    tracing::warn!(target: "screenswitch", event = "firewall_probe_failed", error = %format_args!("{err:#}"));
+                Err(_) => {
+                    tracing::warn!(target: "screenswitch", event = "firewall_probe_failed", ?permission);
                     FirewallAuthorization::PromptNotConfirmed
                 }
-            });
+            };
+            tracing::info!(target: "screenswitch", event = "firewall_authorization_result", ?permission, ?outcome);
+            return Ok(outcome);
         }
         let owner = window.hwnd().map_err(|err| err.to_string())?.0 as isize;
-        return tokio::task::spawn_blocking(move || {
+        let outcome = tokio::task::spawn_blocking(move || {
             win::authorize_app_firewall(
                 &path,
                 sharing.input,
                 sharing.clipboard || sharing.diagnostics,
                 owner,
             )
-            .map_err(|err| {
-                tracing::warn!(target: "screenswitch", event = "firewall_authorization_failed", error = %format_args!("{err:#}"));
-                "permissionFirewallError".into()
+            .map_err(|_| {
+                tracing::warn!(target: "screenswitch", event = "firewall_authorization_failed", ?permission);
+                "permissionFirewallError".to_owned()
             })
         })
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| err.to_string())??;
+        tracing::info!(target: "screenswitch", event = "firewall_authorization_result", ?permission, ?outcome);
+        return Ok(outcome);
     }
     #[cfg(not(windows))]
     {

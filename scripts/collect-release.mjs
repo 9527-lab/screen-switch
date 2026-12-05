@@ -5,13 +5,13 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const [target, bundle] = process.argv.slice(2)
+const [target, bundle, output = "release"] = process.argv.slice(2)
 const targets = {
   'macos-universal': { platform: 'darwin', arch: 'universal', name: 'macos-universal.zip' },
   'windows-x64': { platform: 'win32', arch: 'x64', name: 'windows-x64-setup.exe' },
 }
 const info = Object.hasOwn(targets, target) && targets[target]
-if (!info || !bundle) throw new Error('Usage: node scripts/collect-release.mjs <macos-universal|windows-x64> <bundle path>')
+if (!info || !bundle) throw new Error('Usage: node scripts/collect-release.mjs <macos-universal|windows-x64> <bundle path> [output directory]')
 const { version } = JSON.parse(readFileSync(join(root, 'src-tauri/tauri.conf.json')))
 const resources = join(root, 'src-tauri/resources/deskflow')
 const manifest = JSON.parse(readFileSync(join(resources, 'manifest.json')))
@@ -31,7 +31,7 @@ if (manifest.patchSha256) {
   }
   sourceEntries.push('ddc-patches')
 }
-const out = join(root, 'release')
+const out = resolve(root, output)
 mkdirSync(out, { recursive: true })
 const prefix = `ScreenSwitch-${version}`
 const binary = `${prefix}-${info.name}`

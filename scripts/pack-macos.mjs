@@ -7,8 +7,9 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const publicRelease = process.argv.includes('--release') || process.env.GITHUB_REF_TYPE === 'tag'
-const args = process.argv.slice(2).filter(arg => arg !== '--release')
+const publicRelease = process.argv.includes('--release')
+const updater = process.argv.includes('--updater')
+const args = process.argv.slice(2).filter(arg => !['--release', '--updater'].includes(arg))
 const exec = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: 'inherit' })
 const localIdentity = () => {
   const result = spawnSync('git', ['config', '--local', '--get', 'screenswitch.macos-signing-identity'], { cwd: root, encoding: 'utf8' })
@@ -101,7 +102,8 @@ function signEngine() {
 if (identity && identity !== '-') signEngine()
 else console.warn('Using an ad-hoc ScreenSwitch signature; macOS privacy grants may not survive a rebuild.')
 if (identity) process.env.APPLE_SIGNING_IDENTITY = identity
-exec('pnpm', ['build:tauri', '--bundles', 'app', ...args])
+exec('pnpm', ['build:tauri', '--bundles', 'app', ...args,
+  '--config', JSON.stringify({ bundle: { createUpdaterArtifacts: updater } })])
 if (publicRelease) {
   // The published Mac artifact is always universal.
   const app = join(root, 'src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app')

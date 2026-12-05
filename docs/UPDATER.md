@@ -2,7 +2,7 @@
 
 ScreenSwitch 启动后会检查更新，也可以在 **设置 → 软件更新** 手动检查。发现新版本后，先点**下载更新**，再点**立即安装并重启**。不会在后台自动替换正在运行的应用。macOS 在安装后由 Tauri 重启；Windows 由 NSIS 安装程序接手并重新启动应用，过程中原进程会退出。
 
-GitHub Releases 是唯一分发渠道，不需要 GitHub Actions、服务器或第三方更新服务。`src-tauri/tauri.conf.json` 的 `plugins.updater.endpoints[0]` 是应用和发布脚本共用的仓库配置。当前为 [9527-lab/deskflow 的更新清单](https://github.com/9527-lab/deskflow/releases/latest/download/latest.json)。迁移仓库时，修改这个 URL 并同步修改 Git 的 `origin`。旧版应用内置旧地址，如更换更新地址，需要规划旧版迁移。
+GitHub Releases 是唯一分发渠道，不需要 GitHub Actions、服务器或第三方更新服务。`src-tauri/tauri.conf.json` 的 `plugins.updater.endpoints[0]` 是应用和发布脚本共用的仓库配置。当前为 [9527-lab/screen-switch 的更新清单](https://github.com/9527-lab/screen-switch/releases/latest/download/latest.json)。迁移仓库时，修改这个 URL 并同步修改 Git 的 `origin`。旧版应用内置旧地址，如更换更新地址，需要规划旧版迁移。
 
 **必须可以匿名下载。** 私有仓库的 `gh auth login` 只授权发布者，不会授权用户的应用。本脚本拒绝向私有仓库发布；不要把 PAT 写进 URL、应用或清单。如果必须私有分发，需要另行设计客户端认证，本项目未接入该流程。
 

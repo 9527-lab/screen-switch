@@ -31,6 +31,8 @@ use uuid::Uuid;
 pub(crate) const PORT: u16 = 48221;
 const CLIPBOARD: u8 = 1;
 const DIAGNOSTICS: u8 = 2;
+const EXPORT_REQUEST: &[u8] = b"export-v1";
+const EXPORT_CHUNK: usize = MAX_WIRE - 16 - 1;
 const MAX_CLIPBOARD: usize = 32 * 1024;
 const MAX_WIRE: usize = 49 * 1024;
 const DEADLINE: Duration = Duration::from_secs(4);
@@ -269,10 +271,20 @@ fn shortcut(app: &AppHandle, target: native_paste::Target) -> bool {
     };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        tracing::info!(target: "screenswitch", event = "clipboard_file_paste_requested");
         let status = match files::paste(app.clone(), intent).await {
-            Ok(true) => return,
-            Ok(false) => "ready",
-            Err(error) if error.is::<PasteBusy>() => return,
+            Ok(true) => {
+                tracing::info!(target: "screenswitch", event = "clipboard_file_paste_completed");
+                return;
+            }
+            Ok(false) => {
+                tracing::info!(target: "screenswitch", event = "clipboard_file_paste_staged");
+                "ready"
+            }
+            Err(error) if error.is::<PasteBusy>() => {
+                tracing::info!(target: "screenswitch", event = "clipboard_file_paste_already_running");
+                return;
+            }
             Err(_) => {
                 // Never record filenames, clipboard text or raw filesystem errors.
                 tracing::warn!(target: "screenswitch", event = "clipboard_file_paste_failed");
@@ -423,7 +435,7 @@ async fn call(
             // The authorization is checked immediately before disclosure.
             channel.write(&request).await?;
         }
-        let response = channel.read(crate::diagnostics::MAX_TAIL * 2 + 1).await?;
+        let response = channel.read(1).await?;
         let store = state.store.lock().await;
         ensure!(authorized(&state.lan, &store.value, binding, service));
         ensure!(response.first() == Some(&1), "service refused");
@@ -443,21 +455,93 @@ fn authorized(lan: &Lan, store: &crate::store::Stored, binding: &PeerBinding, se
             .is_some_and(|b| b.same_pairing(binding))
 }
 
-pub async fn diagnostics(state: &AppState) -> Result<String> {
+pub(crate) fn diagnostics_authorized(lan: &Lan, store: &crate::store::Stored, binding: &PeerBinding) -> bool {
+    authorized(lan, store, binding, DIAGNOSTICS)
+}
+
+pub async fn diagnostics(state: &AppState) -> Result<(PeerBinding, Vec<u8>)> {
     let (binding, address) = destination(state, DIAGNOSTICS)
         .await
         .context("diagnostics unavailable")?;
-    Ok(String::from_utf8(
-        call(state, &binding, address, DIAGNOSTICS, &[]).await?,
-    )?)
+    let output = timeout(DEADLINE, async {
+        let stream = TcpStream::connect(SocketAddr::new(address.ip(), PORT)).await?;
+        let mut channel = Channel::open(stream, &state.lan, &binding, true).await?;
+        {
+            let store = state.store.lock().await;
+            ensure!(diagnostics_authorized(&state.lan, &store.value, &binding));
+            let mut request = vec![DIAGNOSTICS];
+            request.extend_from_slice(EXPORT_REQUEST);
+            channel.write(&request).await?;
+        }
+        let mut output = Vec::new();
+        loop {
+            let frame = channel.read(EXPORT_CHUNK + 1).await?;
+            if append_log_frame(&mut output, &frame)? { break; }
+        }
+        let store = state.store.lock().await;
+        ensure!(diagnostics_authorized(&state.lan, &store.value, &binding));
+        Ok::<_, anyhow::Error>(output)
+    }).await??;
+    Ok((binding, output))
+}
+
+fn append_log_frame(output: &mut Vec<u8>, frame: &[u8]) -> Result<bool> {
+    match frame {
+        [0] => Ok(true),
+        [1, data @ ..] if !data.is_empty() && output.len() + data.len() <= crate::diagnostics::EXPORT_LIMIT => {
+            output.extend_from_slice(data);
+            Ok(false)
+        }
+        _ => anyhow::bail!("invalid diagnostics frame"),
+    }
+}
+
+async fn serve_diagnostics(state: &AppState, binding: &PeerBinding, channel: &mut Channel, legacy: bool) -> Result<()> {
+    ensure!(diagnostics_authorized(&state.lan, &state.store.lock().await.value, binding));
+    let limit = if legacy { crate::diagnostics::LEGACY_TAIL } else { crate::diagnostics::EXPORT_LIMIT };
+    let log = tokio::task::spawn_blocking(move || crate::diagnostics::snapshot(limit)).await??;
+    if legacy {
+        let store = state.store.lock().await;
+        ensure!(diagnostics_authorized(&state.lan, &store.value, binding));
+        let mut response = vec![1];
+        response.extend_from_slice(&log);
+        return channel.write(&response).await;
+    }
+    for chunk in log.chunks(EXPORT_CHUNK) {
+        let store = state.store.lock().await;
+        ensure!(diagnostics_authorized(&state.lan, &store.value, binding));
+        let mut frame = vec![1];
+        frame.extend_from_slice(chunk);
+        channel.write(&frame).await?;
+    }
+    let store = state.store.lock().await;
+    ensure!(diagnostics_authorized(&state.lan, &store.value, binding));
+    channel.write(&[0]).await
 }
 
 pub async fn clipboard(app: AppHandle) {
     let state = app.state::<AppState>();
     let mut last_hook_check = None::<Instant>;
+    let mut last_hook_log = None;
+    let mut last_peer_log = None;
     loop {
         tokio::time::sleep(Duration::from_millis(350)).await;
         let peer = destination(&state, CLIPBOARD).await;
+        let session = crate::diagnostics::session();
+        let peer_status = session.map(|session| (session, peer.is_some()));
+        if peer_status != last_peer_log {
+            last_peer_log = peer_status;
+            if peer_status.is_some() {
+                tracing::info!(target: "screenswitch", event = "clipboard_peer_status", available = peer.is_some());
+            }
+        }
+        let hook_status = session.map(|session| (session, state.clipboard.file_paste_ready()));
+        if hook_status != last_hook_log {
+            last_hook_log = hook_status;
+            if let Some((_, supported)) = hook_status {
+                tracing::info!(target: "screenswitch", event = "clipboard_paste_hook_status", enabled = supported.is_some(), ready = supported.unwrap_or(false));
+            }
+        }
         if last_hook_check.map_or(true, |then| then.elapsed() >= Duration::from_secs(2)) {
             last_hook_check = Some(Instant::now());
             let handle = app.clone();
@@ -474,11 +558,7 @@ pub async fn clipboard(app: AppHandle) {
                 } else {
                     1
                 };
-                handle
-                    .state::<AppState>()
-                    .clipboard
-                    .hook_ready
-                    .store(status, Ordering::Release);
+                handle.state::<AppState>().clipboard.hook_ready.store(status, Ordering::Release);
             });
             let clipboard = state.clipboard.clone();
             let _ = tokio::task::spawn_blocking(move || clipboard.prune_staging()).await;
@@ -497,7 +577,12 @@ pub async fn clipboard(app: AppHandle) {
                     (files::OFFER, payload)
                 }
             };
-            let _ = call(&state, &binding, address, service, &payload).await;
+            let kind = if service == CLIPBOARD { "text" } else { "files" };
+            if call(&state, &binding, address, service, &payload).await.is_ok() {
+                tracing::info!(target: "screenswitch", event = "clipboard_sent", kind);
+            } else {
+                tracing::warn!(target: "screenswitch", event = "clipboard_send_failed", kind);
+            }
         }
     }
 }
@@ -507,6 +592,7 @@ pub async fn run(app: AppHandle) {
         tracing::warn!(target: "screenswitch", event = "peer_services_listener_failed");
         return;
     };
+    tracing::info!(target: "screenswitch", event = "peer_services_listener_ready");
     let slots = Arc::new(Semaphore::new(6));
     while let Ok((stream, _)) = listener.accept().await {
         let Ok(slot) = slots.clone().try_acquire_owned() else {
@@ -538,36 +624,29 @@ async fn serve(app: &AppHandle, stream: TcpStream) -> Result<()> {
     .await??;
     let (&service, payload) = request.split_first().context("empty request")?;
     if service == files::REQUEST && !payload.is_empty() && payload.len() <= 2048 {
-        return files::serve(&state, &binding, &mut channel, payload).await;
+        let result = files::serve(&state, &binding, &mut channel, payload).await;
+        if result.is_err() {
+            tracing::warn!(target: "screenswitch", event = "clipboard_file_send_failed");
+        }
+        return result;
     }
     timeout(
         DEADLINE,
-        serve_short(app, &state, &binding, &mut channel, service, payload),
+        serve_short(&state, &binding, &mut channel, service, payload),
     )
     .await?
 }
 
 async fn serve_short(
-    app: &AppHandle,
     state: &AppState,
     binding: &PeerBinding,
     channel: &mut Channel,
     service: u8,
     payload: &[u8],
 ) -> Result<()> {
-    let response = match service {
-        DIAGNOSTICS if payload.is_empty() => {
-            ensure!(authorized(
-                &state.lan,
-                &state.store.lock().await.value,
-                binding,
-                service
-            ));
-            let dir = app.path().app_log_dir()?;
-            let log = tokio::task::spawn_blocking(move || crate::diagnostics::tail(&dir)).await??;
-            let mut response = vec![1];
-            response.extend_from_slice(log.as_bytes());
-            response
+    match service {
+        DIAGNOSTICS if payload.is_empty() || payload == EXPORT_REQUEST => {
+            serve_diagnostics(state, binding, channel, payload.is_empty()).await
         }
         CLIPBOARD => {
             let text = std::str::from_utf8(payload)?.to_owned();
@@ -575,8 +654,9 @@ async fn serve_short(
             ensure!(authorized(&state.lan, &store.value, binding, service));
             let clipboard = state.clipboard.clone();
             let binding = binding.clone();
-            tokio::task::spawn_blocking(move || clipboard.apply(&binding, &text)).await??;
-            return channel.write(&[1]).await;
+            let result = tokio::task::spawn_blocking(move || clipboard.apply(&binding, &text)).await?;
+            log_clipboard_receive("text", result)?;
+            channel.write(&[1]).await
         }
         files::OFFER => {
             let offer = files::Manifest::parse(payload)?;
@@ -584,20 +664,39 @@ async fn serve_short(
             ensure!(authorized(&state.lan, &store.value, binding, service));
             let clipboard = state.clipboard.clone();
             let binding = binding.clone();
-            tokio::task::spawn_blocking(move || clipboard.accept(&binding, offer)).await??;
-            return channel.write(&[1]).await;
+            let result = tokio::task::spawn_blocking(move || clipboard.accept(&binding, offer)).await?;
+            log_clipboard_receive("files", result)?;
+            channel.write(&[1]).await
         }
         _ => anyhow::bail!("unknown service"),
-    };
-    let store = state.store.lock().await;
-    ensure!(authorized(&state.lan, &store.value, binding, service));
-    channel.write(&response).await
+    }
+}
+
+fn log_clipboard_receive(kind: &str, result: Result<()>) -> Result<()> {
+    if result.is_ok() {
+        tracing::info!(target: "screenswitch", event = "clipboard_received", kind);
+    } else {
+        tracing::warn!(target: "screenswitch", event = "clipboard_receive_failed", kind);
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn diagnostics_frames_require_explicit_end_and_are_bounded() {
+        let mut output = Vec::new();
+        assert!(!append_log_frame(&mut output, &[1, b'a']).unwrap());
+        assert!(append_log_frame(&mut output, &[0]).unwrap());
+        assert_eq!(output, b"a");
+        assert!(append_log_frame(&mut output, &[1]).is_err());
+        assert!(append_log_frame(&mut output, &[0, b'a']).is_err());
+        output.resize(crate::diagnostics::EXPORT_LIMIT, 0);
+        assert!(append_log_frame(&mut output, &[1, b'a']).is_err());
+    }
 
     fn device() -> Lan {
         let path = std::env::temp_dir().join(format!("screenswitch-{}.json", Uuid::new_v4()));

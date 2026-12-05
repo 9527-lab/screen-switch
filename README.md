@@ -10,7 +10,7 @@
 
 Mac 写代码，Windows 跑游戏或测试？把它们接到同一台显示器，按 **Ctrl + Shift + →** 就能切换信号源。开启键鼠共享后，手不用离开原来的键盘和鼠标，继续操作屏幕上那台电脑。
 
-[查看安装包](https://github.com/9527-lab/deskflow/releases) · [快速上手](#快速上手) · [从源码构建](#从源码构建)
+[查看安装包](https://github.com/9527-lab/screen-switch/releases) · [快速上手](#快速上手) · [从源码构建](#从源码构建)
 
 <img src="assets/readme/zh/switch.gif" width="100%" alt="屏幕切换演示：高亮从左侧 MacBook 移到右侧 Windows PC">
 
@@ -23,7 +23,7 @@ Mac 写代码，Windows 跑游戏或测试？把它们接到同一台显示器�
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/9527-lab/deskflow/releases) 查看对应版本：macOS 选通用版 App 归档，Windows 选 x64 安装包。若没有适用的安装包，请[从源码构建](#从源码构建)。
+从 [GitHub Releases](https://github.com/9527-lab/screen-switch/releases) 查看对应版本：macOS 选通用版 App 归档，Windows 选 x64 安装包。若没有适用的安装包，请[从源码构建](#从源码构建)。
 
 ## 使用条件
 

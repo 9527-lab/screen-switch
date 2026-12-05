@@ -28,7 +28,7 @@ impl Default for SharingSettings {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SharingSetting {
     Input,

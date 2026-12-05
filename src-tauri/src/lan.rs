@@ -369,6 +369,7 @@ impl Lan {
             .get_or_try_init(|| async {
                 let listener = crate::input_control::listener().await?;
                 tokio::spawn(crate::input_control::run(app.clone(), listener));
+                tracing::info!(target: "screenswitch", event = "input_listener_ready");
                 Ok::<_, std::io::Error>(())
             })
             .await?;
@@ -388,6 +389,7 @@ impl Lan {
                 tauri::async_runtime::spawn(async move {
                     receive(app, receiver).await;
                 });
+                tracing::info!(target: "screenswitch", event = "lan_started");
                 Ok(socket)
             })
             .await
@@ -1214,10 +1216,13 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                                 }
                                 drop(store);
                                 match crate::display_wake::prepare(true).await {
-                                    Ok(()) => true,
-                                    Err(error) => {
+                                    Ok(()) => {
+                                        tracing::info!(target: "screenswitch", event = "display_wake_prepared_for_peer", transition = %notice.transition);
+                                        true
+                                    }
+                                    Err(_) => {
                                         tracing::warn!(target: "screenswitch", event = "display_wake_failed",
-                                            transition = %notice.transition, %error);
+                                            transition = %notice.transition, peer = true);
                                         false
                                     }
                                 }

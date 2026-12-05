@@ -262,6 +262,7 @@ pub(super) async fn serve(
     )
     .await??;
     let Ok(files) = prepared else {
+        tracing::info!(target: "screenswitch", event = "clipboard_file_send_unavailable", reason = "source_unavailable");
         return timeout(IDLE, channel.write(&[UNAVAILABLE])).await?;
     };
     // Recheck after opening files; a new clipboard revision could arrive during I/O.
@@ -278,9 +279,12 @@ pub(super) async fn serve(
     })
     .await?
     {
+        tracing::info!(target: "screenswitch", event = "clipboard_file_send_unavailable", reason = "offer_expired");
         return timeout(IDLE, channel.write(&[UNAVAILABLE])).await?;
     }
-    transmit(channel, files, || still_authorized(state, binding)).await
+    transmit(channel, files, || still_authorized(state, binding)).await?;
+    tracing::info!(target: "screenswitch", event = "clipboard_file_sent");
+    Ok(())
 }
 
 async fn transmit<F: std::future::Future<Output = bool>>(

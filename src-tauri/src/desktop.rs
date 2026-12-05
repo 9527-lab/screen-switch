@@ -32,6 +32,7 @@ pub fn run() {
         )
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::state,
@@ -51,7 +52,8 @@ pub fn run() {
             crate::permissions::guide_mac_permission,
             crate::permissions::authorize_windows_firewall,
             crate::permissions::permission_resume,
-            commands::peer_diagnostics,
+            commands::export_diagnostics,
+            commands::clear_diagnostics,
             commands::request_pairing,
             commands::confirm_pairing,
             commands::cancel_pairing,
@@ -69,18 +71,16 @@ pub fn run() {
             let platform = Arc::new(Platform::new(resource.clone()));
             let data_dir = app.path().app_data_dir()?;
             let store = Store::load(data_dir.clone())?;
-            let lan = Lan::new(DeviceIdentity::load_or_create(
-                &data_dir.join("device.json"),
-            )?)?;
+            let autostart = std::env::args_os().skip(1).any(|arg| arg == AUTOSTART_ARG);
+            let log_dir = app.path().app_log_dir()?;
+            if crate::diagnostics::init(&log_dir, store.value.sharing.diagnostics).is_err() {
+                eprintln!("[screenswitch] Could not initialize diagnostics");
+            }
+            tracing::info!(target: "screenswitch", event = "startup", build = env!("CARGO_PKG_VERSION"), platform = std::env::consts::OS, arch = std::env::consts::ARCH, autostart, paired = store.value.peer_binding.is_some(), input = store.value.sharing.input, clipboard = store.value.sharing.clipboard);
+            let lan = Lan::new(DeviceIdentity::load_or_create(&data_dir.join("device.json"))?)?;
             // Keep answering retries even if we restarted after sending an ACK.
             let listen_for_peers = store.value.peer_binding.is_some()
                 || !store.value.revoked_bindings.is_empty();
-            let log_dir = app.path().app_log_dir()?;
-            match crate::diagnostics::init(&log_dir, store.value.sharing.diagnostics) {
-                Ok(guard) => { app.manage(guard); }
-                Err(error) => eprintln!("[screenswitch] 无法启动本地诊断：{error:#}"),
-            }
-            tracing::info!(target: "screenswitch", event = "startup", build = env!("CARGO_PKG_VERSION"), platform = std::env::consts::OS);
             let initial_shortcut = store.value.config.shortcut.clone();
             let locale = store.value.locale.clone();
             let store = Arc::new(Mutex::new(store));
@@ -98,10 +98,10 @@ pub fn run() {
                 shortcut_registered: Arc::new(AtomicBool::new(false)),
             };
             app.manage(state);
-            let autostart = std::env::args_os().skip(1).any(|arg| arg == AUTOSTART_ARG);
             #[cfg(target_os = "macos")]
             if !autostart {
                 if let Some(permission) = crate::permissions::take_permission_resume(&data_dir) {
+                    tracing::info!(target: "screenswitch", event = "permission_guide_resumed", ?permission);
                     app.manage(crate::permissions::PermissionResume(permission));
                 }
             }
@@ -227,6 +227,7 @@ pub fn run() {
                 }
             });
 
+            tracing::info!(target: "screenswitch", event = "startup_ready");
             Ok(())
         })
         .build(tauri::generate_context!())

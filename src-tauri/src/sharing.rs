@@ -415,7 +415,7 @@ impl Sharing {
             );
             if fs::read_to_string(engine.controls.join("route-result")).is_ok_and(|v| v == expected)
             {
-                tracing::info!(target: "screenswitch", event = "input_route_confirmed", %transition, %target);
+                tracing::info!(target: "screenswitch", event = "input_route_confirmed", %transition);
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -666,7 +666,9 @@ async fn observe(
                 && (line.ends_with(&format!("disconnecting client \"{peer}\""))
                     || line.ends_with(&format!("forced disconnection of client \"{peer}\""))))
         {
-            connected.store(false, Ordering::Release);
+            if connected.swap(false, Ordering::AcqRel) {
+                tracing::info!(target: "screenswitch", event = "input_engine_disconnected", %transition, host);
+            }
         }
     }
 }

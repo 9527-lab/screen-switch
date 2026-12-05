@@ -31,7 +31,6 @@ sha2 = "0.10"
 hex = "0.4"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-tracing-appender = "0.2"
 if-addrs = "0.14"
 rcgen = "0.13.2"
 snow = "0.10"
@@ -39,6 +38,8 @@ arboard = { version = "3.6", default-features = false }
 tempfile = "3"
 tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2"
+tauri-plugin-dialog = "2"
+
 
 [features]
 diagnostic = []

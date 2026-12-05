@@ -10,7 +10,7 @@
 
 Code on your Mac and test or play on Windows? Connect both computers to the same monitor and press **Ctrl + Shift + →** to change its input. With input sharing on, keep using the keyboard and mouse already under your hands to control the computer on screen.
 
-[Downloads](https://github.com/9527-lab/deskflow/releases) · [Get started](#get-started) · [Build from source](#build-from-source)
+[Downloads](https://github.com/9527-lab/screen-switch/releases) · [Get started](#get-started) · [Build from source](#build-from-source)
 
 <img src="assets/readme/en/switch.gif" width="100%" alt="Switching demo: the highlight moves from the MacBook on the left to the Windows PC on the right">
 
@@ -23,7 +23,7 @@ Code on your Mac and test or play on Windows? Connect both computers to the same
 
 ## Install
 
-Check [GitHub Releases](https://github.com/9527-lab/deskflow/releases) for a universal macOS app archive or a Windows x64 installer. If a suitable download isn’t available, [build from source](#build-from-source).
+Check [GitHub Releases](https://github.com/9527-lab/screen-switch/releases) for a universal macOS app archive or a Windows x64 installer. If a suitable download isn’t available, [build from source](#build-from-source).
 
 ## Requirements
 

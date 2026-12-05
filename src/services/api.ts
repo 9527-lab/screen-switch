@@ -34,7 +34,8 @@ export const api = {
   sharingSettings: () => invoke<SharingSnapshot>("sharing_settings"),
   setSharingSetting: (setting: SharingSetting, enabled: boolean) =>
     invoke<SharingSnapshot>("set_sharing_setting", { setting, enabled }),
-  peerDiagnostics: () => invoke<string>("peer_diagnostics"),
+  exportDiagnostics: (includePeer: boolean, title: string) => invoke<boolean>("export_diagnostics", { includePeer, title }),
+  clearDiagnostics: () => invoke<void>("clear_diagnostics"),
   lanPanel: () => invoke<LanPanel>("lan_panel"),
   requestPairing: (id: string) => invoke("request_pairing", { id }),
   confirmPairing: (id: string) => invoke("confirm_pairing", { id }),

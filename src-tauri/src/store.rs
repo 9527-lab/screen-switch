@@ -87,6 +87,8 @@ impl SharingRevisions {
 pub struct Stored {
     pub version: u32,
     pub config: Config,
+    pub display_name: String,
+    pub shortcut_enabled: bool,
     pub profiles: Vec<Profile>,
     pub peer_binding: Option<PeerBinding>,
     pub sharing: SharingSettings,
@@ -105,6 +107,8 @@ impl Default for Stored {
         Self {
             version: 1,
             config: Config::default(),
+            display_name: String::new(),
+            shortcut_enabled: true,
             profiles: vec![],
             peer_binding: None,
             sharing: SharingSettings::default(),
@@ -274,6 +278,18 @@ mod tests {
         });
         binding.pairing_id = Some(session);
         binding
+    }
+
+    #[test]
+    fn legacy_settings_keep_shortcuts_enabled_and_save_a_disabled_preference() {
+        let disk = TestStore::new();
+        fs::create_dir_all(&disk.0).unwrap();
+        fs::write(disk.0.join("settings.json"), r#"{"version":1}"#).unwrap();
+        let mut store = disk.load();
+        assert!(store.value.shortcut_enabled);
+        store.value.shortcut_enabled = false;
+        store.save().unwrap();
+        assert!(!disk.load().value.shortcut_enabled);
     }
 
     #[test]

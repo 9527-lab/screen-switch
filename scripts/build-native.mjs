@@ -79,7 +79,7 @@ function buildMac(cpu) {
         'IOKit',
         '-framework',
         'CoreGraphics',
-        resolve(root, 'native/mac-intel-ddc.m'),
+        resolve(root, 'native/macos/ddc/mac-intel-ddc.m'),
         '-o',
         resolve(outDir, 'intel-ddc'),
       ],

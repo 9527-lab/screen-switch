@@ -14,3 +14,5 @@ mod permissions;
 pub mod platform;
 pub mod sharing;
 pub mod store;
+mod shortcut;
+mod tray;

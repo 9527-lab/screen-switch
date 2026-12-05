@@ -65,4 +65,5 @@ libc = "0.2"
 block2 = "0.6"
 core-foundation = "0.10"
 core-graphics = { version = "0.25", features = ["elcapitan"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard", "NSRunningApplication", "NSWorkspace", "libc"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard", "NSRunningApplication", "NSScreen", "NSStatusBarButton", "NSStatusItem", "NSWindow", "NSWorkspace", "libc"] }

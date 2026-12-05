@@ -13,6 +13,17 @@ export type Locale = "zh-CN" | "en-US";
 const STORAGE_KEY = "ddc-locale";
 
 const zhCN: Record<string, string> = {
+  shortcutDisabled: "已暂停快捷键监听",
+  trayDisplay: "显示器",
+  trayShortcut: "监听切换快捷键",
+  traySources: "视频输入源",
+  trayThisComputer: "本机",
+  trayNoSources: "请先在设置中选择显示器和输入源。",
+  trayLoading: "正在读取设置…",
+  trayLastTarget: "最近切换目标",
+  traySwitching: "正在切换…",
+  traySettings: "打开设置",
+  trayQuit: "退出 ScreenSwitch",
   "updatesTitle": "软件更新",
   "updatesCheck": "检查更新",
   "updatesCurrent": "当前版本",
@@ -52,6 +63,9 @@ const zhCN: Record<string, string> = {
 
   navSwitch: "切换",
   navSettings: "设置",
+  navAbout: "关于",
+  aboutTitle: "关于 ScreenSwitch",
+  aboutSubtitle: "查看应用版本、更新日志和软件更新。",
 
   switchTitle: "输入切换",
   switchSubtitle: "绑定同一局域网内的 ScreenSwitch 设备，再切换显示器输入源。",
@@ -223,6 +237,17 @@ const zhCN: Record<string, string> = {
 };
 
 const enUS: Record<string, string> = {
+  shortcutDisabled: "Shortcut listening is off",
+  trayDisplay: "Display",
+  trayShortcut: "Listen for the global switch shortcut",
+  traySources: "Video inputs",
+  trayThisComputer: "This computer",
+  trayNoSources: "Choose a display and input in Settings first.",
+  trayLoading: "Loading settings…",
+  trayLastTarget: "Last switch target",
+  traySwitching: "Switching…",
+  traySettings: "Open Settings",
+  trayQuit: "Quit ScreenSwitch",
   "updatesTitle": "Software update",
   "updatesCheck": "Check for updates",
   "updatesCurrent": "Current version",
@@ -262,6 +287,9 @@ const enUS: Record<string, string> = {
 
   navSwitch: "Switch",
   navSettings: "Settings",
+  navAbout: "About",
+  aboutTitle: "About ScreenSwitch",
+  aboutSubtitle: "View the app version, release notes, and software updates.",
 
   switchTitle: "Input Switching",
   switchSubtitle: "Pair ScreenSwitch devices on the same LAN to switch the display input.",

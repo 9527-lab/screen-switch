@@ -7,15 +7,11 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
+use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use uuid::Uuid;
 
 type Mutex<T> = tokio::sync::Mutex<T>;
@@ -36,13 +32,12 @@ pub struct AppState {
     pub sharing: crate::sharing::Sharing,
     pub clipboard: Arc<crate::peer_services::Clipboard>,
     pub overlay_transition: Mutex<Option<Uuid>>,
-    pub shortcut: Arc<Mutex<String>>,
-    pub shortcut_registered: Arc<AtomicBool>,
+    pub(crate) shortcut: Mutex<crate::shortcut::Listener>,
 }
 
 #[derive(Default)]
 pub struct SwitchTargets {
-    paired: Option<Side>,
+    pub(crate) paired: Option<Side>,
 }
 
 const OVERLAY_PREVIEW_MS: u64 = 500;
@@ -170,6 +165,8 @@ async fn pairing_snapshot(state: &AppState) -> PairingSnapshot {
 
 async fn publish_pairing(app: &AppHandle, state: &AppState) {
     let _ = app.emit_to("main", "pairing-changed", pairing_snapshot(state).await);
+    #[cfg(target_os = "macos")]
+    crate::tray::invalidate(app);
 }
 
 #[tauri::command]
@@ -321,8 +318,6 @@ pub(crate) async fn acknowledge_unbind(state: &AppState, binding: &PeerBinding) 
 
 async fn clear_pairing_runtime(app: &AppHandle, state: &AppState) {
     state.sharing.stop().await;
-    let locale = state.store.lock().await.value.locale.clone();
-    crate::desktop::refresh_tray_menu(app, &locale);
     state.lan.cancel(None).await;
     *state.targets.lock().await = SwitchTargets::default();
     hide_switch_overlay(app, state, None).await;
@@ -387,8 +382,8 @@ pub struct StateSnapshot {
     pub available: bool,
     pub config: Config,
     pub autostart: bool,
-    pub shortcut: String,
-    pub shortcut_registered: bool,
+    #[serde(flatten)]
+    shortcut: crate::shortcut::Status,
     pub locale: String,
 }
 
@@ -402,8 +397,15 @@ pub struct SaveRequest {
 
 #[tauri::command]
 pub async fn state(app: AppHandle, state: State<'_, AppState>) -> Result<StateSnapshot, String> {
-    let config = state.store.lock().await.value.config.clone();
-    let shortcut = state.shortcut.lock().await.clone();
+    let (config, locale, shortcut) = {
+        let listener = state.shortcut.lock().await;
+        let store = state.store.lock().await;
+        (
+            store.value.config.clone(),
+            store.value.locale.clone(),
+            listener.status(store.value.shortcut_enabled),
+        )
+    };
     let available = state.platform.available().await;
     let autostart = app.autolaunch().is_enabled().unwrap_or(false);
     Ok(StateSnapshot {
@@ -412,8 +414,7 @@ pub async fn state(app: AppHandle, state: State<'_, AppState>) -> Result<StateSn
         config,
         autostart,
         shortcut,
-        shortcut_registered: state.shortcut_registered.load(Ordering::Acquire),
-        locale: state.store.lock().await.value.locale.clone(),
+        locale,
     })
 }
 
@@ -493,6 +494,10 @@ pub async fn save(
 ) -> Result<(), String> {
     let config = request.config;
     config.validate().map_err(|e| format!("{e:#}"))?;
+    config
+        .shortcut
+        .parse::<tauri_plugin_global_shortcut::Shortcut>()
+        .map_err(|error| format!("快捷键格式无效 / Invalid shortcut: {error}"))?;
 
     {
         let _access = state.ddc_access.lock().await;
@@ -500,12 +505,18 @@ pub async fn save(
         let previous = store.value.clone();
         let same_inputs = same_route(&previous.config, &config);
         store.value.config = config.clone();
+        if let Some(name) = request.name.filter(|name| !name.trim().is_empty()) {
+            store.value.display_name = name;
+        } else if previous.config.display_id != config.display_id {
+            store.value.display_name.clear();
+        }
 
         if let Some(identity) = request.identity.as_deref() {
             if let Some(local_input) = config.local_input {
+                let name = store.value.display_name.clone();
                 store.upsert_profile(Profile {
                     identity: identity.to_string(),
-                    name: request.name.unwrap_or_default(),
+                    name,
                     platform: platform().to_string(),
                     protocol: config.input_protocol(),
                     local_input,
@@ -533,7 +544,7 @@ pub async fn save(
         publish_pairing(&app, &state).await;
     }
 
-    register_shortcut(&app, state.inner(), &config.shortcut).await?;
+    crate::shortcut::refresh(&app, &state).await?;
 
     Ok(())
 }
@@ -557,7 +568,7 @@ pub async fn toggle(app: AppHandle, state: State<'_, AppState>) -> Result<String
     toggle_side(&app, state.inner()).await
 }
 
-async fn toggle_side(app: &AppHandle, state: &AppState) -> Result<String, String> {
+pub(crate) async fn toggle_side(app: &AppHandle, state: &AppState) -> Result<String, String> {
     let _access = state.ddc_access.lock().await;
     let next = match state.targets.lock().await.paired {
         None | Some(Side::Local) => Side::Peer,
@@ -816,78 +827,6 @@ async fn apply_side_locked(
     .into())
 }
 
-/// (Re)register the global switch shortcut. The previous binding is released
-/// first so a changed shortcut never leaks a stale handler.
-pub async fn register_shortcut(
-    app: &AppHandle,
-    state: &AppState,
-    shortcut: &str,
-) -> Result<(), String> {
-    let plugin = app.global_shortcut();
-
-    let previous = state.shortcut.lock().await.clone();
-    let already_registered = state.shortcut_registered.load(Ordering::Acquire);
-
-    if !previous.is_empty() && previous != shortcut {
-        let _ = plugin.unregister(previous.as_str());
-    } else if already_registered && previous == shortcut {
-        // The handler is already installed for this exact combo. Calling
-        // `on_shortcut` again would try to register the same OS hotkey a
-        // second time and fail with `RegisterEventHotKey failed`.
-        return Ok(());
-    }
-
-    let result = plugin.on_shortcut(shortcut, move |app, _shortcut, event| {
-        if event.state() == ShortcutState::Pressed {
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let state = app.state::<AppState>();
-                crate::desktop::show_switch_feedback(&app, toggle_side(&app, state.inner()).await);
-            });
-        }
-    });
-
-    match result {
-        Ok(()) => {
-            *state.shortcut.lock().await = shortcut.to_string();
-            state.shortcut_registered.store(true, Ordering::Release);
-            Ok(())
-        }
-        Err(e) => {
-            state.shortcut_registered.store(false, Ordering::Release);
-            tracing::warn!(target: "screenswitch", event = "shortcut_registration_failed");
-            Err(format!("快捷键注册失败：{e:#}"))
-        }
-    }
-}
-
-/// Temporarily release the global switch shortcut while the recorder is
-/// listening. Otherwise, the OS-level handler would swallow the registered
-/// combo before it reaches the webview, preventing it from being recorded again.
-#[tauri::command]
-pub async fn set_shortcut_paused(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    paused: bool,
-) -> Result<bool, String> {
-    if paused {
-        let previous = state.shortcut.lock().await.clone();
-        if !previous.is_empty() {
-            let plugin = app.global_shortcut();
-            let _ = plugin.unregister(previous.as_str());
-        }
-        state.shortcut_registered.store(false, Ordering::Release);
-        Ok(false)
-    } else {
-        let shortcut = state.shortcut.lock().await.clone();
-        if shortcut.is_empty() {
-            return Ok(false);
-        }
-        register_shortcut(&app, state.inner(), &shortcut).await?;
-        Ok(state.shortcut_registered.load(Ordering::Acquire))
-    }
-}
-
 /// Persist the UI language and refresh the native tray menu so it follows the
 /// selected locale without a restart.
 #[tauri::command]
@@ -900,14 +839,15 @@ pub async fn set_locale(
         "en-US" => "en-US".to_string(),
         _ => "zh-CN".to_string(),
     };
-    state.store.lock().await.value.locale = locale.clone();
-    state
-        .store
-        .lock()
-        .await
-        .save()
-        .map_err(|e| format!("{e:#}"))?;
-    crate::desktop::refresh_tray_menu(&app, &locale);
+    {
+        let mut store = state.store.lock().await;
+        let previous = std::mem::replace(&mut store.value.locale, locale.clone());
+        if let Err(error) = store.save() {
+            store.value.locale = previous;
+            return Err(format!("{error:#}"));
+        }
+    }
+    crate::tray::refresh_locale(&app, &locale);
     Ok(locale)
 }
 

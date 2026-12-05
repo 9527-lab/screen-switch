@@ -3836,6 +3836,7 @@ dependencies = [
  "hex",
  "if-addrs",
  "libc",
+ "objc2",
  "objc2-app-kit",
  "rand_core 0.6.4",
  "rcgen",

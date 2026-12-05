@@ -3,6 +3,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import Overlay from "./Overlay";
+import MacTray from "./tray/MacTray";
 import { WindowsTitleBar } from "./components/WindowsTitleBar";
 import { I18nProvider } from "./services/i18n";
 import "./style.css";
@@ -24,13 +25,15 @@ document.documentElement.dataset.theme =
 const isOverlay = (window as unknown as { __DDC_OVERLAY__?: boolean }).__DDC_OVERLAY__ === true;
 
 const isWindows = isTauri() && /\bWindows\b/i.test(navigator.userAgent);
-const windowsMain = !isOverlay && isWindows;
+const isTray = new URLSearchParams(window.location.search).get("view") === "tray";
+const windowsMain = !isOverlay && !isTray && isWindows;
+if (isTray) document.documentElement.dataset.surface = "tray";
 if (isWindows) document.documentElement.dataset.windowChrome = isOverlay ? "windows-overlay" : "windows";
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <I18nProvider>
-      {isOverlay ? <Overlay /> : <>{windowsMain && <WindowsTitleBar />}<App /></>}
+      {isOverlay ? <Overlay /> : isTray ? <MacTray /> : <>{windowsMain && <WindowsTitleBar />}<App /></>}
     </I18nProvider>
   </React.StrictMode>,
 );

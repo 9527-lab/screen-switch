@@ -27,6 +27,14 @@ export function useTheme() {
     return () => mq.removeEventListener("change", handler);
   }, []);
 
+  useEffect(() => {
+    const handler = (event: StorageEvent) => {
+      if (event.key === STORAGE_KEY) setMode(readInitialTheme());
+    };
+    window.addEventListener("storage", handler);
+    return () => window.removeEventListener("storage", handler);
+  }, []);
+
   const resolved = resolveTheme(mode, systemDark);
 
   useEffect(() => {

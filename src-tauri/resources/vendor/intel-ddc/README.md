@@ -1,6 +1,6 @@
 # Intel DDC implementation reference
 
-The original MIT helper in `native/mac-intel-ddc.m` and `native/mac-intel-ddc.h`
+The original MIT helper in `native/macos/ddc/mac-intel-ddc.m` and `native/macos/ddc/mac-intel-ddc.h`
 uses macOS IOKit I2C interfaces. The transport and framebuffer discovery were
 informed by MonitorControl's `MonitorControl/Support/IntelDDC.swift`:
 

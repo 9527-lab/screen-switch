@@ -9,7 +9,7 @@ fn build_permission_flow() {
     use std::{env, fs, path::Path, path::PathBuf, process::Command};
 
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let package = root.join("../native/permission-flow");
+    let package = root.join("../native/macos/permission-flow");
     let scratch = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("permission-flow");
     let triple = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("aarch64") => "arm64-apple-macosx14.0",

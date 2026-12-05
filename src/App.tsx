@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  InfoIcon,
   MonitorIcon,
   RefreshIcon,
   SettingsIcon,
@@ -39,10 +40,18 @@ import {
   type PermissionCheck,
   type PermissionId,
   type Side,
+  type ShortcutStatus,
   type Source,
   type StateSnapshot,
   type View,
 } from "./types";
+
+const viewCopy = {
+  main: ["switchTitle", "switchSubtitle"],
+  settings: ["settingsTitle", "settingsSubtitle"],
+  permissions: ["permissionTitle", "permissionSubtitle"],
+  about: ["aboutTitle", "aboutSubtitle"],
+} as const satisfies Record<View, readonly [string, string]>;
 
 export default function App() {
   const { mode, resolved, changeTheme } = useTheme();
@@ -149,7 +158,7 @@ export default function App() {
       setDisplayId(s.config.displayId);
       setProtocol(s.config.ddcProtocol);
       setLocalSource(inputDraft(s.config.localInput, s.config.localInputLabel));
-      setShortcut(s.shortcut || s.config.shortcut);
+      setShortcut(s.config.shortcut);
       setAutostart(s.autostart);
       setLocale(s.locale === "en-US" ? "en-US" : "zh-CN");
 
@@ -192,6 +201,9 @@ export default function App() {
   useEffect(() => {
     let live = true;
     const subscriptions = [
+      listen<ShortcutStatus>("shortcut-changed", ({ payload }) => {
+        if (live) setSnapshot(previous => previous ? { ...previous, ...payload } : previous);
+      }, { target: "main" }),
       listen<string>("switch-error", ({ payload }) => {
         if (live) notify(t(payload), "error");
       }, { target: "main" }),
@@ -313,6 +325,8 @@ export default function App() {
   }, [message, messageKind]);
 
   const platform = snapshot?.platform ?? "";
+  const [title, subtitle] = viewCopy[view];
+  const showSwitchContext = view === "main" || view === "settings";
 
   return (
     <div className="app">
@@ -329,16 +343,16 @@ export default function App() {
       <main className="content">
         <header className="content-header">
           <div className="content-header__titles">
-            <h1>{t(view === "main" ? "switchTitle" : view === "settings" ? "settingsTitle" : "permissionTitle")}</h1>
-            <p>{t(view === "main" ? "switchSubtitle" : view === "settings" ? "settingsSubtitle" : "permissionSubtitle")}</p>
+            <h1>{t(title)}</h1>
+            <p>{t(subtitle)}</p>
           </div>
-          {view !== "permissions" && pairing && <span className={`status-pill ${binding ? "ok" : "idle"}`}>
+          {showSwitchContext && pairing && <span className={`status-pill ${binding ? "ok" : "idle"}`}>
             <span className="status-dot" />
             {binding ? t("lanBound") : t("lanNotPaired")}
           </span>}
         </header>
 
-        {view !== "permissions" && snapshot && !snapshot.available && <div className="notice">{t("bridgeUnavailable")}</div>}
+        {showSwitchContext && snapshot && !snapshot.available && <div className="notice">{t("bridgeUnavailable")}</div>}
 
         <div className="content-scroll" key={view}>
           {view === "main" ? (
@@ -393,12 +407,14 @@ export default function App() {
             </>
           ) : view === "permissions" ? (
             <PermissionGuide {...permissions} pending={pendingPermissions} target={permissionTarget} />
+          ) : view === "about" ? (
+            <SoftwareUpdate />
           ) : (
             <>
               <GlassCard title={t("shortcutTitle")}>
                 <GlassField
                   label={t("shortcutLabel")}
-                  hint={snapshot && t(snapshot.shortcutRegistered ? "shortcutRegistered" : "shortcutNotRegistered") || undefined}
+                  hint={snapshot && t(!snapshot.shortcutEnabled ? "shortcutDisabled" : snapshot.shortcutRegistered ? "shortcutRegistered" : "shortcutNotRegistered") || undefined}
                 >
                   <ShortcutRecorder
                     value={shortcut}
@@ -457,8 +473,6 @@ export default function App() {
                   {saving ? t("saving") : t("save")}
                 </GlassButton>
               </footer>
-
-              <SoftwareUpdate />
             </>
           )}
         </div>
@@ -510,6 +524,14 @@ function Sidebar(props: {
         >
           <SettingsIcon size={17} />
           <span>{t("navSettings")}</span>
+        </button>
+        <button
+          type="button"
+          className={view === "about" ? "is-active" : ""}
+          onClick={() => onNavigate("about")}
+        >
+          <InfoIcon size={17} />
+          <span>{t("navAbout")}</span>
         </button>
       </nav>
 

@@ -9,7 +9,7 @@
 /src-tauri/resources/native/
 /src-tauri/resources/deskflow/
 /src-tauri/resources/permission-flow/
-/native/permission-flow/.build/
+/native/macos/permission-flow/.build/
 
 # Machine-specific settings and Apple signing material
 /.env
@@ -24,3 +24,6 @@
 /.tauri-keys/
 *.key
 *.key.password
+
+# Local release and updater notes
+/docs/UPDATER.md

@@ -21,6 +21,12 @@ Mac 写代码，Windows 跑游戏或测试？把它们接到同一台显示器�
 - **键鼠跟着画面走**：切到另一台电脑，手头的键盘和鼠标不用换。
 - **文字和文件都能跨电脑粘贴**：大文件在你粘贴时才开始传输。
 
+## macOS 菜单栏
+
+左键或右键点击菜单栏图标，即可切换输入源、暂停切换快捷键或打开设置。
+
+<img src="assets/readme/zh/macos-tray.webp" width="100%" alt="ScreenSwitch macOS 菜单栏面板，显示两个输入源、快捷键开关、设置和退出按钮">
+
 ## 安装
 
 从 [GitHub Releases](https://github.com/9527-lab/screen-switch/releases) 查看对应版本：macOS 选通用版 App 归档，Windows 选 x64 安装包。若没有适用的安装包，请[从源码构建](#从源码构建)。
@@ -51,6 +57,12 @@ Mac 写代码，Windows 跑游戏或测试？把它们接到同一台显示器�
 - **键鼠共享**：画面切到哪台电脑，就用手头的键盘和鼠标操作哪台。
 - **剪切板共享**：在一台电脑上复制文字或文件，到另一台电脑按 **⌘V** 或 **Ctrl+V**。如果文件较大，收到下载就绪提示后再按一次粘贴。
 - 两项功能都可以在 **设置 → 设备间共享** 独立打开或关闭，设置会同步给已绑定的设备。
+
+## 软件更新
+
+在侧栏打开 **关于 → 软件更新**，查看当前版本、检查更新并选择何时安装。
+
+<img src="assets/readme/zh/about.webp" width="100%" alt="ScreenSwitch 关于页面和软件更新信息">
 
 ## 权限
 
@@ -91,10 +103,10 @@ pnpm pack:win
 
 安装包位于 `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe`，已内置原生引擎和前端，无需启动开发服务器。
 
-### 开发与发布
+### 开发
 
 - 准备好原生运行时后，使用 `pnpm tauri dev` 启动开发版。可运行 `pnpm typecheck`、`pnpm test:input` 和 `cargo test --manifest-path src-tauri/Cargo.toml --locked` 执行检查。
-- 不要将安装包、构建产物、签名密钥和本机配置提交到 Git。发布 macOS 应用归档或 Windows NSIS 安装包时，请一并提供校验和、许可证以及对应的 `*-deskflow-sources.tar.gz`。详见[随包源码声明](src-tauri/resources/SOURCES.txt)。正式安装包在各平台本地构建、签名，并通过 GitHub Releases 分发；应用会自动检查新版，下载与安装由用户确认。发布和密钥管理见[应用更新与本地发布](docs/UPDATER.md)。
+- 不要将安装包、构建产物、签名密钥和本机配置提交到 Git。打包的依赖及对应源码见[随包源码声明](src-tauri/resources/SOURCES.txt)。
 - `src/` 为 React／TypeScript 界面，`src-tauri/` 为 Rust 后端及引擎补丁，`native/` 和 `scripts/` 包含平台辅助程序与构建脚本。
 
 ## 致谢

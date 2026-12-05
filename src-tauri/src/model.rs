@@ -12,11 +12,7 @@ pub fn platform() -> &'static str {
 }
 
 fn default_shortcut() -> String {
-    if cfg!(target_os = "windows") {
-        "Ctrl+Shift+ArrowRight".into()
-    } else {
-        "Cmd+Shift+ArrowRight".into()
-    }
+    "Ctrl+Shift+ArrowRight".into()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -88,13 +84,9 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn missing_shortcut_uses_the_platform_default() {
+    fn missing_shortcut_uses_the_default() {
         let config: Config = serde_json::from_value(json!({"displayId": "display1"})).unwrap();
-        let expected = if cfg!(target_os = "windows") {
-            "Ctrl+Shift+ArrowRight"
-        } else {
-            "Cmd+Shift+ArrowRight"
-        };
+        let expected = "Ctrl+Shift+ArrowRight";
         assert_eq!(config.shortcut, expected);
         assert_eq!(Config::default().shortcut, expected);
     }

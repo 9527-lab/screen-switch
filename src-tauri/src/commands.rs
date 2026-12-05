@@ -792,9 +792,8 @@ pub async fn register_shortcut(
 }
 
 /// Temporarily release the global switch shortcut while the recorder is
-/// listening. Without this, pressing the currently registered combo (for example
-/// the default Cmd+Shift+ArrowRight) would be swallowed by the OS-level handler
-/// and never reach the webview, making it impossible to record that combo again.
+/// listening. Otherwise, the OS-level handler would swallow the registered
+/// combo before it reaches the webview, preventing it from being recorded again.
 #[tauri::command]
 pub async fn set_shortcut_paused(
     app: AppHandle,

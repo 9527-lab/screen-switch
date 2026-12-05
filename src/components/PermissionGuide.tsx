@@ -31,11 +31,10 @@ const statusKey = { granted: "permissionGranted", missing: "permissionMissing", 
 const firewallOutcome = {
   ready: { key: "permissionFirewallRecheck", error: false },
   cancelled: { key: "permissionFirewallCancelled", error: false },
-  promptNotConfirmed: { key: "permissionFirewallPromptNotConfirmed", error: false },
   notEffective: { key: "permissionFirewallNotEffective", error: true },
   addFailed: { key: "permissionFirewallAddFailed", error: true },
   verificationFailed: { key: "permissionFirewallVerificationFailed", error: true },
-} satisfies Record<FirewallAuthorization, { key: string; error: boolean }>;
+} satisfies Record<Exclude<FirewallAuthorization, "promptNotConfirmed">, { key: string; error: boolean }>;
 
 export function PermissionReminders({ pending, selected, onOpen }: {
   pending: PermissionCheck[];
@@ -91,8 +90,12 @@ export function PermissionGuide({ checks, checking, failed, networkOptIn, rechec
           setMessage({ id, key: "permissionFirewallWaiting" });
         }
         const result = await api.authorizeWindowsFirewall(id);
-        if (id === "deskflowFirewall") setDeskflowSettingsNeeded(result === "promptNotConfirmed");
-        setMessage({ id, ...firewallOutcome[result] });
+        if (result === "promptNotConfirmed") {
+          setDeskflowSettingsNeeded(true);
+          setMessage(null);
+        } else {
+          setMessage({ id, ...firewallOutcome[result] });
+        }
       } else if (id === "localNetwork") {
         await api.openPermissionSettings(id);
       } else {
@@ -123,24 +126,27 @@ export function PermissionGuide({ checks, checking, failed, networkOptIn, rechec
       </div>
       {failed && checks !== null && <p className="hint" role="status">{t("permissionCheckFailed")}</p>}
     </GlassCard>
-    {pending.map(({ id, status }) => <GlassCard key={id} className="permission-card">
-      <div className="permission-card__head">
-        <h2 id={`permission-title-${id}`} ref={(el) => { headings.current[id] = el; }} tabIndex={-1}>
-          {t(permissions[id].title)}
-        </h2>
-        <span className={`permission-tag permission-tag--${status}`}>{t(statusKey[status])}</span>
-      </div>
-      <p className="permission-card__purpose">{t(permissions[id].purpose)}</p>
-      {id === "deskflowFirewall" && deskflowSettingsNeeded && message?.key !== "permissionFirewallPromptNotConfirmed"
-        && <p className="hint" role="status">{t("permissionFirewallPromptNotConfirmed")}</p>}
-      <GlassButton className="permission-card__action" size="sm" variant="primary" disabled={opening || checking}
-        aria-describedby={`permission-title-${id}`} onClick={() => void openGuide(id)}>
-        {t(id === "deskflowFirewall"
-          ? (deskflowSettingsNeeded ? "permissionFirewallOpenSettings" : "permissionFirewallAuthorize")
-          : "permissionOpenGuide")}
-      </GlassButton>
-      {message?.id === id && <p className="hint" role={message.error ? "alert" : "status"}>{t(message.key)}</p>}
-    </GlassCard>)}
+    {pending.map(({ id, status }) => {
+      const showFirewallSettings = id === "deskflowFirewall" && deskflowSettingsNeeded;
+      return <GlassCard key={id} className="permission-card">
+        <div className="permission-card__head">
+          <h2 id={`permission-title-${id}`} ref={(el) => { headings.current[id] = el; }} tabIndex={-1}>
+            {t(permissions[id].title)}
+          </h2>
+          <span className={`permission-tag permission-tag--${status}`}>{t(statusKey[status])}</span>
+        </div>
+        <p className="permission-card__purpose">{t(permissions[id].purpose)}</p>
+        <GlassButton className="permission-card__action" size="sm" variant="primary" disabled={opening || checking}
+          aria-describedby={`permission-title-${id}${showFirewallSettings ? " deskflow-firewall-settings-hint" : ""}`}
+          onClick={() => void openGuide(id)}>
+          {t(id === "deskflowFirewall"
+            ? (showFirewallSettings ? "permissionFirewallOpenSettings" : "permissionFirewallAuthorize")
+            : "permissionOpenGuide")}
+        </GlassButton>
+        {showFirewallSettings && <p id="deskflow-firewall-settings-hint" className="hint" role="status">{t("permissionFirewallSettingsHint")}</p>}
+        {message?.id === id && <p className="hint" role={message.error ? "alert" : "status"}>{t(message.key)}</p>}
+      </GlassCard>;
+    })}
     {granted.length > 0 && <GlassCard title={t("permissionGrantedTitle")} className="permission-granted">
       <ul>{granted.map(({ id }) => <li key={id}><span>{t(permissions[id].title)}</span>
         <span className="permission-tag permission-tag--granted">{t("permissionGranted")}</span></li>)}</ul>

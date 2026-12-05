@@ -144,8 +144,7 @@ export type SharingSetting = "input" | "clipboard" | "diagnostics";
 export type SharingPreferences = Record<SharingSetting, boolean>;
 export interface SharingSnapshot {
   local: SharingPreferences;
-  clipboardFiles: boolean;
-  canPasteFiles: boolean;
+  filePasteReady: boolean | null;
   logsAvailable: boolean;
   peerName: string | null;
 }

@@ -133,6 +133,23 @@ async fn hide_switch_overlay(app: &AppHandle, state: &AppState, transition: Opti
     }
 }
 
+/// Keep Finder/Explorer focused, and never take over an active switch animation.
+pub(crate) async fn show_clipboard_status(app: &AppHandle, status: &'static str) {
+    let state = app.state::<AppState>();
+    let Some(window) = app.get_webview_window("overlay") else { return; };
+    let mut active = state.overlay_transition.lock().await;
+    if active.is_some() { return; }
+    if window.show().is_err() || app.emit_to("overlay", "clipboard-paste-status", status).is_err() {
+        let _ = window.hide();
+        return;
+    }
+    let id = Uuid::new_v4();
+    *active = Some(id);
+    drop(active);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    hide_switch_overlay(app, &state, Some(id)).await;
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingSnapshot {
@@ -873,8 +890,7 @@ mod tests {
 #[serde(rename_all = "camelCase")]
 pub struct SharingSnapshot {
     local: crate::store::SharingSettings,
-    clipboard_files: bool,
-    can_paste_files: bool,
+    file_paste_ready: Option<bool>,
     logs_available: bool,
     peer_name: Option<String>,
 }
@@ -885,23 +901,32 @@ async fn current_sharing(state: &AppState) -> SharingSnapshot {
     let peer = binding.and_then(|b| state.lan.peer_services(b)).map(|(_, settings)| settings);
     SharingSnapshot {
         local: store.value.sharing,
-        clipboard_files: store.value.clipboard_files,
-        can_paste_files: store.value.sharing.clipboard && peer.is_some_and(|settings| settings.clipboard),
+        file_paste_ready: state.clipboard.file_paste_ready(),
         logs_available: store.value.sharing.diagnostics && peer.is_some_and(|settings| settings.diagnostics),
         peer_name: binding.map(|b| b.peer.name.clone()),
     }
 }
 
 #[tauri::command]
-pub async fn set_clipboard_files(state: State<'_, AppState>, enabled: bool) -> Result<SharingSnapshot, String> {
-    state.store.lock().await.set_clipboard_files(enabled).map_err(|error| format!("{error:#}"))?;
-    Ok(current_sharing(&state).await)
+pub async fn reveal_input_engine(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    if window.label() != "main" { return Err("invalid window".into()); }
+    #[cfg(target_os = "macos")]
+    return state.sharing.reveal_app().await.map_err(|error| format!("{error:#}"));
+    #[cfg(not(target_os = "macos"))]
+    { let _ = state; Err("macOS only".into()) }
 }
 
 #[tauri::command]
-pub async fn paste_peer_files(window: tauri::WebviewWindow, state: State<'_, AppState>) -> Result<Option<usize>, String> {
+pub async fn open_mac_accessibility(window: tauri::WebviewWindow) -> Result<(), String> {
     if window.label() != "main" { return Err("invalid window".into()); }
-    crate::peer_services::files::paste(&state, window).await.map_err(|error| format!("{error:#}"))
+    #[cfg(target_os = "macos")]
+    {
+        let status = tokio::process::Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            .status().await.map_err(|error| error.to_string())?;
+        if status.success() { return Ok(()); }
+    }
+    Err("could not open macOS Accessibility settings".into())
 }
 
 #[tauri::command]

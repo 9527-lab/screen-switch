@@ -364,6 +364,19 @@ impl Sharing {
         Err(anyhow!("route not confirmed"))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn reveal_app(&self) -> Result<()> {
+        // Reveal the exact extracted app used by prepare(), not an unrelated
+        // Deskflow installation or the archive inside ScreenSwitch.app.
+        let _engine = self.engine.lock().await;
+        let executable = self.unpack().await?;
+        let bundle = executable.ancestors().find(|path| path.extension().is_some_and(|ext| ext == "app"))
+            .context("Deskflow app bundle not found")?;
+        ensure!(Command::new("/usr/bin/open").arg("-R").arg(bundle).status().await?.success(),
+            "could not show Deskflow in Finder");
+        Ok(())
+    }
+
     async fn unpack(&self) -> Result<PathBuf> {
         let meta = self.manifest()?;
         ensure!(

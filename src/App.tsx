@@ -68,7 +68,6 @@ export default function App() {
   const [messageKind, setMessageKind] = useState<"info" | "error">("info");
   const [saving, setSaving] = useState(false);
   const [switching, setSwitching] = useState(false);
-  const [pasting, setPasting] = useState(false);
 
   const notify = useCallback(
     (text: string, kind: "info" | "error" = "info") => {
@@ -77,19 +76,6 @@ export default function App() {
     },
     [],
   );
-
-  async function pastePeerFiles() {
-    setPasting(true);
-    setMessage(null);
-    try {
-      const count = await api.pastePeerFiles();
-      if (count !== null) notify(t("clipboardPasteDone").replace("{count}", String(count)));
-    } catch (error) {
-      notify(String(error), "error");
-    } finally {
-      setPasting(false);
-    }
-  }
 
   useEffect(() => {
     void api.setTheme(resolved).catch(() => undefined);
@@ -359,9 +345,7 @@ export default function App() {
                 </div>
               </GlassCard>
               <PeerPairing pairing={pairing} {...lanPanel} switching={switching || saving}
-                unsavedMapping={!!unsavedMapping} onSwitch={(side) => void switchSide(side)}
-                pasteAction={binding && <GlassButton size="sm" disabled={pasting || !sharingSettings.sharing?.canPasteFiles}
-                  onClick={() => void pastePeerFiles()}>{t(pasting ? "clipboardPasting" : "clipboardPaste")}</GlassButton>} />
+                unsavedMapping={!!unsavedMapping} onSwitch={(side) => void switchSide(side)} />
             </>
           ) : (
             <>
@@ -397,7 +381,7 @@ export default function App() {
                 </GlassField>
               </GlassCard>
 
-              <SharingOptions {...sharingSettings} />
+              <SharingOptions {...sharingSettings} isMac={snapshot?.platform === "darwin"} />
 
               <GlassCard title={t("advancedTitle")}>
                 <GlassField label={t("protocolLabel")}>

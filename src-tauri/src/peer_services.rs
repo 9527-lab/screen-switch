@@ -1,6 +1,7 @@
 //! Paired-device data plane. Noise encrypts each connection; both parties sign
 //! its fresh transcript with the device key already trusted by the pairing.
-pub(crate) mod files;
+mod files;
+mod native_paste;
 
 use crate::{
     commands::AppState,
@@ -9,11 +10,14 @@ use crate::{
     store::SharingSettings,
 };
 use anyhow::{ensure, Context, Result};
-use sha2::{Digest, Sha256};
 use std::{
+    collections::VecDeque,
     net::{Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex},
-    time::Duration,
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
 use tokio::{
@@ -22,6 +26,7 @@ use tokio::{
     sync::Semaphore,
     time::timeout,
 };
+use uuid::Uuid;
 
 const PORT: u16 = 48221;
 const CLIPBOARD: u8 = 1;
@@ -30,40 +35,263 @@ const MAX_CLIPBOARD: usize = 32 * 1024;
 const MAX_WIRE: usize = 49 * 1024;
 const DEADLINE: Duration = Duration::from_secs(4);
 
+type PairId = (Uuid, Option<Uuid>);
+fn pair_id(binding: &PeerBinding) -> PairId {
+    (binding.peer.id, binding.pairing_id)
+}
+
 #[derive(Default)]
 pub struct Clipboard {
-    // Serialize system clipboard writes with polling and track only a digest.
-    seen: Mutex<Option<((uuid::Uuid, Option<uuid::Uuid>), [u8; 32])>>,
+    contents: Mutex<Contents>,
+    hook_ready: AtomicU8,
     sending_files: tokio::sync::Mutex<()>,
     pasting_files: tokio::sync::Mutex<()>,
 }
 
+#[derive(Default)]
+struct Contents {
+    seen: Option<(PairId, u64)>,
+    source: Option<files::SourceFiles>,
+    pending: Option<files::Manifest>,
+    // Native file-list consumers may read paths asynchronously after Paste.
+    // Keep a bounded number of batches alive; never recycle an active batch.
+    cache: VecDeque<StagedFiles>,
+}
+
+struct StagedFiles {
+    revision: Option<u64>,
+    created: Instant,
+    bytes: u64,
+    _dir: tempfile::TempDir,
+}
+
+struct PasteIntent {
+    pair: PairId,
+    stamp: u64,
+    manifest: files::Manifest,
+    target: native_paste::Target,
+    requested: Instant,
+}
+
+enum Changed {
+    Text(String),
+    Files(files::Manifest),
+}
+
 impl Clipboard {
-    fn observe(&self, binding: Option<&PeerBinding>) -> Option<String> {
-        let mut seen = self.seen.lock().unwrap();
-        let Some(binding) = binding else {
-            *seen = None;
-            return None;
+    pub(crate) fn file_paste_ready(&self) -> Option<bool> {
+        match self.hook_ready.load(Ordering::Acquire) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+
+    // Drop expired batches off the UI thread and outside the contents lock.
+    fn prune_staging(&self) {
+        let revision = native_paste::stamp();
+        let mut expired = Vec::new();
+        let mut contents = self.contents.lock().unwrap();
+        let mut cache = std::mem::take(&mut contents.cache);
+        while let Some(batch) = cache.pop_front() {
+            if batch.revision == revision || batch.created.elapsed() < Duration::from_secs(600) {
+                contents.cache.push_back(batch);
+            } else {
+                expired.push(batch);
+            }
+        }
+        drop(contents);
+        drop(expired);
+    }
+
+    fn observe(&self, binding: Option<&PeerBinding>) -> anyhow::Result<Option<Changed>> {
+        let mut contents = self.contents.lock().unwrap();
+        let Some(pair) = binding.map(pair_id) else {
+            contents.seen = None;
+            contents.source = None;
+            contents.pending = None;
+            return Ok(None);
         };
-        let text = arboard::Clipboard::new().ok()?.get_text().ok()?;
-        let hash = Sha256::digest(text.as_bytes()).into();
-        let pair = (binding.peer.id, binding.pairing_id);
-        let changed = seen
-            .replace((pair, hash))
-            .is_some_and(|(prior, old)| prior == pair && old != hash);
-        (changed && text.len() <= MAX_CLIPBOARD).then_some(text)
+        let Some(stamp) = native_paste::stamp() else {
+            return Ok(None);
+        };
+        let previous = contents.seen;
+        if previous == Some((pair, stamp)) {
+            return Ok(None);
+        }
+        if previous.map(|(id, _)| id) != Some(pair) {
+            contents.seen = Some((pair, stamp));
+            contents.source = None;
+            contents.pending = None;
+            return Ok(None);
+        }
+        drop(contents);
+        let mut clipboard = arboard::Clipboard::new()?;
+        let probe = match clipboard.get().file_list() {
+            Ok(paths) => files::inspect(paths)
+                .ok()
+                .map(|source| (Changed::Files(source.manifest.clone()), Some(source))),
+            Err(arboard::Error::ContentNotAvailable) => match clipboard.get_text() {
+                Ok(text) if text.len() <= MAX_CLIPBOARD => Some((Changed::Text(text), None)),
+                Ok(_) | Err(arboard::Error::ContentNotAvailable) => None,
+                Err(error) => return Err(error.into()),
+            },
+            Err(error) => return Err(error.into()),
+        };
+        let mut contents = self.contents.lock().unwrap();
+        if contents.seen != previous || native_paste::stamp() != Some(stamp) {
+            return Ok(None);
+        }
+        contents.seen = Some((pair, stamp));
+        let had_offer = contents.source.take().is_some();
+        contents.pending = None;
+        if let Some((change, source)) = probe {
+            contents.source = source;
+            return Ok(Some(change));
+        }
+        Ok(had_offer.then(|| Changed::Files(files::Manifest::new(Vec::new()))))
     }
 
     fn apply(&self, binding: &PeerBinding, text: &str) -> Result<()> {
-        let mut seen = self.seen.lock().unwrap();
+        let mut contents = self.contents.lock().unwrap();
         arboard::Clipboard::new()?.set_text(text)?;
-        *seen = Some((
-            (binding.peer.id, binding.pairing_id),
-            Sha256::digest(text.as_bytes()).into(),
-        ));
+        contents.seen = native_paste::stamp().map(|stamp| (pair_id(binding), stamp));
+        contents.source = None;
+        contents.pending = None;
+        Ok(())
+    }
+
+    fn accept(&self, binding: &PeerBinding, manifest: files::Manifest) -> Result<()> {
+        let mut contents = self.contents.lock().unwrap();
+        if manifest.is_empty() {
+            if contents
+                .seen
+                .is_some_and(|(pair, _)| pair == pair_id(binding))
+            {
+                contents.pending = None;
+            }
+        } else {
+            // Take ownership of the clipboard now, but publish no placeholder
+            // file paths. Only a successful Paste will publish native references.
+            if self.file_paste_ready() == Some(true) {
+                arboard::Clipboard::new()?.clear()?;
+            }
+            let stamp = native_paste::stamp().context("no native clipboard revision")?;
+            contents.seen = Some((pair_id(binding), stamp));
+            contents.pending = Some(manifest);
+            contents.source = None;
+        }
+        Ok(())
+    }
+
+    fn source(&self, binding: &PeerBinding) -> Option<files::SourceFiles> {
+        let contents = self.contents.lock().unwrap();
+        let stamp = native_paste::stamp()?;
+        if contents.seen != Some((pair_id(binding), stamp)) {
+            return None;
+        }
+        contents.source.clone()
+    }
+
+    fn staging_dir(&self, bytes: u64) -> Result<tempfile::TempDir> {
+        self.prune_staging();
+        let contents = self.contents.lock().unwrap();
+        ensure!(
+            contents.cache.len() < 32
+                && contents.cache.iter().map(|batch| batch.bytes).sum::<u64>() + bytes
+                    <= 2 * files::MAX_BYTES,
+            "clipboard staging cache is full"
+        );
+        drop(contents);
+        Ok(tempfile::Builder::new()
+            .prefix("screenswitch-paste-")
+            .tempdir()?)
+    }
+
+    fn publish(
+        &self,
+        intent: &PasteIntent,
+        stage: tempfile::TempDir,
+        paths: &[std::path::PathBuf],
+    ) -> Result<()> {
+        let mut contents = self.contents.lock().unwrap();
+        ensure!(
+            native_paste::stamp() == Some(intent.stamp)
+                && contents.seen == Some((intent.pair, intent.stamp))
+                && contents
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| pending.same_offer(&intent.manifest)),
+            "clipboard changed during paste"
+        );
+        arboard::Clipboard::new()?.set().file_list(paths)?;
+        let stamp = native_paste::stamp();
+        contents.seen = stamp.map(|revision| (intent.pair, revision));
+        contents.pending = None;
+        contents.cache.push_back(StagedFiles {
+            revision: stamp,
+            created: Instant::now(),
+            bytes: intent.manifest.bytes(),
+            _dir: stage,
+        });
         Ok(())
     }
 }
+
+fn shortcut(app: &AppHandle, target: native_paste::Target) -> bool {
+    let state = app.state::<AppState>();
+    let intent = {
+        let Ok(store) = state.store.try_lock() else {
+            return false;
+        };
+        let Some(binding) = store.value.peer_binding.as_ref() else {
+            return false;
+        };
+        if !authorized(&state.lan, &store.value, binding, CLIPBOARD) {
+            return false;
+        }
+        let Ok(contents) = state.clipboard.contents.try_lock() else {
+            return false;
+        };
+        let (Some(manifest), Some((pair, stamp))) = (&contents.pending, contents.seen) else {
+            return false;
+        };
+        if pair != pair_id(binding) || native_paste::stamp() != Some(stamp) {
+            return false;
+        }
+        PasteIntent {
+            pair,
+            stamp,
+            manifest: manifest.clone(),
+            target,
+            requested: Instant::now(),
+        }
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let status = match files::paste(app.clone(), intent).await {
+            Ok(true) => return,
+            Ok(false) => "ready",
+            Err(error) if error.is::<PasteBusy>() => return,
+            Err(_) => {
+                // Never record filenames, clipboard text or raw filesystem errors.
+                tracing::warn!(target: "screenswitch", event = "clipboard_file_paste_failed");
+                "failed"
+            }
+        };
+        crate::commands::show_clipboard_status(&app, status).await;
+    });
+    true
+}
+
+#[derive(Debug)]
+struct PasteBusy;
+impl std::fmt::Display for PasteBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another file paste is active")
+    }
+}
+impl std::error::Error for PasteBusy {}
 
 fn proof(transcript: &[u8], from: uuid::Uuid, to: uuid::Uuid, binding: &PeerBinding) -> Vec<u8> {
     let mut bytes = b"ScreenSwitch/peer-services/v1\0".to_vec();
@@ -161,7 +389,7 @@ impl Channel {
 
 fn enabled(settings: SharingSettings, service: u8) -> bool {
     match service {
-        CLIPBOARD => settings.clipboard,
+        CLIPBOARD | files::OFFER => settings.clipboard,
         DIAGNOSTICS => settings.diagnostics,
         _ => false,
     }
@@ -226,17 +454,50 @@ pub async fn diagnostics(state: &AppState) -> Result<String> {
 
 pub async fn clipboard(app: AppHandle) {
     let state = app.state::<AppState>();
+    let mut last_hook_check = None::<Instant>;
     loop {
-        tokio::time::sleep(Duration::from_millis(850)).await;
+        tokio::time::sleep(Duration::from_millis(350)).await;
         let peer = destination(&state, CLIPBOARD).await;
+        if last_hook_check.map_or(true, |then| then.elapsed() >= Duration::from_secs(2)) {
+            last_hook_check = Some(Instant::now());
+            let handle = app.clone();
+            let enabled = {
+                let store = state.store.lock().await;
+                store.value.sharing.clipboard && store.value.peer_binding.is_some()
+            };
+            let _ = app.run_on_main_thread(move || {
+                let ready = native_paste::set_enabled(&handle, enabled);
+                let status = if !enabled {
+                    0
+                } else if ready {
+                    2
+                } else {
+                    1
+                };
+                handle
+                    .state::<AppState>()
+                    .clipboard
+                    .hook_ready
+                    .store(status, Ordering::Release);
+            });
+            let clipboard = state.clipboard.clone();
+            let _ = tokio::task::spawn_blocking(move || clipboard.prune_staging()).await;
+        }
         let selected = peer.as_ref().map(|(binding, _)| binding.clone());
         let clipboard = state.clipboard.clone();
-        let text = tokio::task::spawn_blocking(move || clipboard.observe(selected.as_ref()))
-            .await
-            .ok()
-            .flatten();
-        if let (Some((binding, address)), Some(text)) = (peer, text) {
-            let _ = call(&state, &binding, address, CLIPBOARD, text.as_bytes()).await;
+        let change =
+            tokio::task::spawn_blocking(move || clipboard.observe(selected.as_ref())).await;
+        if let (Some((binding, address)), Ok(Ok(Some(change)))) = (peer, change) {
+            let (service, payload) = match change {
+                Changed::Text(text) => (CLIPBOARD, text.into_bytes()),
+                Changed::Files(offer) => {
+                    let Ok(payload) = serde_json::to_vec(&offer) else {
+                        continue;
+                    };
+                    (files::OFFER, payload)
+                }
+            };
+            let _ = call(&state, &binding, address, service, &payload).await;
         }
     }
 }
@@ -273,15 +534,27 @@ async fn serve(app: &AppHandle, stream: TcpStream) -> Result<()> {
         let mut channel = Channel::open(stream, &state.lan, &binding, false).await?;
         let request = channel.read(MAX_CLIPBOARD + 1).await?;
         Ok::<_, anyhow::Error>((channel, request))
-    }).await??;
+    })
+    .await??;
     let (&service, payload) = request.split_first().context("empty request")?;
-    if service == files::SERVICE && payload.is_empty() {
-        return files::serve(&state, &binding, &mut channel).await;
+    if service == files::REQUEST && !payload.is_empty() && payload.len() <= 2048 {
+        return files::serve(&state, &binding, &mut channel, payload).await;
     }
-    timeout(DEADLINE, serve_short(app, &state, &binding, &mut channel, service, payload)).await?
+    timeout(
+        DEADLINE,
+        serve_short(app, &state, &binding, &mut channel, service, payload),
+    )
+    .await?
 }
 
-async fn serve_short(app: &AppHandle, state: &AppState, binding: &PeerBinding, channel: &mut Channel, service: u8, payload: &[u8]) -> Result<()> {
+async fn serve_short(
+    app: &AppHandle,
+    state: &AppState,
+    binding: &PeerBinding,
+    channel: &mut Channel,
+    service: u8,
+    payload: &[u8],
+) -> Result<()> {
     let response = match service {
         DIAGNOSTICS if payload.is_empty() => {
             ensure!(authorized(
@@ -303,6 +576,15 @@ async fn serve_short(app: &AppHandle, state: &AppState, binding: &PeerBinding, c
             let clipboard = state.clipboard.clone();
             let binding = binding.clone();
             tokio::task::spawn_blocking(move || clipboard.apply(&binding, &text)).await??;
+            return channel.write(&[1]).await;
+        }
+        files::OFFER => {
+            let offer = files::Manifest::parse(payload)?;
+            let store = state.store.lock().await;
+            ensure!(authorized(&state.lan, &store.value, binding, service));
+            let clipboard = state.clipboard.clone();
+            let binding = binding.clone();
+            tokio::task::spawn_blocking(move || clipboard.accept(&binding, offer)).await??;
             return channel.write(&[1]).await;
         }
         _ => anyhow::bail!("unknown service"),
@@ -333,11 +615,12 @@ mod tests {
         ba.pairing_id = ab.pairing_id;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = listener.local_addr().unwrap();
-        let (client, server) = tokio::join!(async {
-            Channel::open(TcpStream::connect(address).await.unwrap(), &a, &ab, true).await
-        }, async {
-            Channel::open(listener.accept().await.unwrap().0, &b, &ba, false).await
-        });
+        let (client, server) = tokio::join!(
+            async {
+                Channel::open(TcpStream::connect(address).await.unwrap(), &a, &ab, true).await
+            },
+            async { Channel::open(listener.accept().await.unwrap().0, &b, &ba, false).await }
+        );
         (client.unwrap(), server.unwrap())
     }
 
@@ -381,12 +664,13 @@ mod tests {
     }
 
     #[test]
-    fn file_access_and_logs_are_opt_in() {
+    fn clipboard_includes_file_offers_but_not_unscoped_requests() {
         let stored: crate::store::Stored = serde_json::from_str(r#"{"shareInput":false}"#).unwrap();
         assert!(enabled(stored.sharing, CLIPBOARD));
         assert!(stored.sharing.input);
         assert!(!enabled(stored.sharing, DIAGNOSTICS));
-        assert!(!stored.clipboard_files);
+        assert!(enabled(stored.sharing, files::OFFER));
+        assert!(!enabled(stored.sharing, files::REQUEST));
         assert!(!enabled(stored.sharing, 0));
     }
 }

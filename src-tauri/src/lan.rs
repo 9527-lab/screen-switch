@@ -552,7 +552,6 @@ impl Lan {
             return false;
         }
         store.value.peer_binding = Some(binding);
-        store.value.clipboard_files = false;
         if store.save().is_err() {
             store.value.peer_binding = None;
             room.save_failed();

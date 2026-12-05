@@ -90,8 +90,6 @@ pub struct Stored {
     pub profiles: Vec<Profile>,
     pub peer_binding: Option<PeerBinding>,
     pub sharing: SharingSettings,
-    // Local permission only; never granted via the synchronized preferences.
-    pub clipboard_files: bool,
     pub(crate) sharing_revisions: SharingRevisions,
     pub(crate) revoked_bindings: Vec<RevokedBinding>,
     #[serde(default = "default_locale")]
@@ -110,7 +108,6 @@ impl Default for Stored {
             profiles: vec![],
             peer_binding: None,
             sharing: SharingSettings::default(),
-            clipboard_files: false,
             sharing_revisions: SharingRevisions::default(),
             revoked_bindings: vec![],
             locale: default_locale(),
@@ -140,18 +137,6 @@ impl Store {
     pub fn save(&self) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(&self.value).context("无法序列化配置")?;
         atomic_write(&self.directory.join("settings.json"), &bytes)
-    }
-
-    pub(crate) fn set_clipboard_files(&mut self, enabled: bool) -> Result<()> {
-        anyhow::ensure!(!enabled || (self.value.peer_binding.is_some() && self.value.sharing.clipboard),
-            "请先绑定设备并开启剪切板共享 / Pair a device and enable clipboard sharing first");
-        let previous = self.value.clipboard_files;
-        self.value.clipboard_files = enabled;
-        if let Err(error) = self.save() {
-            self.value.clipboard_files = previous;
-            return Err(error);
-        }
-        Ok(())
     }
 
     pub(crate) fn set_sharing(&mut self, setting: SharingSetting, enabled: bool, device: uuid::Uuid) -> Result<()> {
@@ -198,7 +183,6 @@ impl Store {
         let previous = self.value.clone();
         if was_active {
             self.value.peer_binding = None;
-            self.value.clipboard_files = false;
             self.value.sharing_revisions = SharingRevisions::default();
         }
         self.value.revoked_bindings.push(RevokedBinding {

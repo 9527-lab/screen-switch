@@ -1146,6 +1146,14 @@ input {
   transform-origin: center;
 }
 
+.overlay-paste {
+  justify-content: center;
+  padding: 16px 18px;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+}
+
 /* Windows has no native material behind the WebView2 overlay. Tint only the
    rounded card for contrast, leaving the window margins and corners clear. */
 [data-window-chrome="windows-overlay"] .overlay-bar {

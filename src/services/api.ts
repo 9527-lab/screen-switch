@@ -23,11 +23,11 @@ export const api = {
   setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   setTheme: (theme: ThemeMode) => invoke("set_theme", { theme }),
   pairingState: () => invoke<PairingSnapshot>("pairing_state"),
+  revealInputEngine: () => invoke<void>("reveal_input_engine"),
+  openMacAccessibility: () => invoke<void>("open_mac_accessibility"),
   sharingSettings: () => invoke<SharingSnapshot>("sharing_settings"),
   setSharingSetting: (setting: SharingSetting, enabled: boolean) =>
     invoke<SharingSnapshot>("set_sharing_setting", { setting, enabled }),
-  setClipboardFiles: (enabled: boolean) => invoke<SharingSnapshot>("set_clipboard_files", { enabled }),
-  pastePeerFiles: () => invoke<number | null>("paste_peer_files"),
   peerDiagnostics: () => invoke<string>("peer_diagnostics"),
   lanPanel: () => invoke<LanPanel>("lan_panel"),
   requestPairing: (id: string) => invoke("request_pairing", { id }),

@@ -10,7 +10,7 @@
 
 Mac 写代码，Windows 跑游戏或测试？把它们接到同一台显示器，按 **Ctrl + Shift + →** 就能切换信号源。开启键鼠共享后，手不用离开原来的键盘和鼠标，继续操作屏幕上那台电脑。
 
-[查看安装包](https://github.com/9527-lab/screen-switch/releases) · [快速上手](#快速上手) · [从源码构建](#从源码构建)
+[查看安装包](https://github.com/9527-lab/screen-switch/releases) · [快速上手](#快速上手) · [从源码构建](#从源码构建) · [更新日志](CHANGELOG.md)
 
 <img src="assets/readme/zh/switch.gif" width="100%" alt="屏幕切换演示：高亮从左侧 MacBook 移到右侧 Windows PC">
 
@@ -23,7 +23,7 @@ Mac 写代码，Windows 跑游戏或测试？把它们接到同一台显示器�
 
 ## macOS 菜单栏
 
-左键或右键点击菜单栏图标，即可切换输入源、暂停切换快捷键或打开设置。
+在 Mac 上，不用打开主窗口就能换画面。点开菜单栏里的 ScreenSwitch，两台电脑的名称和输入源一目了然，选中想用的那台即可切换。想临时停用切换快捷键，拨一下顶部的开关；需要调整设置时，点底部的齿轮就能进去。
 
 <img src="assets/readme/zh/macos-tray.webp" width="100%" alt="ScreenSwitch macOS 菜单栏面板，显示两个输入源、快捷键开关、设置和退出按钮">
 

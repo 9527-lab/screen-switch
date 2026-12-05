@@ -10,7 +10,7 @@
 
 Code on your Mac and test or play on Windows? Connect both computers to the same monitor and press **Ctrl + Shift + →** to change its input. With input sharing on, keep using the keyboard and mouse already under your hands to control the computer on screen.
 
-[Downloads](https://github.com/9527-lab/screen-switch/releases) · [Get started](#get-started) · [Build from source](#build-from-source)
+[Downloads](https://github.com/9527-lab/screen-switch/releases) · [Get started](#get-started) · [Build from source](#build-from-source) · [Changelog](CHANGELOG.md)
 
 <img src="assets/readme/en/switch.gif" width="100%" alt="Switching demo: the highlight moves from the MacBook on the left to the Windows PC on the right">
 
@@ -23,7 +23,7 @@ Code on your Mac and test or play on Windows? Connect both computers to the same
 
 ## macOS menu bar
 
-Left- or right-click the menu bar icon to switch inputs, pause the switch shortcut, or open Settings.
+Switch computers without opening the main window. Open ScreenSwitch from the menu bar to see each computer and its video input, then pick the one you want on screen. Use the toggle at the top to pause the switching shortcut, or the gear at the bottom to open Settings.
 
 <img src="assets/readme/en/macos-tray.webp" width="100%" alt="ScreenSwitch macOS menu bar panel with two video inputs, a shortcut toggle, Settings, and Quit">
 

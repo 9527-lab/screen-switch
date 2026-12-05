@@ -17,6 +17,7 @@ interface PeerInput { port: Port | null }
 interface Peer { name: string; input: PeerInput | null }
 interface Snapshot extends ShortcutStatus {
   displayName: string;
+  localName: string;
   locale: Locale;
   local: Port | null;
   peer: Peer | null;
@@ -120,10 +121,10 @@ export default function MacTray() {
   const remote = peer?.input;
   const selected = snapshot?.lastTarget ?? (local ? "local" : null);
   const rows = [
-    ...(local ? [{ side: "local" as const, label: portName(local), hint: t("trayThisComputer"), ready: true }] : []),
+    ...(snapshot && local ? [{ side: "local" as const, label: `${snapshot.localName} · ${portName(local)}`, ready: true }] : []),
     ...(peer ? [{ side: "peer" as const,
-      label: remote?.port ? portName(remote.port) : t(remote ? "trayPeerInputUnset" : "trayPeerInputUnknown"),
-      hint: peer.name, ready: !!remote?.port }] : []),
+      label: `${peer.name} · ${remote?.port ? portName(remote.port) : t(remote ? "trayPeerInputUnset" : "trayPeerInputUnknown")}`,
+      ready: !!remote?.port }] : []),
   ];
   return (
     <section className="mac-tray" ref={panel} tabIndex={-1} aria-label="ScreenSwitch">
@@ -139,10 +140,10 @@ export default function MacTray() {
       </header>
       <div className="mac-tray__sources" aria-label={t("traySources")} aria-busy={busy === "local" || busy === "peer"}>
         {rows.length === 0 && <div className="mac-tray__empty">{t(snapshot ? "trayNoSources" : "trayLoading")}</div>}
-        {rows.map(({ side, label, hint, ready }) => (
+        {rows.map(({ side, label, ready }) => (
           <button className="mac-tray__source" key={side} type="button"
             aria-current={selected === side ? true : undefined} disabled={!peer || !ready || busy !== null}
-            title={selected === side && snapshot?.lastTarget ? `${hint} · ${t("trayLastTarget")}` : hint}
+            title={selected === side && snapshot?.lastTarget ? `${label} · ${t("trayLastTarget")}` : label}
             onClick={() => void run(side, async () => {
               const result = await invoke<string>("tray_switch", { target: side });
               if (result === "local" || result === "peer") await perform("hide");

@@ -115,6 +115,7 @@ pub(crate) fn refresh_locale(app: &AppHandle, _locale: &str) {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Snapshot {
     display_name: String,
+    local_name: String,
     locale: String,
     #[serde(flatten)]
     shortcut: crate::shortcut::Status,
@@ -164,13 +165,14 @@ pub(crate) async fn tray_snapshot(
             Port::from_config(&stored.config),
             stored.peer_binding.as_ref().map(|binding| Peer {
                 name: binding.peer.name.clone(),
-                input: state.lan.peer_input(binding),
+                input: state.lan.peer_input(binding).or_else(|| store.cached_peer_input(binding).cloned()),
             }),
         )
     };
     let last_target = state.targets.lock().await.paired;
     Ok(Snapshot {
         display_name,
+        local_name: state.lan.local().name.clone(),
         locale,
         shortcut,
         local,

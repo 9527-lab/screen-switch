@@ -1157,15 +1157,25 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                     }
                     Action::Pong => {
                         let Some(input) = message.input else { continue; };
-                        let Some(changed) = lan.presence.lock().unwrap().pong(
-                            &binding,
-                            message.nonce,
-                            address,
-                            Instant::now(),
-                            message.settings,
-                            input,
-                        ) else {
-                            continue;
+                        let changed = {
+                            let mut store = state.store.lock().await;
+                            if !store.value.peer_binding.as_ref().is_some_and(|b| b.same_pairing(&binding)) {
+                                continue;
+                            }
+                            let Some(changed) = lan.presence.lock().unwrap().pong(
+                                &binding,
+                                message.nonce,
+                                address,
+                                Instant::now(),
+                                message.settings,
+                                input.clone(),
+                            ) else {
+                                continue;
+                            };
+                            if let Err(error) = store.cache_verified_peer_input(&binding, input) {
+                                tracing::warn!(target: "screenswitch", event = "lan_peer_input_cache_save_failed", %error);
+                            }
+                            changed
                         };
                         if changed {
                             tracing::debug!(target: "screenswitch", event = "lan_peer_snapshot_changed");

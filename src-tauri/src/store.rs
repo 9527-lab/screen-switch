@@ -1,6 +1,6 @@
 use crate::{
     ddc::Profile,
-    lan::{PeerBinding, RevokedBinding},
+    lan::{PeerBinding, PeerInput, RevokedBinding},
     model::Config,
 };
 use anyhow::{Context, Result};
@@ -83,6 +83,12 @@ impl SharingRevisions {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+struct CachedPeerInput {
+    binding: PeerBinding,
+    input: PeerInput,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Stored {
     pub version: u32,
@@ -91,6 +97,8 @@ pub struct Stored {
     pub shortcut_enabled: bool,
     pub profiles: Vec<Profile>,
     pub peer_binding: Option<PeerBinding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cached_peer_input: Option<CachedPeerInput>,
     pub sharing: SharingSettings,
     pub(crate) sharing_revisions: SharingRevisions,
     pub(crate) revoked_bindings: Vec<RevokedBinding>,
@@ -111,6 +119,7 @@ impl Default for Stored {
             shortcut_enabled: true,
             profiles: vec![],
             peer_binding: None,
+            cached_peer_input: None,
             sharing: SharingSettings::default(),
             sharing_revisions: SharingRevisions::default(),
             revoked_bindings: vec![],
@@ -141,6 +150,36 @@ impl Store {
     pub fn save(&self) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(&self.value).context("无法序列化配置")?;
         atomic_write(&self.directory.join("settings.json"), &bytes)
+    }
+
+    /// For display only; never use this snapshot to decide whether a peer is online or ready.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn cached_peer_input(&self, binding: &PeerBinding) -> Option<&PeerInput> {
+        self.value
+            .cached_peer_input
+            .as_ref()
+            .filter(|cached| cached.binding.same_pairing(binding))
+            .map(|cached| &cached.input)
+    }
+
+    /// Called only after verifying the signature and consuming a fresh heartbeat challenge.
+    pub(crate) fn cache_verified_peer_input(&mut self, binding: &PeerBinding, input: PeerInput) -> Result<()> {
+        if !self.value.peer_binding.as_ref().is_some_and(|current| current.same_pairing(binding))
+            || self.value.cached_peer_input.as_ref().is_some_and(|cached| {
+                cached.binding.same_pairing(binding) && cached.input == input
+            })
+        {
+            return Ok(());
+        }
+        let previous = self.value.cached_peer_input.replace(CachedPeerInput {
+            binding: binding.clone(),
+            input,
+        });
+        if let Err(error) = self.save() {
+            self.value.cached_peer_input = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(crate) fn set_sharing(&mut self, setting: SharingSetting, enabled: bool, device: uuid::Uuid) -> Result<()> {
@@ -187,6 +226,7 @@ impl Store {
         let previous = self.value.clone();
         if was_active {
             self.value.peer_binding = None;
+            self.value.cached_peer_input = None;
             self.value.sharing_revisions = SharingRevisions::default();
         }
         self.value.revoked_bindings.push(RevokedBinding {
@@ -248,7 +288,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lan::LanDevice;
+    use crate::{ddc::InputProtocol, lan::{LanDevice, Port}};
     use uuid::Uuid;
 
     struct TestStore(PathBuf);
@@ -278,6 +318,49 @@ mod tests {
         });
         binding.pairing_id = Some(session);
         binding
+    }
+
+    #[test]
+    fn peer_input_survives_reload_and_an_explicit_clear_replaces_it() {
+        let disk = TestStore::new();
+        let mut store = disk.load();
+        let peer = binding(Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(store.cached_peer_input(&peer), None);
+        store.value.peer_binding = Some(peer.clone());
+        let configured = PeerInput { port: Some(Port {
+            protocol: InputProtocol::Standard,
+            value: 17,
+            label: Some("Console".into()),
+        }) };
+        store.cache_verified_peer_input(&peer, configured.clone()).unwrap();
+
+        let mut reloaded = disk.load();
+        assert_eq!(reloaded.cached_peer_input(&peer), Some(&configured));
+        let cleared = PeerInput { port: None };
+        reloaded.cache_verified_peer_input(&peer, cleared.clone()).unwrap();
+        assert_eq!(disk.load().cached_peer_input(&peer), Some(&cleared));
+    }
+
+    #[test]
+    fn peer_input_is_invalidated_on_unbind_and_not_reused_on_repairing() {
+        let disk = TestStore::new();
+        let mut store = disk.load();
+        let peer = binding(Uuid::new_v4(), Uuid::new_v4());
+        let repaired = binding(peer.peer.id, Uuid::new_v4());
+        let mut other_key = peer.clone();
+        other_key.peer.public_key = "b".repeat(64);
+        store.value.peer_binding = Some(peer.clone());
+        let input = PeerInput { port: None };
+        store.cache_verified_peer_input(&peer, input.clone()).unwrap();
+        assert_eq!(store.cached_peer_input(&repaired), None);
+        assert_eq!(store.cached_peer_input(&other_key), None);
+        store.save_revocation(peer.clone(), true).unwrap();
+        assert_eq!(disk.load().cached_peer_input(&peer), None);
+
+        store.value.peer_binding = Some(repaired.clone());
+        store.save().unwrap();
+        store.cache_verified_peer_input(&peer, input).unwrap();
+        assert_eq!(disk.load().cached_peer_input(&repaired), None);
     }
 
     #[test]

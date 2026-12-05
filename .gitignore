@@ -10,3 +10,11 @@
 /src-tauri/resources/deskflow/
 /src-tauri/resources/permission-flow/
 /native/permission-flow/.build/
+
+# Machine-specific settings and Apple signing material
+/.env
+/.env.*
+!/.env.example
+*.p12
+*.pfx
+*.p8

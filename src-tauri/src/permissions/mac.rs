@@ -3,8 +3,10 @@ use block2::{Block, RcBlock};
 use std::ffi::{c_char, c_void};
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+use tauri::Emitter;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
@@ -19,10 +21,13 @@ extern "C" {
 
 extern "C" {
     fn screenswitch_show_permission_guide(
+        session: u64,
         input_monitoring: bool,
         app_path: *const c_char,
         locale: *const c_char,
     );
+    fn screenswitch_permission_guide_is_open(session: u64) -> bool;
+    fn screenswitch_finish_permission_guide(session: u64) -> u8;
 }
 
 pub(super) async fn guide(
@@ -35,13 +40,73 @@ pub(super) async fn guide(
     let bundle = super::mac_app_bundle(state, permission).await?;
     let path = CString::new(bundle.as_os_str().as_bytes())?;
     let locale = CString::new(if locale == "zh-CN" { "zh-Hans" } else { "en" })?;
+    static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+    let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
     let monitoring = matches!(permission, Permission::InputMonitoring);
-    remember_reopen(&window, permission);
-    window.run_on_main_thread(move || unsafe {
+    let guide_window = window.clone();
+    window.run_on_main_thread(move || {
+        remember_reopen(&guide_window, permission);
         // The Swift bridge copies both strings before this closure returns.
-        screenswitch_show_permission_guide(monitoring, path.as_ptr(), locale.as_ptr());
+        unsafe {
+            screenswitch_show_permission_guide(session, monitoring, path.as_ptr(), locale.as_ptr());
+        }
+        tauri::async_runtime::spawn(watch_guide(guide_window, session, permission));
     })?;
     Ok(())
+}
+
+async fn watch_guide(window: WebviewWindow, session: u64, permission: Permission) {
+    loop {
+        // Don't rely on the WebView's visibility/timer while Settings is in
+        // front, or treat a successful drop as proof that TCC access works.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let (reply, open) = tokio::sync::oneshot::channel();
+        if window
+            .run_on_main_thread(move || {
+                let _ = reply.send(unsafe { screenswitch_permission_guide_is_open(session) });
+            })
+            .is_err()
+            || !open.await.unwrap_or(false)
+        {
+            return;
+        }
+        let granted = match permission {
+            Permission::DeskflowAccessibility => {
+                deskflow(window.state::<AppState>().inner()).await == Status::Granted
+            }
+            Permission::ClipboardAccessibility => clipboard_capabilities().0,
+            Permission::InputMonitoring => clipboard_capabilities().1,
+            _ => return,
+        };
+        if granted {
+            let completion_window = window.clone();
+            let _ = window.run_on_main_thread(move || {
+                // Revalidate after the async probe in case the user closed
+                // this guide or opened a different one in the meantime.
+                let result = unsafe { screenswitch_finish_permission_guide(session) };
+                if result == 0 {
+                    return;
+                }
+                if relaunches_screenswitch(permission) {
+                    if let Ok(directory) = completion_window.path().app_data_dir() {
+                        let _ = take_permission_resume(&directory);
+                    }
+                }
+                if result == 2
+                    && completion_window.is_visible().unwrap_or(false)
+                    && !completion_window.is_minimized().unwrap_or(true)
+                {
+                    let _ = completion_window.set_focus();
+                }
+                let _ = completion_window.emit_to(
+                    completion_window.label(),
+                    "permission-guide-completed",
+                    (),
+                );
+            });
+            return;
+        }
+    }
 }
 
 // Local Network privacy controls first appeared in macOS 15. If the

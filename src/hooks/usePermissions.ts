@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { api } from "../services/api";
 import type { PermissionCheck } from "../types";
 
@@ -57,10 +58,12 @@ export function usePermissions(input?: boolean, clipboard?: boolean, diagnostics
 
     const onReturn = () => { void refresh(); };
     requestRefresh.current = refresh;
+    const completed = listen("permission-guide-completed", onReturn, { target: "main" }).catch(() => undefined);
     window.addEventListener("focus", onReturn);
     document.addEventListener("visibilitychange", onReturn);
     return () => {
       active = false;
+      void completed.then((off) => off?.()).catch(() => undefined);
       window.clearTimeout(timer);
       window.removeEventListener("focus", onReturn);
       document.removeEventListener("visibilitychange", onReturn);

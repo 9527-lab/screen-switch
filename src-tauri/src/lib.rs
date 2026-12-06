@@ -9,6 +9,7 @@ mod lan;
 mod model;
 mod peer_services;
 mod permissions;
+mod physical_input;
 mod platform;
 mod sharing;
 mod shortcut;

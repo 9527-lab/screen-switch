@@ -2,17 +2,18 @@
 //! Only the initiating app writes DDC. Deskflow separately authenticates both
 //! endpoints using the certificate fingerprints carried in these signed frames.
 use crate::{
-    commands::{AppState, DesiredInputSession, Side},
+    commands::{record_switch, AppState, DesiredInputSession, Side},
     device::DeviceIdentity,
     lan::{InputAlert, Lan, PeerBinding, Port},
     sharing::{host_for_target, EngineHealth, EngineRole, Offer, RouteFailure},
+    store::SwitchRecord,
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     net::{Ipv4Addr, SocketAddr},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
 use tokio::{
@@ -207,11 +208,6 @@ pub(crate) async fn negotiate_with_retry(
 ) -> Result<()> {
     let mut last_error = None;
     for attempt in 1..=MAX_NEGOTIATE_ATTEMPTS {
-        let attempt_transition = if attempt == 1 {
-            transition
-        } else {
-            Uuid::new_v4()
-        };
         let peer_addr = state.lan.peer_address(&binding).unwrap_or(address);
         let result = async {
             let control = Control::prepare(
@@ -219,7 +215,7 @@ pub(crate) async fn negotiate_with_retry(
                 state,
                 binding.clone(),
                 peer_addr,
-                attempt_transition,
+                transition,
                 target,
                 own_port.clone(),
                 expected_port.clone(),
@@ -243,7 +239,10 @@ pub(crate) async fn negotiate_with_retry(
             Err(error) => {
                 state.sharing.stop().await;
                 crate::shortcut::set_host_yielded(app, state, false).await;
-                if error.downcast_ref::<RouteFailure>() == Some(&RouteFailure::MacAccessibility) {
+                if matches!(
+                    error.downcast_ref::<RouteFailure>(),
+                    Some(RouteFailure::MacAccessibility | RouteFailure::SessionSuperseded)
+                ) {
                     return Err(error);
                 }
                 tracing::warn!(
@@ -502,21 +501,50 @@ async fn serve(
             anyhow::anyhow!("invalid target or sources changed").context(Stage::PairingState)
         );
     }
-    let own = local_offer(state).await.context(Stage::LocalOffer)?;
-    let peer = binding.peer.id;
-    let local_host = host_for_target(&own, &offer, target == local)
-        .map_err(anyhow::Error::msg)
-        .context(Stage::RoleAgreement)?;
-    let host = if local_host { local } else { peer };
-    let saved_binding = binding.clone();
-    let saved_local_port = local_port.clone();
-    let saved_peer_port = own_port.clone();
     let mut control = Control {
         stream,
         transition,
         binding,
         nonce,
     };
+    let side = if target == local {
+        Side::Local
+    } else {
+        Side::Peer
+    };
+    let expected = SwitchRecord { side, transition };
+    let already_applied = {
+        let targets = state.targets.lock().await;
+        let matches = targets.record == Some(expected);
+        if (matches && targets.route_released) || crate::system_wake::system_asleep() {
+            let _ = control
+                .send(&state.lan, Message::Failed(RouteFailure::SessionSuperseded))
+                .await;
+            return Err(anyhow::anyhow!("input route released").context(Stage::PairingState));
+        }
+        matches
+    };
+    if !already_applied {
+        if !state.wake_sync.has_peer(transition, Instant::now()) {
+            let _ = control
+                .send(&state.lan, Message::Failed(RouteFailure::SessionSuperseded))
+                .await;
+            return Err(anyhow::anyhow!("no matching display handoff").context(Stage::PairingState));
+        }
+        // A signed Prepare is sent only after a successful DDC write. It can
+        // arrive before the UDP Applied, so settle the same reserved switch.
+        state.wake_sync.cancel_peer(transition);
+        record_switch(app, state, transition, side).await;
+    }
+    let own = local_offer(state).await.context(Stage::LocalOffer)?;
+    let peer = control.binding.peer.id;
+    let local_host = host_for_target(&own, &offer, target == local)
+        .map_err(anyhow::Error::msg)
+        .context(Stage::RoleAgreement)?;
+    let host = if local_host { local } else { peer };
+    let saved_binding = control.binding.clone();
+    let saved_local_port = local_port.clone();
+    let saved_peer_port = own_port.clone();
     tracing::info!(target: "screenswitch", event = "input_prepare_verified", %transition, host = local_host);
     let result: Result<()> = async {
         #[cfg(windows)]
@@ -563,6 +591,7 @@ async fn serve(
         tracing::info!(target: "screenswitch", event = "input_switch_committed", %transition);
         if local_host {
             state.targets.lock().await.desired_input = Some(DesiredInputSession {
+                transition,
                 binding: saved_binding.clone(),
                 peer_address: address,
                 target_id: target,
@@ -579,9 +608,15 @@ async fn serve(
         tracing::warn!(target: "screenswitch", event = "input_switch_aborted", %transition,
             stage = ?failure_stage(error));
         let alert = match error.downcast_ref::<RouteFailure>() {
+            Some(&RouteFailure::MacAccessibility) => {
+                let _ = control
+                    .send(&state.lan, Message::Failed(RouteFailure::MacAccessibility))
+                    .await;
+                InputAlert::MacPermission
+            }
             Some(&reason) => {
                 let _ = control.send(&state.lan, Message::Failed(reason)).await;
-                InputAlert::MacPermission
+                InputAlert::Failed
             }
             None => InputAlert::Failed,
         };
@@ -592,7 +627,7 @@ async fn serve(
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(2400)).await;
                 let state = app.state::<AppState>();
-                let still_local = state.targets.lock().await.paired == Some(Side::Local);
+                let still_local = state.targets.lock().await.record == Some(expected);
                 if still_local && state.sharing.health().await != EngineHealth::Healthy {
                     crate::commands::show_input_alert_overlay(&app, &state, alert).await;
                 }

@@ -88,14 +88,16 @@ export interface InputAlertOverlayEvent {
   alert: InputAlertKind;
 }
 
-export interface SwitchOverlayEvent {
-  id: string;
-  phase: "preview" | "applied";
-  side: Side;
-  left: Side;
-  local: OverlaySource;
-  peer: OverlaySource;
-}
+export type SwitchOverlayEvent =
+  | { id: string; phase: "waiting" | "waking"; device: string }
+  | {
+      id: string;
+      phase: "preview" | "applied";
+      side: Side;
+      left: Side;
+      local: OverlaySource;
+      peer: OverlaySource;
+    };
 
 export interface Profile {
   identity: string;

@@ -41,22 +41,23 @@ docs/                    开发、架构、发布文档
 
 ## 3. 后端模块
 
-| 模块                                      | 职责                                                                                    |
-| ----------------------------------------- | --------------------------------------------------------------------------------------- |
-| `desktop.rs`                              | 应用入口：插件、窗口、托盘、后台守护任务的启动与单实例处理                              |
-| `commands.rs`                             | Tauri 命令与切换编排（`toggle_side` / `apply_side_locked`）、睡眠唤醒处理、键鼠共享守护 |
-| `store.rs`、`model.rs`                    | 持久化设置（JSON）与配置模型                                                            |
-| `ddc.rs`、`platform.rs`                   | DDC 输入源模型；调用各平台 DDC 辅助程序                                                 |
-| `lan.rs`、`lan/pairing.rs`、`lan/link.rs` | 局域网发现、双向确认配对、签名心跳与切换通知（`Phase`）                                 |
-| `device.rs`                               | 设备身份：持久 UUID + Ed25519 签名密钥                                                  |
-| `input_control.rs`                        | 单次切换的认证控制连接，协商 Deskflow 角色和证书指纹                                    |
-| `sharing.rs`                              | Deskflow 会话：解包运行时、生成配置、启动/监控/重启引擎、路由信箱                       |
-| `peer_services.rs`、`peer_services/*`     | Noise 加密数据通道：剪贴板文本/图片、按需文件传输、原生粘贴、诊断导出                   |
-| `permissions.rs`、`permissions/*`         | 辅助功能、输入监控、本地网络、防火墙检查与用户主动授权                                  |
-| `shortcut.rs`                             | 全局快捷键注册；Deskflow 作为 Host 时让出快捷键                                         |
-| `display_wake.rs`、`system_wake.rs`       | 唤醒显示器；监听系统休眠/唤醒和显示器熄屏/亮屏                                          |
-| `diagnostics.rs`                          | 用户主动开启的 JSONL 诊断日志（有大小上限，不记录剪贴板内容）                           |
-| `tray/`                                   | 托盘菜单与 macOS 菜单栏面板                                                             |
+| 模块                                         | 职责                                                                                    |
+| -------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `desktop.rs`                                 | 应用入口：插件、窗口、托盘、后台守护任务的启动与单实例处理                              |
+| `commands.rs`                                | Tauri 命令与切换编排（`toggle_side` / `apply_side_locked`）、睡眠唤醒处理、键鼠共享守护 |
+| `store.rs`、`model.rs`                       | 持久化设置（JSON）与配置模型                                                            |
+| `ddc.rs`、`platform.rs`                      | DDC 输入源模型；调用各平台 DDC 辅助程序                                                 |
+| `lan.rs`、`lan/pairing.rs`、`lan/link.rs`    | 局域网发现、双向确认配对、签名心跳与切换通知（`Phase`）                                 |
+| `device.rs`                                  | 设备身份：持久 UUID + Ed25519 签名密钥                                                  |
+| `input_control.rs`                           | 单次切换的认证控制连接，协商 Deskflow 角色和证书指纹                                    |
+| `sharing.rs`                                 | Deskflow 会话：解包运行时、生成配置、启动/监控/重启引擎、路由信箱                       |
+| `peer_services.rs`、`peer_services/*`        | Noise 加密数据通道：剪贴板文本/图片、按需文件传输、原生粘贴、诊断导出                   |
+| `permissions.rs`、`permissions/*`            | 辅助功能、输入监控、本地网络、防火墙检查与用户主动授权                                  |
+| `shortcut.rs`                                | 全局快捷键注册；Deskflow 作为 Host 时让出快捷键                                         |
+| `display_wake.rs`、`system_wake.rs`          | 请求恢复显示输出；区分系统休眠/唤醒和显示输出熄屏/亮屏                                  |
+| `physical_input.rs`、`commands/wake_sync.rs` | 采集本机键鼠活动时间；协调一次性唤醒同步与主动切换                                      |
+| `diagnostics.rs`                             | 用户主动开启的 JSONL 诊断日志（有大小上限，不记录剪贴板内容）                           |
+| `tray/`                                      | 托盘菜单与 macOS 菜单栏面板                                                             |
 
 ## 4. 关键流程
 
@@ -72,32 +73,42 @@ sequenceDiagram
   participant B as 对端
   participant M as 显示器
   A->>B: Probe（签名）
-  B-->>A: Ready（端口、是否共享键鼠、防火墙状态）
-  A->>B: Wake（唤醒目标电脑的显示输出）
-  B-->>A: WakeReady
+  B-->>A: Ready（端口、共享、防火墙、显示输出休眠状态）
+  opt 对端报告显示输出休眠
+    Note over A: 显示「正在唤醒显示器…」
+  end
+  A->>B: Wake（请求恢复对端的显示输出）
+  B-->>A: WakeReady（系统接受请求）
   A->>B: Preview（两端显示切屏动画）
   A->>M: DDC 写入目标输入源
   A->>B: Applied（失败则 Cancel）
   A->>B: 控制连接：协商 Deskflow Host/Receiver
-  Note over A,B: 画面所在端作为 Receiver，键鼠所在端作为 Host
+  Note over A,B: 画面所在端作为 Receiver，另一端作为 Host
 ```
 
-- 只有用户在本机触发的切换才会写 DDC；对端只响应签名通知。
-- 切回本机（`Side::Local`）在对端离线时也能通过本地 DDC 完成。
+- 发起端写入 DDC 成功后保存 `lastSwitch`（本机视角的 `Side` 与切换 ID）。对端收到本次已受理切换的签名 `Applied` 后保存相反的 `Side`；若共享控制连接先收到签名 `Prepare`，也可以确认同一次写入。键鼠会话和显示切换是两回事：仅切画面也会保存记录，释放会话不清除记录。
+- `Ready` 的休眠状态来自对端操作系统的显示电源通知，不使用 DDC，也不代表整机休眠。收不到签名 `Ready` 时，切向对端会显示「等待对端响应…」并短暂重试，仍无回应则不写 DDC。程序不能区分整机休眠、应用未运行和网络故障，也不发送 Wake-on-LAN。切回本机不依赖对端在线。
+- `WakeReady` 表示操作系统接受了唤醒请求，不表示面板已经点亮；给显示输出留出稳定时间后才写入 DDC。只有主动切换和下述一次性唤醒同步的发起端可以写入 DDC。
+
+#### 启动与唤醒同步
+
+- 应用启动、系统唤醒后开启 30 秒的一次性窗口。正常显示熄屏后亮屏也可开启窗口；应用主动请求亮屏、正在为对端转发输入的 Host 普通亮屏不触发同步。同步要求窗口内的本机键鼠活动，也接受紧邻系统唤醒的触发输入。
+- macOS 使用 IOHIDManager（需要 ScreenSwitch 的输入监控权限），Windows 使用 Raw Input 的设备事件。只在内存保留最近一次活动时间，不保存、不发送按键值或鼠标数据。不把 Deskflow 注入的事件当作本机 HID 活动，也不扫描或推断键鼠接线。
+- 有本机活动的一端发出签名 `SyncProbe`；若两端同时竞争且仍能通信，主动切换优先于尚未写入的唤醒同步，同类请求按设备 ID 仲裁。同步发起端写入本机配置的输入源，即使上次记录已经是本机；成功后释放旧会话并用 `Synced` 通知受理该请求的对端。对端不在线时只能同步本机，不保证对端的记录同时更新。窗口消费或到期后，普通活动不再触发切屏。
 
 ### 4.3 键鼠共享
 
 - 角色由**切换目标**决定，与键鼠插在哪台电脑无关：画面所在的电脑运行 Deskflow **Receiver**（client），它自己的键鼠照常工作；另一台运行 **Host**（server），把它的键鼠转发过来（`sharing::host_for_target`）。二者用 TLS 和互相校验的证书指纹连接。
 - ScreenSwitch 通过私有“路由信箱”（`SCREENSWITCH_ROUTE_DIR/route`）让引擎把输入切到指定电脑，并等待 `route-result` 回执。
 - Host 端持有会话（`desired_input`），由 `supervise_input_sharing` 守护：断线后按退避重连，只要对端仍应答签名心跳（例如对端应用正在重启更新），失败只退避不放弃。
-- 会话只在以下情况释放：用户切换、对端发来 `Phase::Release`（休眠或熄屏）、本机休眠、关闭键鼠共享或解绑、对端心跳超时（15 秒），或连续重连失败超过 2 分钟。
+- 用户或唤醒同步切换、对端发来当前切换 ID 的 `Phase::Release`（休眠或熄屏）、本机休眠、关闭键鼠共享或解绑都会释放会话。连接也可因无障碍权限缺失、对端心跳超时（15 秒）或连续重连失败超过 2 分钟而终止。延迟到达的 `Release` 不会影响另一次切换的会话。
 - Host 端的 Deskflow 在钩子层拦截切换快捷键和 `Ctrl+Alt+Shift+F12`，任何时候都能把画面和键鼠收回本机。
 
 ### 4.4 DDC 只写不读
 
 显示器对输入源（VCP `0x60`）的读回值普遍不可信：有的型号一直返回固定值，有的返回与当前画面无关的输入源（实测 U27G4 显示 DP 1 时读回 18，即 HDMI 2）。因此：
 
-- 切换方向、键鼠会话的建立与释放、休眠唤醒处理**一律不读取** DDC 输入源，只依据两端签名确认过的切换记录（`SwitchTargets`）和明确事件。
+- 切换方向、键鼠会话的建立与释放、休眠唤醒处理**一律不读取** DDC 输入源，只依据应用记录的切换结果（`lastSwitch`）、签名通知和明确的系统事件。
 - 读回只用于设置页的协议探测（判断 `input` / `input-alt` 哪种命令有应答），不解释读回的数值。
 - 手动按显示器 OSD 切换输入源时程序无法感知，按切换快捷键即可让状态重新对齐。
 

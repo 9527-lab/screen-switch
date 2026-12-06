@@ -1,10 +1,10 @@
 //! Opt-in discovery, mutual pairing, and signed switch coordination. Only a
-//! local switch action can issue a DDC write. Pairing is independent of DDC.
+//! local manual switch or wake sync can issue a DDC write. Pairing is independent of DDC.
 mod link;
 mod pairing;
 
 use crate::{
-    commands::{self, AppState, Side},
+    commands::{self, AppState, Side, SwitchKind},
     ddc::{InputProtocol, InputStatus},
     device::DeviceIdentity,
     model::Config,
@@ -197,13 +197,18 @@ pub enum InputAlert {
 #[serde(rename_all = "lowercase")]
 pub enum Phase {
     Probe,
+    SyncProbe,
     Ready,
+    Busy,
+    // Ordered before Preview: the replay guard only accepts later phases.
+    Waking,
     Preview,
     Cancel,
     Applied,
     Wake,
     WakeReady,
     WakeFailed,
+    Synced,
     InputStatus,
     Release,
 }
@@ -223,6 +228,10 @@ pub struct Notice {
     pub(crate) deskflow_firewall: Option<crate::permissions::DeskflowFirewallIssue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_alert: Option<InputAlert>,
+    /// In a readiness reply: the responder's display is asleep, so the switch
+    /// has to wake it first.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub display_asleep: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -282,7 +291,8 @@ impl ReplayGuard {
                 .phases
                 .get(&notice.transition)
                 .is_some_and(|(_, phase)| {
-                    matches!(phase, Phase::Cancel | Phase::Applied) || notice.phase <= *phase
+                    matches!(phase, Phase::Cancel | Phase::Applied | Phase::Synced)
+                        || notice.phase <= *phase
                 })
             || (self.phases.len() >= 128 && !self.phases.contains_key(&notice.transition))
         {
@@ -646,6 +656,7 @@ impl Lan {
             share_input,
             deskflow_firewall,
             input_alert: None,
+            display_asleep: phase == Phase::Ready && crate::system_wake::display_asleep(),
         };
         let signature = self.identity.sign_hex(&notice.signed_bytes()?);
         Ok(packet_bytes(Packet::Notice { notice, signature })?)
@@ -659,6 +670,45 @@ impl Lan {
         share_input: bool,
     ) -> Option<(SocketAddr, Notice)> {
         let socket = broadcast_socket().await.ok()?;
+        let destinations = self.notice_destinations(binding).await;
+        self.await_ready(
+            &socket,
+            &destinations,
+            binding,
+            transition,
+            side,
+            share_input,
+        )
+        .await
+    }
+
+    pub(crate) async fn request_wake_sync(
+        &self,
+        binding: &PeerBinding,
+        transition: Uuid,
+    ) -> Option<(SocketAddr, bool)> {
+        let socket = broadcast_socket().await.ok()?;
+        let destinations = self.notice_destinations(binding).await;
+        let probe = self
+            .signed_notice(binding, transition, Phase::SyncProbe, Side::Local, None)
+            .ok()?;
+        self.exchange_notice(
+            &socket,
+            &destinations,
+            binding,
+            &probe,
+            ExpectedReply {
+                transition,
+                side: Side::Local,
+                phases: &[Phase::Ready, Phase::Busy],
+                timeout: READY_TIMEOUT,
+            },
+        )
+        .await
+        .map(|(addr, notice)| (addr, notice.phase == Phase::Ready))
+    }
+
+    async fn notice_destinations(&self, binding: &PeerBinding) -> Vec<SocketAddr> {
         let direct = self
             .discovery
             .lock()
@@ -682,15 +732,7 @@ impl Lan {
                 destinations.push(address);
             }
         }
-        self.await_ready(
-            &socket,
-            &destinations,
-            binding,
-            transition,
-            side,
-            share_input,
-        )
-        .await
+        destinations
     }
 
     async fn await_ready(
@@ -726,7 +768,7 @@ impl Lan {
             ExpectedReply {
                 transition,
                 side,
-                phases: &[Phase::Ready],
+                phases: &[Phase::Ready, Phase::Busy],
                 timeout,
             },
         )
@@ -891,6 +933,7 @@ impl Lan {
             share_input: false,
             deskflow_firewall: None,
             input_alert: Some(alert),
+            display_asleep: false,
         };
         let Ok(signed) = notice.signed_bytes() else {
             return false;
@@ -918,40 +961,17 @@ impl Lan {
         &self,
         binding: &PeerBinding,
         destination: SocketAddr,
-        sender_side: Side,
-    ) -> bool {
-        let notice = Notice {
-            from: self.device.id,
-            to: binding.peer.id,
-            transition: Uuid::new_v4(),
-            sent_ms: now_ms(),
-            phase: Phase::Release,
-            side: sender_side,
-            port: None,
-            share_input: false,
-            deskflow_firewall: None,
-            input_alert: None,
-        };
-        let Ok(signed) = notice.signed_bytes() else {
-            return false;
-        };
-        let signature = self.identity.sign_hex(&signed);
-        let Ok(bytes) = packet_bytes(Packet::Notice { notice, signature }) else {
-            return false;
-        };
-        let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await else {
-            return false;
-        };
-        if socket.send_to(&bytes, destination).await.is_err() {
-            return false;
-        }
-        tauri::async_runtime::spawn(async move {
-            for _ in 0..2 {
-                tokio::time::sleep(Duration::from_millis(75)).await;
-                let _ = socket.send_to(&bytes, destination).await;
-            }
-        });
-        true
+        transition: Uuid,
+    ) {
+        self.notify(
+            binding,
+            destination,
+            transition,
+            Phase::Release,
+            Side::Local,
+            None,
+        )
+        .await;
     }
 }
 
@@ -1374,6 +1394,23 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 match notice.phase {
                     // No DDC lock here: both machines may be waiting for a reply.
                     Phase::Probe => {
+                        if crate::system_wake::system_asleep() {
+                            continue;
+                        }
+                        if port.is_some()
+                            && !accept_claim(&state, &binding, &notice, SwitchKind::Manual)
+                        {
+                            if let Ok(reply) = lan.signed_notice(
+                                &binding,
+                                notice.transition,
+                                Phase::Busy,
+                                notice.side,
+                                None,
+                            ) {
+                                let _ = socket.send_to(&reply, address).await;
+                            }
+                            continue;
+                        }
                         tracing::info!(target: "screenswitch", event = "signed_probe_received", transition = %notice.transition, configured = port.is_some());
                         // Only check the firewall when both sides share input.
                         // On Side::Local the responder is the one that will
@@ -1402,6 +1439,22 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                             let _ = socket.send_to(&ready, address).await;
                         }
                     }
+                    Phase::SyncProbe if notice.side == Side::Local => {
+                        if crate::system_wake::system_asleep() {
+                            continue;
+                        }
+                        let phase = if accept_claim(&state, &binding, &notice, SwitchKind::Wake) {
+                            Phase::Ready
+                        } else {
+                            Phase::Busy
+                        };
+                        if let Ok(reply) =
+                            lan.signed_notice(&binding, notice.transition, phase, Side::Local, None)
+                        {
+                            let _ = socket.send_to(&reply, address).await;
+                        }
+                    }
+                    Phase::SyncProbe => {}
                     Phase::Wake if notice.side == Side::Peer => {
                         let app = app.clone();
                         let socket = socket.clone();
@@ -1442,10 +1495,16 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         });
                     }
                     // Replies go to the requesting socket instead.
-                    Phase::Ready | Phase::Wake | Phase::WakeReady | Phase::WakeFailed => {}
-                    Phase::Preview
+                    Phase::Ready
+                    | Phase::Wake
+                    | Phase::WakeReady
+                    | Phase::WakeFailed
+                    | Phase::Busy => {}
+                    Phase::Waking
+                    | Phase::Preview
                     | Phase::Cancel
                     | Phase::Applied
+                    | Phase::Synced
                     | Phase::InputStatus
                     | Phase::Release => {
                         let app = app.clone();
@@ -1463,6 +1522,22 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
             }
         }
     }
+}
+
+fn accept_claim(
+    state: &AppState,
+    binding: &PeerBinding,
+    notice: &Notice,
+    kind: SwitchKind,
+) -> bool {
+    let now = Instant::now().into_std();
+    let id = notice.transition;
+    if !state.wake_sync.has_peer(id, now) && !state.lan.accept_ui_notice(notice) {
+        return false;
+    }
+    state
+        .wake_sync
+        .reserve_peer(id, now, kind, binding.peer.id < state.lan.local().id)
 }
 
 #[cfg(test)]
@@ -1695,6 +1770,11 @@ mod tests {
         assert!(notice
             .verify(b.local().id, &wrong_key, &signature, now)
             .is_err());
+        let mut sleep_status_tampered = notice.clone();
+        sleep_status_tampered.display_asleep = !notice.display_asleep;
+        assert!(sleep_status_tampered
+            .verify(b.local().id, &b_binding, &signature, now)
+            .is_err());
         let mut tampered = notice;
         tampered.port = Some(Port {
             protocol: InputProtocol::Standard,
@@ -1719,6 +1799,7 @@ mod tests {
             share_input: false,
             deskflow_firewall: None,
             input_alert: None,
+            display_asleep: false,
             side: Side::Local,
             port: None,
         };
@@ -1734,8 +1815,21 @@ mod tests {
             phase: Phase::Applied,
             ..next.clone()
         };
+        let waking = Notice {
+            phase: Phase::Waking,
+            ..preview.clone()
+        };
+        let cancel_next = Notice {
+            phase: Phase::Cancel,
+            ..next.clone()
+        };
+        let mut cancelled = ReplayGuard::default();
+        assert!(cancelled.accept(&cancel_next, now));
+        assert!(!cancelled.accept(&applied_next, now));
         let mut guard = ReplayGuard::default();
+        assert!(guard.accept(&waking, now));
         assert!(guard.accept(&preview, now));
+        assert!(!guard.accept(&waking, now));
         assert!(!guard.accept(&preview, now));
         assert!(guard.accept(&applied, now));
         assert!(guard.accept(&next, now)); // another switch in the same millisecond

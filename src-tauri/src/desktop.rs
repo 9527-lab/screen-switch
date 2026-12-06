@@ -92,20 +92,23 @@ pub fn run() {
             let listen_for_peers = store.value.peer_binding.is_some()
                 || !store.value.revoked_bindings.is_empty();
             let locale = store.value.locale.clone();
+            let last_switch = store.value.last_switch;
             let store = Arc::new(Mutex::new(store));
 
             let state = AppState {
                 platform,
                 store,
                 lan,
-                targets: Mutex::default(),
+                targets: Mutex::new(commands::SwitchTargets { record: last_switch, ..Default::default() }),
                 ddc_access: Mutex::new(()),
                 sharing: crate::sharing::Sharing::new(data_dir.join("input-engine"), resource.join("deskflow")),
                 overlay_transition: Mutex::new(None),
+                wake_sync: Default::default(),
                 clipboard: Default::default(),
                 shortcut: Mutex::default(),
             };
             app.manage(state);
+            commands::start_wake_sync(app.handle());
             crate::system_wake::start(app.handle());
             #[cfg(target_os = "macos")]
             if !autostart {

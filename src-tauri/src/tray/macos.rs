@@ -173,7 +173,7 @@ pub(crate) async fn tray_snapshot(
             }),
         )
     };
-    let last_target = state.targets.lock().await.paired;
+    let last_target = state.targets.lock().await.side();
     Ok(Snapshot {
         display_name,
         local_name: state.lan.local().name.clone(),

@@ -6,9 +6,9 @@
 //! sleep/display-off and reconciling on wake guarantees local hardware never
 //! remains trapped forwarding to an invisible screen.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 const EVENT_DEDUPE: Duration = Duration::from_millis(1500);
 const SELF_WAKE_GUARD: Duration = Duration::from_secs(4);
@@ -21,39 +21,103 @@ enum PowerKind {
     DisplayWake,
 }
 
-static LAST_EVENT: OnceLock<Mutex<Option<(PowerKind, Instant)>>> = OnceLock::new();
+struct PowerStatus {
+    last_event: Option<(PowerKind, Instant)>,
+    system_slept: Option<Instant>,
+    display_slept: Option<Instant>,
+    last_resume: Option<Instant>,
+}
+
+static POWER: Mutex<PowerStatus> = Mutex::new(PowerStatus {
+    last_event: None,
+    system_slept: None,
+    display_slept: None,
+    last_resume: None,
+});
+
+/// Whether this computer's display output is currently asleep, as last
+/// reported by the OS power notifications.
+pub(crate) fn display_asleep() -> bool {
+    POWER.lock().unwrap().display_slept.is_some()
+}
+
+pub(crate) fn mark_display_awake() {
+    let mut status = POWER.lock().unwrap();
+    if status.system_slept.is_none() {
+        status.display_slept = None;
+    }
+}
+
+pub(crate) fn system_asleep() -> bool {
+    POWER.lock().unwrap().system_slept.is_some()
+}
 
 fn dispatch(app: &AppHandle, kind: PowerKind, source: &'static str) {
-    if matches!(kind, PowerKind::DisplayWake)
-        && crate::display_wake::is_recent_self_wake(SELF_WAKE_GUARD)
-    {
-        return;
-    }
+    let state = app.state::<crate::commands::AppState>();
+    let mut status = POWER.lock().unwrap();
     let now = Instant::now();
-    let slot = LAST_EVENT.get_or_init(|| Mutex::new(None));
-    let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
-    if guard.is_some_and(|(prev_kind, prev_at)| {
+    if status.last_event.is_some_and(|(prev_kind, prev_at)| {
         prev_kind == kind && now.duration_since(prev_at) < EVENT_DEDUPE
     }) {
         return;
     }
-    *guard = Some((kind, now));
-    drop(guard);
+    status.last_event = Some((kind, now));
+    let display_sleep_at = match kind {
+        PowerKind::SystemSleep => {
+            status.system_slept = Some(now);
+            status.display_slept = Some(now);
+            state.wake_sync.invalidate(now);
+            None
+        }
+        PowerKind::SystemWake => {
+            if status.system_slept.is_none()
+                && status.last_resume.is_some_and(|at| now - at < EVENT_DEDUPE)
+            {
+                return;
+            }
+            let floor = status
+                .system_slept
+                .take()
+                .or_else(|| now.checked_sub(EVENT_DEDUPE));
+            status.last_resume = Some(now);
+            state.wake_sync.resume(now, floor.unwrap_or(now));
+            None
+        }
+        PowerKind::DisplaySleep => {
+            status.display_slept = Some(now);
+            None
+        }
+        PowerKind::DisplayWake => {
+            let Some(slept_at) = status.display_slept.take() else {
+                return;
+            };
+            if status.system_slept.is_some()
+                || status.last_resume.is_some_and(|at| at >= slept_at)
+                || crate::display_wake::is_recent_self_wake(SELF_WAKE_GUARD)
+            {
+                return;
+            }
+            Some(slept_at)
+        }
+    };
+    drop(status);
 
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         match kind {
             PowerKind::SystemSleep => {
-                crate::commands::handle_system_sleep(&app, source).await;
+                crate::commands::handle_system_sleep(&app, source, now).await;
             }
             PowerKind::SystemWake => {
                 crate::commands::reset_route_after_wake(&app, source, now).await;
             }
             PowerKind::DisplaySleep => {
-                crate::commands::handle_display_sleep(&app, source).await;
+                crate::commands::handle_display_sleep(&app, source, now).await;
             }
             PowerKind::DisplayWake => {
-                crate::commands::handle_display_wake(&app, source, now).await;
+                if let Some(slept_at) = display_sleep_at {
+                    crate::commands::handle_display_wake(&app, source, now, slept_at).await;
+                }
             }
         }
     });
@@ -172,13 +236,13 @@ mod platform {
                     PBT_POWERSETTINGCHANGE if lparam != 0 => {
                         let setting = unsafe { &*(lparam as *const POWERBROADCAST_SETTING) };
                         if same_guid(&setting.PowerSetting, &GUID_CONSOLE_DISPLAY_STATE)
-                            && setting.DataLength >= 1
+                            && setting.DataLength >= 4
                         {
                             match setting.Data[0] {
                                 0 => {
                                     dispatch(app, PowerKind::DisplaySleep, "windows_display_off");
                                 }
-                                1 => {
+                                1 | 2 => {
                                     dispatch(app, PowerKind::DisplayWake, "windows_display_on");
                                 }
                                 _ => {}

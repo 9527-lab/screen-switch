@@ -58,6 +58,12 @@ After pairing, both computers are visible at a glance.
 
 <img src="assets/readme/en/lan-overview.webp" width="100%" alt="ScreenSwitch after pairing: DP 1 selected as the local input, with a green link and online indicator for the bound Windows PC">
 
+## Startup and wake
+
+- **The display follows your input on wake:** After pairing and setting up both inputs, move the mouse or press a key within 30 seconds of ScreenSwitch starting or the system waking. The computer that receives local keyboard or mouse activity tries to switch the monitor to its own input once. If you move a Bluetooth device or USB switch to the other computer, what matters is which system receives the input, not its previous sharing role. On macOS, grant ScreenSwitch **Input Monitoring** under **Permissions & Security**.
+- **No following during normal use:** This sync ends the existing keyboard and mouse sharing session. After that, switch using the shortcut or by selecting a device. Ordinary activity and input forwarded by Deskflow do not cause a switch. The shortcut uses the saved switch record, not the input reported by the monitor.
+- **Switching to a sleeping device:** If the other computer replies and its OS reports that the display output is asleep, ScreenSwitch shows “Waking display…” before the switch animation. If the other computer does not reply, ScreenSwitch shows “Waiting for the other computer…” and briefly retries so you can wake it manually. If there is still no reply, the monitor stays on its current input. This feature does not wake a fully sleeping computer over the network.
+
 ## Device sharing
 
 <img src="assets/readme/en/sharing.webp" width="100%" alt="Device sharing settings: keyboard and mouse sharing, reverse mouse wheel on macOS and clipboard sharing enabled, with file transfer guidance and diagnostics off">

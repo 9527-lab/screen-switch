@@ -1,4 +1,5 @@
 use crate::{
+    commands::Side,
     ddc::Profile,
     lan::{PeerBinding, PeerInput, RevokedBinding},
     model::Config,
@@ -9,6 +10,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -96,6 +98,12 @@ struct CachedPeerInput {
     input: PeerInput,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SwitchRecord {
+    pub(crate) side: Side,
+    pub(crate) transition: Uuid,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Stored {
@@ -107,6 +115,8 @@ pub struct Stored {
     pub reverse_mouse_scroll: bool,
     pub profiles: Vec<Profile>,
     pub peer_binding: Option<PeerBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_switch: Option<SwitchRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cached_peer_input: Option<CachedPeerInput>,
     pub sharing: SharingSettings,
@@ -131,6 +141,7 @@ impl Default for Stored {
             reverse_mouse_scroll: true,
             profiles: vec![],
             peer_binding: None,
+            last_switch: None,
             cached_peer_input: None,
             sharing: SharingSettings::default(),
             sharing_revisions: SharingRevisions::default(),
@@ -289,6 +300,7 @@ impl Store {
         let previous = self.value.clone();
         if was_active {
             self.value.peer_binding = None;
+            self.value.last_switch = None;
             self.value.cached_peer_input = None;
             self.value.sharing_revisions = SharingRevisions::default();
         }
@@ -403,6 +415,26 @@ mod tests {
         store.value.sharing.input = true;
         store.set_reverse_mouse_scroll(false).unwrap();
         assert!(!disk.load().value.reverse_mouse_scroll);
+    }
+
+    #[test]
+    fn switch_record_is_optional_and_scoped_to_the_pairing() {
+        let old: Stored = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.last_switch, None);
+        let disk = TestStore::new();
+        let mut store = disk.load();
+        let peer = binding(Uuid::new_v4(), Uuid::new_v4());
+        let record = SwitchRecord {
+            side: Side::Peer,
+            transition: Uuid::new_v4(),
+        };
+        store.value.peer_binding = Some(peer.clone());
+        store.value.last_switch = Some(record);
+        store.save().unwrap();
+        let mut store = disk.load();
+        assert_eq!(store.value.last_switch, Some(record));
+        store.save_revocation(peer, true).unwrap();
+        assert_eq!(disk.load().value.last_switch, None);
     }
 
     #[test]

@@ -10,7 +10,8 @@
 2. 改动 `#[cfg(windows)]` 代码时，需在 Windows 上编译验证（或在 macOS 上做 `x86_64-pc-windows-msvc` 交叉 `cargo check`）；无法验证时在汇报中明确说明。
 3. 在 macOS 交付机上执行 `pnpm pack:mac:universal`。引擎相关文件（`scripts/engine/**`、`scripts/lib/download.mjs`、`native/deskflow/**`）有变化，或 `src-tauri/resources/deskflow/` 缺失时，先执行 `pnpm prepare:engine:universal`；否则复用已准备的资源。
 4. 验证交付包 `src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app`：存在、`lipo -archs` 同时包含 `arm64` 和 `x86_64`、`codesign --verify --deep --strict` 通过。在独立 worktree 构建时，刷新用于测试的那个检出中的同一路径。构建失败或产物过期必须明确汇报。
-5. 本地构建不代表提交、推送或发布。只有用户明确要求时才 commit / push / release；发布只能用 `pnpm release`，流程见 [docs/RELEASING.md](docs/RELEASING.md)。
+5. 涉及休眠、唤醒或硬件键鼠识别时，按 [开发指南](docs/DEVELOPMENT.md#双机验证休眠与唤醒) 做双机验证；无法实测时在汇报中注明。
+6. 本地构建不代表提交、推送或发布。只有用户明确要求时才 commit / push / release；发布只能用 `pnpm release`，流程见 [docs/RELEASING.md](docs/RELEASING.md)。
 
 ## 2. 目录与命名
 

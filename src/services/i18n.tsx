@@ -110,9 +110,11 @@ const zhCN: Record<string, string> = {
   switchMissingBoth:
     "未切换：两台电脑都尚未设置信号源。请在两端分别保存本机的显示器和输入端口，无需重新绑定。",
   switchOffline:
-    "未切换：绑定设备未响应。请确认两端都在同一局域网，并运行支持此功能的新版 ScreenSwitch。",
+    "未切换：绑定设备未响应。如果对端已休眠，请先唤醒；否则请确认两端在同一局域网并运行相同版本的 ScreenSwitch。",
   switchOfflineMissingLocal: "未切换：本机尚未设置信号源，且绑定设备未响应，无法检查对端配置。",
   switchLocalWakeFailed: "未切换：系统未能唤醒本机的显示输出。请先唤醒本机显示器，再重试。",
+  switchBusy: "两台电脑正在同步画面，请稍后再切换。",
+  switchWakeSyncFailed: "唤醒后未能自动切回本机。请用切换快捷键或点击本机设备重试。",
   switchPeerWakeFailed:
     "未切换：未能确认对端已接受显示唤醒请求。请唤醒对端电脑，并确认两端都已更新 ScreenSwitch，再重试。",
   switchProtocolMismatch:
@@ -206,7 +208,8 @@ const zhCN: Record<string, string> = {
   permissionClipboardAccessibilityPurpose:
     "让 ScreenSwitch 在接收跨设备文件后，将粘贴操作自动回放到当前应用窗口或 Finder。",
   permissionInputMonitoring: "ScreenSwitch 输入监控",
-  permissionInputMonitoringPurpose: "让 ScreenSwitch 识别粘贴快捷键，按需接收并粘贴大文件。",
+  permissionInputMonitoringPurpose:
+    "让 ScreenSwitch 识别本机键鼠活动以同步唤醒后的画面，也能识别粘贴快捷键以按需接收文件。",
   permissionOpenGuide: "打开授权引导",
   permissionGuideError: "无法打开授权引导，请重试。",
   permissionFirewallCancelled: "授权请求已取消。",
@@ -285,6 +288,8 @@ const zhCN: Record<string, string> = {
   lanWorking: "处理中…",
   overlayArriving: "已切入",
   overlaySwitching: "切换中…",
+  overlayWaking: "正在唤醒显示器…",
+  overlayWaiting: "等待对端响应…",
 };
 
 const enUS: Record<string, string> = {
@@ -392,11 +397,14 @@ const enUS: Record<string, string> = {
   switchMissingBoth:
     "Switch cancelled: neither computer has an input configured. Save each computer’s own display and input port; no need to pair again.",
   switchOffline:
-    "Switch cancelled: the paired computer did not respond. Make sure both are on the same LAN and running a compatible ScreenSwitch version.",
+    "Switch cancelled: the paired computer did not respond. Wake it if asleep; otherwise, make sure both computers are on the same LAN and running the same ScreenSwitch version.",
   switchOfflineMissingLocal:
     "Switch cancelled: this computer has no input configured and the paired computer did not respond, so its input could not be checked.",
   switchLocalWakeFailed:
     "Switch cancelled: the system could not wake this computer’s display output. Wake its display and try again.",
+  switchBusy: "The computers are syncing the display. Try switching again in a moment.",
+  switchWakeSyncFailed:
+    "Could not automatically switch to this computer after wake. Try the switch shortcut or select this computer.",
   switchPeerWakeFailed:
     "Switch cancelled: the other computer did not confirm the display wake request. Wake the other computer, make sure ScreenSwitch is up to date on both, and try again.",
   switchProtocolMismatch:
@@ -498,7 +506,7 @@ const enUS: Record<string, string> = {
     "Lets ScreenSwitch replay the paste shortcut to the active app or Finder once remote files are staged.",
   permissionInputMonitoring: "ScreenSwitch Input Monitoring",
   permissionInputMonitoringPurpose:
-    "Lets ScreenSwitch recognize the paste shortcut and transfer large files on demand.",
+    "Lets ScreenSwitch detect local keyboard and mouse activity for wake sync and recognize the paste shortcut for on-demand file transfers.",
   permissionOpenGuide: "Open authorization guide",
   permissionGuideError: "Could not open the authorization guide. Try again.",
   permissionFirewallCancelled: "The authorization request was cancelled.",
@@ -584,6 +592,8 @@ const enUS: Record<string, string> = {
   lanWorking: "Working…",
   overlayArriving: "Switched",
   overlaySwitching: "Switching…",
+  overlayWaking: "Waking display…",
+  overlayWaiting: "Waiting for the other computer…",
 };
 
 const STRINGS: Record<Locale, Record<string, string>> = {

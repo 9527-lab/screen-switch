@@ -173,11 +173,11 @@ pub async fn permission_status(
         if sharing.input {
             checks.push(check(Permission::DeskflowAccessibility, deskflow));
         }
+        let (accessibility, monitoring) = mac::clipboard();
         if sharing.clipboard {
-            let (accessibility, monitoring) = mac::clipboard();
             checks.push(check(Permission::ClipboardAccessibility, accessibility));
-            checks.push(check(Permission::InputMonitoring, monitoring));
         }
+        checks.push(check(Permission::InputMonitoring, monitoring));
     }
     #[cfg(windows)]
     {

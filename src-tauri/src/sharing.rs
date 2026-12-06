@@ -215,11 +215,15 @@ fn render_server(primary: &str, host_shortcut: Option<&str>) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RouteFailure {
     MacAccessibility,
+    SessionSuperseded,
 }
 
 impl std::fmt::Display for RouteFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("macOS denied Deskflow accessibility access")
+        match self {
+            Self::MacAccessibility => f.write_str("macOS denied Deskflow accessibility access"),
+            Self::SessionSuperseded => f.write_str("input session was released or superseded"),
+        }
     }
 }
 

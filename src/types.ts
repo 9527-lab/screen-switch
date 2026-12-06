@@ -40,9 +40,9 @@ export interface Reading {
   error: string | null;
 }
 
-export interface WindowsWolStatus {
+export interface WolStatus {
   enabled: boolean;
-  ethernetReady: boolean;
+  networkReady: boolean;
   nicWakeDisabled: boolean;
   fastStartupOn: boolean;
 }
@@ -186,6 +186,7 @@ export type PermissionId =
   | "clipboardAccessibility"
   | "deskflowAccessibility"
   | "inputMonitoring"
+  | "wakeForNetworkAccess"
   | "appFirewall"
   | "deskflowFirewall"
   | "windowsElevatedInput";

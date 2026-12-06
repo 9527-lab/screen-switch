@@ -354,9 +354,9 @@ async fn release_local_route(app: &AppHandle, state: &AppState) {
 }
 
 async fn persist_and_notify_sleep(app: &AppHandle, state: &AppState) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let wake = {
-        let adapters = tokio::task::spawn_blocking(crate::wake_manager::refresh_windows_adapters)
+        let adapters = tokio::task::spawn_blocking(crate::wake_manager::refresh_local_adapters)
             .await
             .unwrap_or_default();
         let mut store = state.store.lock().await;
@@ -366,7 +366,7 @@ async fn persist_and_notify_sleep(app: &AppHandle, state: &AppState) {
         }
         Some(crate::wake_manager::local_peer_wake_state(&store.value))
     };
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let wake = None;
 
     let (record, binding) = {
@@ -1324,8 +1324,6 @@ async fn apply_transition(
             "switchOfflineMissingLocal"
         } else if wol_attempted {
             "switchWolFailed"
-        } else if binding.peer.platform == "darwin" {
-            "switchOfflineMacNoWake"
         } else {
             "switchOfflineNoWol"
         }
@@ -1872,17 +1870,17 @@ pub async fn set_macos_key_map(
     Ok(current_sharing(&state).await)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub async fn wol_status(
     state: State<'_, AppState>,
-) -> Result<crate::wake_manager::WindowsWolStatus, String> {
+) -> Result<crate::wake_manager::WolStatus, String> {
     let enabled = state.store.lock().await.value.wol_enabled;
     let status =
-        tokio::task::spawn_blocking(move || crate::wake_manager::inspect_windows_wol(enabled))
+        tokio::task::spawn_blocking(move || crate::wake_manager::inspect_wol_status(enabled))
             .await
             .map_err(|error| error.to_string())?;
-    let adapters = tokio::task::spawn_blocking(crate::wake_manager::refresh_windows_adapters)
+    let adapters = tokio::task::spawn_blocking(crate::wake_manager::refresh_local_adapters)
         .await
         .unwrap_or_default();
     if !adapters.is_empty() {
@@ -1893,18 +1891,18 @@ pub async fn wol_status(
     Ok(status)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub async fn set_wol_enabled(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     enabled: bool,
-) -> Result<crate::wake_manager::WindowsWolStatus, String> {
+) -> Result<crate::wake_manager::WolStatus, String> {
     if window.label() != "main" {
         return Err("invalid window".into());
     }
     state.store.lock().await.set_wol_enabled(enabled)?;
-    let adapters = tokio::task::spawn_blocking(crate::wake_manager::refresh_windows_adapters)
+    let adapters = tokio::task::spawn_blocking(crate::wake_manager::refresh_local_adapters)
         .await
         .unwrap_or_default();
     if !adapters.is_empty() {
@@ -1913,14 +1911,14 @@ pub async fn set_wol_enabled(
         let _ = store.save();
     }
     let status =
-        tokio::task::spawn_blocking(move || crate::wake_manager::inspect_windows_wol(enabled))
+        tokio::task::spawn_blocking(move || crate::wake_manager::inspect_wol_status(enabled))
             .await
             .map_err(|error| error.to_string())?;
     tracing::info!(
         target: "screenswitch",
-        event = "windows_wol_toggled",
+        event = "wol_toggled",
         enabled,
-        ethernet_ready = status.ethernet_ready,
+        network_ready = status.network_ready,
         nic_wake_disabled = status.nic_wake_disabled,
         fast_startup_on = status.fast_startup_on
     );

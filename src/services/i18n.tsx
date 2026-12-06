@@ -112,11 +112,8 @@ const zhCN: Record<string, string> = {
   switchOffline:
     "未切换：绑定设备未响应。如果对端已休眠，请先唤醒；否则请确认两端在同一局域网并运行相同版本的 ScreenSwitch。",
   switchWolFailed:
-    "未切换：已发送 Wake-on-LAN 唤醒包，但 Windows 设备未恢复上线。请检查主板 BIOS、网卡唤醒或电源设置后重试。",
-  switchOfflineNoWol:
-    "未切换：Windows 设备离线且当前未同步可用的 Wake-on-LAN 网卡状态，无法远程唤醒。",
-  switchOfflineMacNoWake:
-    "未切换：macOS 设备处于彻底休眠或离线状态（仅 Windows 支持 Wake-on-LAN 远程唤醒）。请先手动唤醒后重试。",
+    "未切换：已发送 Wake-on-LAN 唤醒包，但对端设备未恢复上线。请检查主板/网卡唤醒或 macOS「唤醒以供网络访问」设置后重试。",
+  switchOfflineNoWol: "未切换：对端设备处于离线状态，且未开启或未同步可用的远程唤醒状态。",
   switchOfflineMissingLocal: "未切换：本机尚未设置信号源，且绑定设备未响应，无法检查对端配置。",
   switchLocalWakeFailed: "未切换：系统未能唤醒本机的显示输出。请先唤醒本机显示器，再重试。",
   switchBusy: "两台电脑正在同步画面，请稍后再切换。",
@@ -225,7 +222,11 @@ const zhCN: Record<string, string> = {
   permissionInputMonitoring: "ScreenSwitch 输入监控",
   permissionInputMonitoringPurpose:
     "让 ScreenSwitch 识别本机键鼠活动以同步唤醒后的画面，也能识别粘贴快捷键以按需接收文件。",
+  permissionWakeForNetworkAccess: "唤醒以供网络访问",
+  permissionWakeForNetworkAccessPurpose:
+    "允许本机在睡眠时响应局域网远程唤醒。请在系统设置（电池或能源 → 选项）中开启「唤醒以供网络访问」（Mac 笔记本可选择「仅使用电源适配器」或「始终」）。",
   permissionOpenGuide: "打开授权引导",
+  permissionOpenSystemSettings: "打开系统设置",
   permissionGuideError: "无法打开授权引导，请重试。",
   permissionFirewallCancelled: "授权请求已取消。",
   permissionFirewallError: "无法完成 Windows 防火墙授权请求。",
@@ -296,12 +297,10 @@ const zhCN: Record<string, string> = {
   lanOffline: "离线",
   wolCardTitle: "远程唤醒 (Wake-on-LAN)",
   wolEnableSwitch: "允许通过 Wake-on-LAN 远程唤醒本机",
-  wolWindowsBrief:
-    "支持仅基于有线网卡的 Wake-on-LAN：开启后会在连接与睡眠前将本机网卡与开启状态同步并缓存在对端，macOS 切向已彻底休眠或离线的本机时将先唤醒再切换（需主板、网卡驱动与系统电源设置允许）。",
-  wolHintNoEthernet: "当前未检测到可用有线以太网卡 MAC，无法被远程唤醒。",
+  wolBrief: "需要支持 Wake-on-LAN 的主板与网卡开启网络唤醒。",
+  wolHintNoNetwork: "当前未检测到可用于网络唤醒的网卡地址。",
   wolHintNicDriver: "检测到网卡「魔术封包唤醒」或电源唤醒选项未开启，请在设备管理器中检查。",
   wolHintFastStartup: "Windows「快速启动」处于开启状态，关机或深度休眠后可能无法响应唤醒。",
-  wolHintBios: "若唤醒无效，请确认主板 BIOS / UEFI 已开启 PCIe / PME 唤醒并关闭 ErP 深度节能。",
   lanKeepPairing: "保留绑定",
   lanPairIncoming: "对方请求绑定。确认是你认识的设备后再接受。",
   lanPairSaving: "正在保存绑定…",
@@ -427,11 +426,9 @@ const enUS: Record<string, string> = {
   switchOffline:
     "Switch cancelled: the paired computer did not respond. Wake it if asleep; otherwise, make sure both computers are on the same LAN and running the same ScreenSwitch version.",
   switchWolFailed:
-    "Switch cancelled: Wake-on-LAN packets were sent, but the Windows computer did not come back online. Check BIOS/UEFI, NIC wake, and power settings.",
+    "Switch cancelled: Wake-on-LAN packets were sent, but the paired computer did not come back online. Check motherboard/NIC wake settings or macOS “Wake for network access”.",
   switchOfflineNoWol:
-    "Switch cancelled: the Windows computer is offline and Wake-on-LAN is disabled or has no cached Ethernet MAC.",
-  switchOfflineMacNoWake:
-    "Switch cancelled: the Mac is asleep or offline. Wake-on-LAN remote wake is supported only for Windows.",
+    "Switch cancelled: the paired computer is offline and Wake-on-LAN is disabled or has no cached wake address.",
   switchOfflineMissingLocal:
     "Switch cancelled: this computer has no input configured and the paired computer did not respond, so its input could not be checked.",
   switchLocalWakeFailed:
@@ -551,7 +548,11 @@ const enUS: Record<string, string> = {
   permissionInputMonitoring: "ScreenSwitch Input Monitoring",
   permissionInputMonitoringPurpose:
     "Lets ScreenSwitch detect local keyboard and mouse activity for wake sync and recognize the paste shortcut for on-demand file transfers.",
+  permissionWakeForNetworkAccess: "Wake for network access",
+  permissionWakeForNetworkAccessPurpose:
+    "Lets this Mac wake from sleep when switched to over the LAN. In System Settings (Battery or Energy → Options), turn on “Wake for network access” (on Mac notebooks, select “Only on Power Adapter” or “Always”).",
   permissionOpenGuide: "Open authorization guide",
+  permissionOpenSystemSettings: "Open System Settings",
   permissionGuideError: "Could not open the authorization guide. Try again.",
   permissionFirewallCancelled: "The authorization request was cancelled.",
   permissionFirewallError: "Could not complete the Windows Firewall authorization request.",
@@ -630,13 +631,10 @@ const enUS: Record<string, string> = {
   lanOffline: "Offline",
   wolCardTitle: "Wake-on-LAN",
   wolEnableSwitch: "Allow remote wake via Wake-on-LAN",
-  wolWindowsBrief:
-    "Supports Wake-on-LAN over wired Ethernet: syncs and caches this switch and NIC MAC on the paired computer so macOS can wake Windows from deep sleep before switching (requires BIOS, NIC driver, and power support).",
-  wolHintNoEthernet: "No usable wired Ethernet MAC address was found for Wake-on-LAN.",
+  wolBrief: "Requires Wake-on-LAN enabled on a supported motherboard and network adapter.",
+  wolHintNoNetwork: "No usable network adapter address was detected for Wake-on-LAN.",
   wolHintNicDriver: "Wake on Magic Packet or device wake appears disabled in the NIC driver.",
   wolHintFastStartup: "Windows Fast Startup is enabled and may block Wake-on-LAN after shutdown.",
-  wolHintBios:
-    "Ensure PCIe/PME wake is enabled and ErP deep power saving is disabled in BIOS/UEFI.",
   lanKeepPairing: "Keep pairing",
   lanPairIncoming: "This device requested pairing. Accept only if you recognize it.",
   lanPairSaving: "Saving pairing…",

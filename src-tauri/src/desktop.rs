@@ -53,9 +53,9 @@ pub fn run() {
             commands::set_reverse_mouse_scroll,
             #[cfg(target_os = "macos")]
             commands::set_macos_key_map,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             commands::wol_status,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             commands::set_wol_enabled,
             crate::permissions::permission_status,
             crate::permissions::open_permission_settings,

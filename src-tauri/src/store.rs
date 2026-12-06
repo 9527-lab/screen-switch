@@ -136,9 +136,7 @@ pub struct Stored {
     pub(crate) revoked_bindings: Vec<RevokedBinding>,
     #[serde(default = "default_locale")]
     pub locale: String,
-    #[cfg(windows)]
     pub wol_enabled: bool,
-    #[cfg(windows)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_wake_adapters: Vec<crate::wake_manager::WakeTargetNic>,
 }
@@ -169,9 +167,7 @@ impl Default for Stored {
             sharing_revisions: SharingRevisions::default(),
             revoked_bindings: vec![],
             locale: default_locale(),
-            #[cfg(windows)]
             wol_enabled: true,
-            #[cfg(windows)]
             local_wake_adapters: Vec::new(),
         }
     }
@@ -318,7 +314,6 @@ impl Store {
         Ok(())
     }
 
-    #[cfg(windows)]
     pub(crate) fn set_wol_enabled(&mut self, enabled: bool) -> Result<(), String> {
         let previous = std::mem::replace(&mut self.value.wol_enabled, enabled);
         if let Err(error) = self.save() {
@@ -741,9 +736,8 @@ mod tests {
         assert!(!store.peer_wake(&pair_b).enabled);
     }
 
-    #[cfg(windows)]
     #[test]
-    fn windows_wol_defaults_enabled_on_legacy_store() {
+    fn wol_defaults_enabled_on_legacy_store() {
         let legacy: Stored = serde_json::from_str("{}").unwrap();
         assert!(legacy.wol_enabled);
         let disk = TestStore::new();

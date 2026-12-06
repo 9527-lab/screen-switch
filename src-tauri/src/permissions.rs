@@ -21,6 +21,7 @@ pub enum Permission {
     DeskflowAccessibility,
     ClipboardAccessibility,
     InputMonitoring,
+    WakeForNetworkAccess,
     AppFirewall,
     DeskflowFirewall,
     WindowsElevatedInput,
@@ -152,7 +153,10 @@ pub async fn permission_status(
     if window.label() != "main" {
         return Err("invalid window".into());
     }
-    let sharing = state.store.lock().await.value.sharing;
+    let (sharing, wol_enabled) = {
+        let store = state.store.lock().await;
+        (store.value.sharing, store.value.wol_enabled)
+    };
     let mut checks = Vec::new();
     #[cfg(target_os = "macos")]
     {
@@ -173,8 +177,16 @@ pub async fn permission_status(
                 Status::Unknown
             }
         };
+        let wake_access = async {
+            if wol_enabled {
+                mac::wake_for_network_access().await
+            } else {
+                Status::Unknown
+            }
+        };
         let firewall = mac_firewall::checks(&state, sharing.input);
-        let (network, deskflow, firewall) = tokio::join!(network, deskflow, firewall);
+        let (network, deskflow, wake_access, firewall) =
+            tokio::join!(network, deskflow, wake_access, firewall);
         checks.extend(firewall);
         if check_local_network {
             checks.push(check(Permission::LocalNetwork, network));
@@ -187,10 +199,13 @@ pub async fn permission_status(
             checks.push(check(Permission::DeskflowAccessibility, deskflow));
         }
         checks.push(check(Permission::InputMonitoring, monitoring));
+        if wol_enabled {
+            checks.push(check(Permission::WakeForNetworkAccess, wake_access));
+        }
     }
     #[cfg(windows)]
     {
-        let _ = check_network;
+        let _ = (check_network, wol_enabled);
         let archive_sha = state.sharing.runtime_archive_sha256().ok();
         let service_active = archive_sha
             .as_deref()
@@ -222,7 +237,7 @@ pub async fn permission_status(
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = (sharing, check_network, &mut checks);
+        let _ = (sharing, wol_enabled, check_network, &mut checks);
     }
     record_checks(&checks, check_network);
     Ok(checks)
@@ -421,6 +436,22 @@ async fn open_settings(permission: Permission) -> Result<()> {
             return launch(
                 Command::new("/usr/bin/open")
                     .arg("x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall"),
+            )
+            .await;
+        }
+        if permission == Permission::WakeForNetworkAccess {
+            if launch(
+                Command::new("/usr/bin/open")
+                    .arg("x-apple.systempreferences:com.apple.Battery-Settings.extension?options"),
+            )
+            .await
+            .is_ok()
+            {
+                return Ok(());
+            }
+            return launch(
+                Command::new("/usr/bin/open")
+                    .arg("x-apple.systempreferences:com.apple.Battery-Settings.extension"),
             )
             .await;
         }

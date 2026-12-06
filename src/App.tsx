@@ -524,7 +524,9 @@ export default function App() {
 
               <SharingOptions {...sharingSettings} />
 
-              {snapshot?.platform === "win32" && <WakeOnLanCard />}
+              {(snapshot?.platform === "win32" || snapshot?.platform === "darwin") && (
+                <WakeOnLanCard onChange={() => permissions.recheck(false)} />
+              )}
 
               <GlassCard
                 title={t("permissionTitle")}

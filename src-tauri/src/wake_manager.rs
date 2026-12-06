@@ -1,5 +1,5 @@
-//! Windows-only Wake-on-LAN capability detection, synced peer wake state,
-//! Magic Packet dispatch, and verified post-wake recovery.
+//! Wake-on-LAN capability detection, synced peer wake state,
+//! Magic Packet dispatch, and verified post-wake recovery for Windows and macOS.
 
 use crate::{
     commands::Side,
@@ -30,7 +30,7 @@ pub struct WakeTargetNic {
 }
 
 /// Synced capability and user toggle from the peer. Defaults to `enabled: false`
-/// until the remote Windows device publishes a signed enabled state.
+/// until the remote device publishes a signed enabled state.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PeerWakeState {
@@ -49,12 +49,12 @@ impl PeerWakeState {
     }
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WindowsWolStatus {
+pub struct WolStatus {
     pub enabled: bool,
-    pub ethernet_ready: bool,
+    pub network_ready: bool,
     pub nic_wake_disabled: bool,
     pub fast_startup_on: bool,
 }
@@ -188,12 +188,12 @@ fn local_v4_broadcast_ips() -> Vec<Ipv4Addr> {
 }
 
 pub fn local_peer_wake_state(stored: &crate::store::Stored) -> PeerWakeState {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         if !stored.wol_enabled {
             return PeerWakeState::default();
         }
-        let mut adapters = platform::cached_windows_adapters();
+        let mut adapters = platform::cached_local_adapters();
         if adapters.is_empty() {
             adapters = stored.local_wake_adapters.clone();
         }
@@ -202,7 +202,7 @@ pub fn local_peer_wake_state(stored: &crate::store::Stored) -> PeerWakeState {
             adapters,
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = stored;
         PeerWakeState::default()
@@ -210,7 +210,9 @@ pub fn local_peer_wake_state(stored: &crate::store::Stored) -> PeerWakeState {
 }
 
 pub fn peer_can_wol(binding: &PeerBinding, wake: &PeerWakeState) -> bool {
-    binding.peer.platform == "win32" && wake.enabled && !wake.adapters.is_empty()
+    matches!(binding.peer.platform.as_str(), "win32" | "darwin")
+        && wake.enabled
+        && !wake.adapters.is_empty()
 }
 
 pub async fn wake_peer(
@@ -336,8 +338,8 @@ pub async fn wake_peer(
     None
 }
 
-#[cfg(windows)]
-pub(crate) use platform::{inspect_windows_wol, refresh_windows_adapters};
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) use platform::{inspect_wol_status, refresh_local_adapters};
 
 #[cfg(windows)]
 mod platform {
@@ -388,7 +390,7 @@ mod platform {
             || lower.contains("loopback")
     }
 
-    pub(crate) fn refresh_windows_adapters() -> Vec<WakeTargetNic> {
+    pub(crate) fn refresh_local_adapters() -> Vec<WakeTargetNic> {
         let adapters: Vec<WakeTargetNic> = windows_ethernet_adapters()
             .into_iter()
             .map(|m| m.nic)
@@ -398,18 +400,18 @@ mod platform {
         adapters
     }
 
-    pub(crate) fn cached_windows_adapters() -> Vec<WakeTargetNic> {
+    pub(crate) fn cached_local_adapters() -> Vec<WakeTargetNic> {
         if let Some((at, adapters)) = ADAPTER_CACHE.lock().unwrap().as_ref() {
             if at.elapsed() < CACHE_TTL {
                 return adapters.clone();
             }
         }
-        refresh_windows_adapters()
+        refresh_local_adapters()
     }
 
-    pub(crate) fn inspect_windows_wol(enabled: bool) -> WindowsWolStatus {
+    pub(crate) fn inspect_wol_status(enabled: bool) -> WolStatus {
         let metas = windows_ethernet_adapters();
-        let ethernet_ready = !metas.is_empty();
+        let network_ready = !metas.is_empty();
         let guids: HashSet<String> = metas
             .into_iter()
             .map(|m| m.guid.to_ascii_lowercase())
@@ -417,9 +419,9 @@ mod platform {
         let (magic_enabled, pnp_enabled) = inspect_nic_registry(&guids);
         let fast_startup_on = inspect_fast_startup().unwrap_or(false);
         let nic_wake_disabled = magic_enabled == Some(false) || pnp_enabled == Some(false);
-        WindowsWolStatus {
+        WolStatus {
             enabled,
-            ethernet_ready,
+            network_ready,
             nic_wake_disabled,
             fast_startup_on,
         }
@@ -645,6 +647,269 @@ mod platform {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::*;
+    use std::collections::HashMap;
+    use std::ffi::CStr;
+    use std::sync::Mutex;
+
+    const CACHE_TTL: Duration = Duration::from_secs(60);
+    const IFT_ETHER: u8 = 0x06;
+    static ADAPTER_CACHE: Mutex<Option<(Instant, Vec<WakeTargetNic>)>> = Mutex::new(None);
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(super) struct MacHardwarePort {
+        pub device: String,
+        pub mac: String,
+        pub is_wifi: bool,
+        pub is_ethernet: bool,
+    }
+
+    pub(crate) fn refresh_local_adapters() -> Vec<WakeTargetNic> {
+        let adapters = collect_macos_adapters();
+        *ADAPTER_CACHE.lock().unwrap() = Some((Instant::now(), adapters.clone()));
+        adapters
+    }
+
+    pub(crate) fn cached_local_adapters() -> Vec<WakeTargetNic> {
+        if let Some((at, adapters)) = ADAPTER_CACHE.lock().unwrap().as_ref() {
+            if at.elapsed() < CACHE_TTL {
+                return adapters.clone();
+            }
+        }
+        refresh_local_adapters()
+    }
+
+    pub(crate) fn inspect_wol_status(enabled: bool) -> WolStatus {
+        let adapters = refresh_local_adapters();
+        WolStatus {
+            enabled,
+            network_ready: !adapters.is_empty(),
+            nic_wake_disabled: false,
+            fast_startup_on: false,
+        }
+    }
+
+    pub(super) fn is_physical_en_device(name: &str) -> bool {
+        name.strip_prefix("en")
+            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_digit()))
+    }
+
+    pub(super) fn parse_hardware_ports(output: &str) -> Vec<MacHardwarePort> {
+        let mut ports = Vec::new();
+        let mut port_name: Option<String> = None;
+        let mut device: Option<String> = None;
+        let mut mac: Option<String> = None;
+
+        let flush = |ports: &mut Vec<MacHardwarePort>,
+                     port_name: &mut Option<String>,
+                     device: &mut Option<String>,
+                     mac: &mut Option<String>| {
+            let (Some(name), Some(dev), Some(addr)) = (port_name.take(), device.take(), mac.take())
+            else {
+                return;
+            };
+            if !is_physical_en_device(&dev) {
+                return;
+            }
+            let Some(bytes) = parse_mac(&addr) else {
+                return;
+            };
+            let lower = name.to_ascii_lowercase();
+            let is_wifi = lower.contains("wi-fi") || lower.contains("airport");
+            let is_ethernet = !is_wifi
+                && (lower.contains("ethernet") || lower.contains("lan") || lower.contains("usb"));
+            ports.push(MacHardwarePort {
+                device: dev,
+                mac: format_mac(bytes),
+                is_wifi,
+                is_ethernet,
+            });
+        };
+
+        for raw_line in output.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() {
+                flush(&mut ports, &mut port_name, &mut device, &mut mac);
+                continue;
+            }
+            if let Some(value) = line.strip_prefix("Hardware Port:") {
+                flush(&mut ports, &mut port_name, &mut device, &mut mac);
+                port_name = Some(value.trim().to_string());
+            } else if let Some(value) = line.strip_prefix("Device:") {
+                device = Some(value.trim().to_string());
+            } else if let Some(value) = line.strip_prefix("Ethernet Address:") {
+                mac = Some(value.trim().to_string());
+            }
+        }
+        flush(&mut ports, &mut port_name, &mut device, &mut mac);
+        ports
+    }
+
+    fn collect_hardware_ports() -> Vec<MacHardwarePort> {
+        let Ok(output) = std::process::Command::new("/usr/sbin/networksetup")
+            .arg("-listallhardwareports")
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        parse_hardware_ports(&String::from_utf8_lossy(&output.stdout))
+    }
+
+    fn collect_ifaddrs_en() -> (HashMap<String, String>, HashMap<String, Option<Ipv4Addr>>) {
+        let mut link_macs = HashMap::new();
+        let mut active_v4 = HashMap::new();
+        let mut addrs: *mut libc::ifaddrs = std::ptr::null_mut();
+        if unsafe { libc::getifaddrs(&mut addrs) } != 0 || addrs.is_null() {
+            return (link_macs, active_v4);
+        }
+
+        let required_flags = (libc::IFF_UP | libc::IFF_RUNNING) as u32;
+        let mut cursor = addrs;
+        while !cursor.is_null() {
+            let ifa = unsafe { &*cursor };
+            cursor = ifa.ifa_next;
+            if ifa.ifa_name.is_null()
+                || ifa.ifa_addr.is_null()
+                || (ifa.ifa_flags & required_flags) != required_flags
+            {
+                continue;
+            }
+            let Ok(name) = unsafe { CStr::from_ptr(ifa.ifa_name) }.to_str() else {
+                continue;
+            };
+            if !is_physical_en_device(name) {
+                continue;
+            }
+            let family = unsafe { (*ifa.ifa_addr).sa_family as i32 };
+            if family == libc::AF_LINK {
+                let sdl = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_dl) };
+                let min_len =
+                    std::mem::offset_of!(libc::sockaddr_dl, sdl_data) + sdl.sdl_nlen as usize + 6;
+                if sdl.sdl_type == IFT_ETHER
+                    && sdl.sdl_alen == 6
+                    && (sdl.sdl_len as usize) >= min_len
+                {
+                    let mac_ptr =
+                        unsafe { sdl.sdl_data.as_ptr().add(sdl.sdl_nlen as usize) as *const u8 };
+                    let bytes: [u8; 6] = unsafe { std::slice::from_raw_parts(mac_ptr, 6) }
+                        .try_into()
+                        .unwrap_or([0; 6]);
+                    let mac = format_mac(bytes);
+                    if parse_mac(&mac).is_some() {
+                        link_macs.insert(name.to_string(), mac);
+                    }
+                }
+            } else if family == libc::AF_INET {
+                let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+                let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() {
+                    continue;
+                }
+                let broadcast_v4 = if !ifa.ifa_netmask.is_null()
+                    && unsafe { (*ifa.ifa_netmask).sa_family as i32 == libc::AF_INET }
+                {
+                    let mask_sin = unsafe { &*(ifa.ifa_netmask as *const libc::sockaddr_in) };
+                    let mask = u32::from_be(mask_sin.sin_addr.s_addr);
+                    let addr_bits = u32::from_be(sin.sin_addr.s_addr);
+                    (mask != 0 && mask != u32::MAX).then(|| Ipv4Addr::from(addr_bits | !mask))
+                } else {
+                    None
+                };
+                active_v4.entry(name.to_string()).or_insert(broadcast_v4);
+            }
+        }
+        unsafe { libc::freeifaddrs(addrs) };
+        (link_macs, active_v4)
+    }
+
+    fn push_unique(adapters: &mut Vec<WakeTargetNic>, mac: String, broadcast_v4: Option<Ipv4Addr>) {
+        if adapters.len() >= MAX_ADAPTERS || parse_mac(&mac).is_none() {
+            return;
+        }
+        if !adapters.iter().any(|item| item.mac == mac) {
+            adapters.push(WakeTargetNic { mac, broadcast_v4 });
+        }
+    }
+
+    fn collect_macos_adapters() -> Vec<WakeTargetNic> {
+        let ports = collect_hardware_ports();
+        let port_by_dev: HashMap<&str, &MacHardwarePort> =
+            ports.iter().map(|p| (p.device.as_str(), p)).collect();
+        let (link_macs, active_v4) = collect_ifaddrs_en();
+
+        let mut active_devs: Vec<(&String, &Option<Ipv4Addr>)> = active_v4.iter().collect();
+        // Prioritize wired Ethernet before Wi-Fi and sort by interface name deterministically.
+        active_devs.sort_by_key(|(dev, _)| {
+            let is_wifi = port_by_dev
+                .get(dev.as_str())
+                .is_some_and(|port| port.is_wifi);
+            (is_wifi, (*dev).clone())
+        });
+
+        let mut adapters = Vec::with_capacity(MAX_ADAPTERS);
+        for (dev, broadcast_v4) in active_devs {
+            if let Some(mac) = link_macs.get(dev) {
+                push_unique(&mut adapters, mac.clone(), *broadcast_v4);
+            }
+            // Also record factory hardware MAC in case macOS Private Wi-Fi Address rotated the link MAC.
+            if let Some(port) = port_by_dev.get(dev.as_str()) {
+                push_unique(&mut adapters, port.mac.clone(), *broadcast_v4);
+            }
+        }
+        if adapters.is_empty() {
+            for port in &ports {
+                if port.is_ethernet {
+                    push_unique(&mut adapters, port.mac.clone(), None);
+                }
+            }
+        }
+        adapters
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn parses_macos_hardware_ports_filtering_thunderbolt_and_bridge() {
+            let sample = "\
+Hardware Port: Ethernet Adapter (en3)
+Device: en3
+Ethernet Address: b2:4b:39:d7:44:50
+
+Hardware Port: Thunderbolt Bridge
+Device: bridge0
+Ethernet Address: 36:19:2c:9c:3e:c0
+
+Hardware Port: Wi-Fi
+Device: en0
+Ethernet Address: 3c:06:30:2d:cd:17
+
+Hardware Port: Thunderbolt 1
+Device: en1
+Ethernet Address: 36:19:2c:9c:3e:c0
+";
+            let parsed = parse_hardware_ports(sample);
+            assert_eq!(parsed.len(), 3);
+            assert_eq!(parsed[0].device, "en3");
+            assert!(parsed[0].is_ethernet);
+            assert!(!parsed[0].is_wifi);
+            assert_eq!(parsed[0].mac, "B2:4B:39:D7:44:50");
+            assert_eq!(parsed[1].device, "en0");
+            assert!(parsed[1].is_wifi);
+            assert!(!parsed[1].is_ethernet);
+            assert_eq!(parsed[2].device, "en1");
+            assert!(!parsed[2].is_ethernet);
+            assert!(!parsed[2].is_wifi);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -722,7 +987,7 @@ mod tests {
     }
 
     #[test]
-    fn only_windows_peer_with_enabled_mac_can_use_wol() {
+    fn supported_peers_with_enabled_mac_can_use_wol() {
         let mac = PeerWakeState {
             enabled: true,
             adapters: vec![WakeTargetNic {
@@ -742,8 +1007,16 @@ mod tests {
             platform: "darwin".into(),
             public_key: "b".repeat(64),
         });
+        let other_binding = PeerBinding::new(crate::lan::LanDevice {
+            id: Uuid::new_v4(),
+            name: "linux".into(),
+            platform: "unsupported".into(),
+            public_key: "c".repeat(64),
+        });
         assert!(peer_can_wol(&win_binding, &mac));
-        assert!(!peer_can_wol(&mac_binding, &mac));
+        assert!(peer_can_wol(&mac_binding, &mac));
+        assert!(!peer_can_wol(&other_binding, &mac));
         assert!(!peer_can_wol(&win_binding, &PeerWakeState::default()));
+        assert!(!peer_can_wol(&mac_binding, &PeerWakeState::default()));
     }
 }

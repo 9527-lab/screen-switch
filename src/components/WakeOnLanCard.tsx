@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { api } from "../services/api";
 import { useI18n } from "../services/i18n";
-import type { WindowsWolStatus } from "../types";
+import type { WolStatus } from "../types";
 import { GlassCard, GlassSwitch } from "./ui/Glass";
 
-export function WakeOnLanCard() {
+export function WakeOnLanCard({ onChange }: { onChange?: (enabled: boolean) => void }) {
   const { t } = useI18n();
-  const [status, setStatus] = useState<WindowsWolStatus | null>(null);
+  const [status, setStatus] = useState<WolStatus | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -29,7 +29,9 @@ export function WakeOnLanCard() {
     setSaving(true);
     setError(null);
     try {
-      setStatus(await api.setWolEnabled(next));
+      const updated = await api.setWolEnabled(next);
+      setStatus(updated);
+      onChange?.(updated.enabled);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -38,6 +40,9 @@ export function WakeOnLanCard() {
   }
 
   const enabled = status?.enabled ?? true;
+  const hasWarnings =
+    !!status && enabled && (!status.networkReady || status.nicWakeDisabled || status.fastStartupOn);
+
   return (
     <GlassCard title={t("wolCardTitle")}>
       <GlassSwitch
@@ -46,13 +51,12 @@ export function WakeOnLanCard() {
         onChange={(next) => void toggle(next)}
         label={t("wolEnableSwitch")}
       />
-      <p className="hint">{t("wolWindowsBrief")}</p>
-      {status && enabled && (
+      <p className="hint">{t("wolBrief")}</p>
+      {hasWarnings && (
         <div className="wol-hints">
-          {!status.ethernetReady && <p className="hint wol-hint--warn">{t("wolHintNoEthernet")}</p>}
+          {!status.networkReady && <p className="hint wol-hint--warn">{t("wolHintNoNetwork")}</p>}
           {status.nicWakeDisabled && <p className="hint wol-hint--warn">{t("wolHintNicDriver")}</p>}
           {status.fastStartupOn && <p className="hint wol-hint--warn">{t("wolHintFastStartup")}</p>}
-          <p className="hint">{t("wolHintBios")}</p>
         </div>
       )}
       {error && (

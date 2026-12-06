@@ -52,7 +52,7 @@ docs/                    开发、架构、发布文档
 | `input_control.rs`                           | 单次切换的认证控制连接，协商 Deskflow 角色和证书指纹                                                                                                                                                |
 | `sharing.rs`                                 | Deskflow 会话：解包运行时、生成配置、启动/监控/重启引擎、路由信箱                                                                                                                                   |
 | `windows_service.rs`                         | Windows `LocalSystem` 守护服务（`ScreenSwitchInputService`）：多实例命名管道配合串行会话抢占与 `service.sha256` 校验，复制活动控制台 `winlogon.exe` 令牌与 `TokenUIAccess` 启动 `deskflow-core.exe` |
-| `wake_manager.rs`                            | Windows Wake-on-LAN 有线网卡检测、已签名开关/MAC 缓存（对端默认 `false`）、Magic Packet 发送与就绪恢复监控                                                                                          |
+| `wake_manager.rs`                            | Windows / macOS Wake-on-LAN 网卡检测、已签名开关/MAC 缓存（对端默认 `false`）、Magic Packet 发送与就绪恢复监控                                                                                      |
 | `peer_services.rs`、`peer_services/*`        | Noise 加密数据通道：剪贴板文本/图片、按需文件传输、原生粘贴、诊断导出                                                                                                                               |
 | `permissions.rs`、`permissions/*`            | 辅助功能、输入监控、本地网络、防火墙检查与用户主动授权                                                                                                                                              |
 | `shortcut.rs`                                | 全局快捷键注册；Deskflow 作为 Host 时让出快捷键                                                                                                                                                     |
@@ -89,8 +89,8 @@ sequenceDiagram
 ```
 
 - 发起端写入 DDC 成功后保存 `lastSwitch`（本机视角的 `Side` 与切换 ID）。对端收到本次已受理切换的签名 `Applied` 后保存相反的 `Side`；若共享控制连接先收到签名 `Prepare`，也可以确认同一次写入。键鼠会话和显示切换是两回事：仅切画面也会保存记录，释放会话不清除记录。
-- `Ready` 的休眠状态来自对端操作系统的显示电源通知，不使用 DDC，也不代表整机休眠。当对端离线或未响应签名 `Ready` 时：若对端是已同步缓存开启 Wake-on-LAN 与有线 MAC 的 Windows（对端缓存默认 `false`），发起端立即显示「正在远程唤醒设备…」，发送 Magic Packet 并轮询至恢复就绪后再切屏；否则短时显示「正在连接对端设备…」后拒绝切换，保持原画面和路由不改变。Wake-on-LAN 开关仅在 Windows 设置页提供（默认开启），macOS 无该设置且不支持被唤醒。切回本机不依赖对端在线。
-- 签名心跳 `Pong` 与 Windows 休眠/关机前的 `Phase::Release` 会同步 `PeerWakeState`（开启状态与有线以太网卡 MAC），对端持久化缓存在 `cached_peer_wake` 并在新状态到来时覆盖更新，解绑时清空。
+- `Ready` 的休眠状态来自对端操作系统的显示电源通知，不使用 DDC，也不代表整机休眠。当对端离线或未响应签名 `Ready` 时：若对端是已同步缓存开启 Wake-on-LAN 与可用 MAC 的设备（对端缓存默认 `false`），发起端立即显示「正在远程唤醒设备…」，发送 Magic Packet 并轮询至恢复就绪后再切屏；否则短时显示「正在连接对端设备…」后拒绝切换，保持原画面和路由不改变。Wake-on-LAN 开关在 Windows 与 macOS 设置页均默认开启，macOS 会在「权限与安全」引导开启「唤醒以供网络访问」。切回本机不依赖对端在线。
+- 签名心跳 `Pong` 与系统休眠/Windows 关机前的 `Phase::Release` 会同步 `PeerWakeState`（开启状态与网卡 MAC），对端持久化缓存在 `cached_peer_wake` 并在新状态到来时覆盖更新，解绑时清空。
 - `WakeReady` 表示操作系统接受了唤醒请求，不表示面板已经点亮；给显示输出留出稳定时间后才写入 DDC。只有主动切换和下述一次性唤醒同步的发起端可以写入 DDC。
 
 #### 启动与唤醒同步

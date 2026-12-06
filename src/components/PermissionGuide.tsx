@@ -23,6 +23,10 @@ const permissions = {
     title: "permissionInputMonitoring",
     purpose: "permissionInputMonitoringPurpose",
   },
+  wakeForNetworkAccess: {
+    title: "permissionWakeForNetworkAccess",
+    purpose: "permissionWakeForNetworkAccessPurpose",
+  },
   appFirewall: {
     title: "permissionAppFirewall",
     purpose: "permissionAppFirewallPurpose",
@@ -149,7 +153,7 @@ export function PermissionGuide({
         } else {
           setMessage({ id, ...firewallOutcome[result] });
         }
-      } else if (id === "localNetwork") {
+      } else if (id === "localNetwork" || id === "wakeForNetworkAccess") {
         await api.openPermissionSettings(id);
       } else {
         await api.guideMacPermission(id, locale);
@@ -257,7 +261,9 @@ export function PermissionGuide({
                       : "permissionFirewallAuthorize"
                     : !macOS && id === "windowsElevatedInput"
                       ? "permissionFirewallAuthorize"
-                      : "permissionOpenGuide",
+                      : id === "wakeForNetworkAccess"
+                        ? "permissionOpenSystemSettings"
+                        : "permissionOpenGuide",
               )}
             </GlassButton>
             {showFirewallSettings && (

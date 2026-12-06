@@ -62,7 +62,7 @@ After pairing, both computers are visible at a glance.
 
 - **The display follows your input on wake:** After pairing and setting up both inputs, move the mouse or press a key within 30 seconds of ScreenSwitch starting or the system waking. The computer that receives local keyboard or mouse activity tries to switch the monitor to its own input once. If you move a Bluetooth device or USB switch to the other computer, what matters is which system receives the input, not its previous sharing role. On macOS, grant ScreenSwitch **Input Monitoring** under **Permissions & Security**.
 - **No following during normal use:** This sync ends the existing keyboard and mouse sharing session. After that, switch using the shortcut or by selecting a device. Ordinary activity and input forwarded by Deskflow do not cause a switch. The shortcut uses the saved switch record, not the input reported by the monitor.
-- **Switching to a sleeping device:** If the paired computer is online and its OS reports that display output is asleep, ScreenSwitch shows “Waking display…” before switching. When switching from macOS to a deeply sleeping or offline Windows computer whose **Settings → Wake-on-LAN** toggle is on (enabled by default and cached on the peer), ScreenSwitch shows “Waking computer via Wake-on-LAN…”, sends wired-Ethernet Magic Packets, and switches once signed readiness is verified; otherwise ScreenSwitch shows “Connecting to computer…” briefly and reports that the offline peer cannot be switched. Remote wake applies only to Windows over wired Ethernet and depends on motherboard BIOS/UEFI, NIC driver, and Windows power support.
+- **Switching to a sleeping device:** If the paired computer is online and its OS reports that display output is asleep, ScreenSwitch shows “Waking display…” before switching. When switching to a deeply sleeping or offline computer whose **Settings → Wake-on-LAN** toggle is on (enabled by default on both Windows and macOS and cached on the peer), ScreenSwitch shows “Waking computer via Wake-on-LAN…”, sends Magic Packets, and switches once signed readiness is verified; otherwise ScreenSwitch shows “Connecting to computer…” briefly and reports that the offline peer cannot be switched. Remote wake requires Wake-on-LAN support on the motherboard and network adapter, and “Wake for network access” enabled on macOS.
 
 ## Device sharing
 
@@ -82,7 +82,7 @@ Open **About → Software Update** in the sidebar to see your current version, c
 
 ## Permissions
 
-Open **Permissions & Security** in the sidebar and follow the prompts. On macOS, the guide prompts for ScreenSwitch Accessibility before bundled Deskflow Accessibility, closes automatically once permissions take effect, and returns to the permissions page if the system asks you to reopen the app.
+Open **Permissions & Security** in the sidebar and follow the prompts. On macOS, the guide prompts for ScreenSwitch Accessibility before bundled Deskflow Accessibility, and also checks **Wake for network access** in Battery/Energy settings when Wake-on-LAN is enabled; the guide closes automatically once permissions take effect and returns to the permissions page if the system asks you to reopen the app.
 
 If the macOS firewall is on, open **Permissions & Security** to allow incoming connections for ScreenSwitch and bundled Deskflow. No firewall authorization is needed when it is off. If macOS is set to block all incoming connections, check that setting first.
 

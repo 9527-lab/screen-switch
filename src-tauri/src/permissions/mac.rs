@@ -330,6 +330,55 @@ pub(super) async fn local_network() -> Status {
     status
 }
 
+pub(super) async fn wake_for_network_access() -> Status {
+    let mut command = Command::new("/usr/bin/pmset");
+    command.kill_on_drop(true).args(["-g", "custom"]);
+    match tokio::time::timeout(Duration::from_secs(2), command.output()).await {
+        Ok(Ok(result)) if result.status.success() => {
+            parse_pmset_womp(&String::from_utf8_lossy(&result.stdout))
+        }
+        _ => Status::Unknown,
+    }
+}
+
+fn parse_pmset_womp(output: &str) -> Status {
+    let mut in_ac_power = false;
+    let mut ac_womp = None;
+    let mut any_womp = None;
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.ends_with(':') {
+            in_ac_power = line.eq_ignore_ascii_case("AC Power:");
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        if parts.next() == Some("womp") {
+            let enabled = match parts.next() {
+                Some("1") => Some(true),
+                Some("0") => Some(false),
+                _ => None,
+            };
+            if let Some(enabled) = enabled {
+                if in_ac_power {
+                    ac_womp = Some(enabled);
+                }
+                any_womp.get_or_insert(enabled);
+                if enabled {
+                    any_womp = Some(true);
+                }
+            }
+        }
+    }
+    match ac_womp.or(any_womp) {
+        Some(true) => Status::Granted,
+        Some(false) => Status::Missing,
+        None => Status::Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,5 +422,33 @@ mod tests {
         assert!(!directory.path().join(REOPEN_FILE).exists());
         write_marker(directory.path(), app, Permission::DeskflowAccessibility);
         assert!(take_reopen(directory.path(), app, REOPEN_TTL).is_none());
+    }
+
+    #[test]
+    fn parses_pmset_womp_across_mac_power_profiles() {
+        let laptop_disabled = "\
+Battery Power:
+ standby 1
+ womp 0
+AC Power:
+ womp 0
+";
+        assert_eq!(parse_pmset_womp(laptop_disabled), Status::Missing);
+
+        let laptop_ac_enabled = "\
+Battery Power:
+ womp 0
+AC Power:
+ womp 1
+";
+        assert_eq!(parse_pmset_womp(laptop_ac_enabled), Status::Granted);
+
+        let desktop_or_global = "\
+System-wide power settings:
+Currently in use:
+ womp 1
+";
+        assert_eq!(parse_pmset_womp(desktop_or_global), Status::Granted);
+        assert_eq!(parse_pmset_womp(""), Status::Unknown);
     }
 }

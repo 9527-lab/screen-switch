@@ -394,7 +394,7 @@ impl Lan {
         &self.device
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub async fn sync_link_now(&self, state: &AppState) {
         if let Some(socket) = self.listener.get() {
             self.send_link_updates(socket, state, Instant::now()).await;

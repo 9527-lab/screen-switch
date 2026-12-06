@@ -41,25 +41,25 @@ docs/                    开发、架构、发布文档
 
 ## 3. 后端模块
 
-| 模块                                         | 职责                                                                                                                                                                                                |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `desktop.rs`                                 | 应用入口：插件、窗口、托盘、后台守护任务的启动与单实例处理                                                                                                                                          |
-| `commands.rs`                                | Tauri 命令与切换编排（`toggle_side` / `apply_side_locked`）、睡眠唤醒处理、键鼠共享守护                                                                                                             |
-| `store.rs`、`model.rs`                       | 持久化设置（JSON）与配置模型                                                                                                                                                                        |
-| `ddc.rs`、`platform.rs`                      | DDC 输入源模型；调用各平台 DDC 辅助程序                                                                                                                                                             |
-| `lan.rs`、`lan/pairing.rs`、`lan/link.rs`    | 局域网发现、双向确认配对、签名心跳与切换通知（`Phase`）                                                                                                                                             |
-| `device.rs`                                  | 设备身份：持久 UUID + Ed25519 签名密钥                                                                                                                                                              |
-| `input_control.rs`                           | 单次切换的认证控制连接，协商 Deskflow 角色和证书指纹                                                                                                                                                |
-| `sharing.rs`                                 | Deskflow 会话：解包运行时、生成配置、启动/监控/重启引擎、路由信箱                                                                                                                                   |
-| `windows_service.rs`                         | Windows `LocalSystem` 守护服务（`ScreenSwitchInputService`）：多实例命名管道配合串行会话抢占与 `service.sha256` 校验，复制活动控制台 `winlogon.exe` 令牌与 `TokenUIAccess` 启动 `deskflow-core.exe` |
-| `wake_manager.rs`                            | Windows / macOS Wake-on-LAN 网卡检测、已签名开关/MAC 缓存（对端默认 `false`）、Magic Packet 发送与就绪恢复监控                                                                                      |
-| `peer_services.rs`、`peer_services/*`        | Noise 加密数据通道：剪贴板文本/图片、按需文件传输、原生粘贴、诊断导出                                                                                                                               |
-| `permissions.rs`、`permissions/*`            | 辅助功能、输入监控、本地网络、防火墙检查与用户主动授权                                                                                                                                              |
-| `shortcut.rs`                                | 全局快捷键注册；Deskflow 作为 Host 时让出快捷键                                                                                                                                                     |
-| `display_wake.rs`、`system_wake.rs`          | 请求恢复显示输出；区分系统休眠/唤醒和显示输出熄屏/亮屏                                                                                                                                              |
-| `physical_input.rs`、`commands/wake_sync.rs` | 采集本机键鼠活动时间；协调一次性唤醒同步与主动切换                                                                                                                                                  |
-| `diagnostics.rs`                             | 用户主动开启的 JSONL 诊断日志（有大小上限，不记录剪贴板内容）                                                                                                                                       |
-| `tray/`                                      | 托盘菜单与 macOS 菜单栏面板                                                                                                                                                                         |
+| 模块                                         | 职责                                                                                                                                                                                                                     |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `desktop.rs`                                 | 应用入口：插件、窗口、托盘、后台守护任务的启动与单实例处理                                                                                                                                                               |
+| `commands.rs`                                | Tauri 命令与切换编排（`toggle_side` / `apply_side_locked`）、睡眠唤醒处理、键鼠共享守护                                                                                                                                  |
+| `store.rs`、`model.rs`                       | 持久化设置（JSON）与配置模型                                                                                                                                                                                             |
+| `ddc.rs`、`platform.rs`                      | DDC 输入源模型；调用各平台 DDC 辅助程序                                                                                                                                                                                  |
+| `lan.rs`、`lan/pairing.rs`、`lan/link.rs`    | 局域网发现、双向确认配对、签名心跳与切换通知（`Phase`）                                                                                                                                                                  |
+| `device.rs`                                  | 设备身份：持久 UUID + Ed25519 签名密钥                                                                                                                                                                                   |
+| `input_control.rs`                           | 单次切换的认证控制连接，协商 Deskflow 角色和证书指纹                                                                                                                                                                     |
+| `sharing.rs`                                 | Deskflow 会话：解包运行时、生成配置、启动/监控/重启引擎、路由信箱                                                                                                                                                        |
+| `windows_service.rs`                         | Windows `LocalSystem` 守护服务（`ScreenSwitchInputService`）：多实例命名管道配合串行会话抢占、Minisign 签名自升级与 `service.sha256` 校验，复制活动控制台 `winlogon.exe` 令牌与 `TokenUIAccess` 启动 `deskflow-core.exe` |
+| `wake_manager.rs`                            | Windows / macOS Wake-on-LAN 网卡检测、已签名开关/MAC 缓存（对端默认 `false`）、Magic Packet 发送与就绪恢复监控                                                                                                           |
+| `peer_services.rs`、`peer_services/*`        | Noise 加密数据通道：剪贴板文本/图片、按需文件传输、原生粘贴、诊断导出                                                                                                                                                    |
+| `permissions.rs`、`permissions/*`            | 辅助功能、输入监控、本地网络、防火墙检查与用户主动授权                                                                                                                                                                   |
+| `shortcut.rs`                                | 全局快捷键注册；Deskflow 作为 Host 时让出快捷键                                                                                                                                                                          |
+| `display_wake.rs`、`system_wake.rs`          | 请求恢复显示输出；区分系统休眠/唤醒和显示输出熄屏/亮屏                                                                                                                                                                   |
+| `physical_input.rs`、`commands/wake_sync.rs` | 采集本机键鼠活动时间；协调一次性唤醒同步与主动切换                                                                                                                                                                       |
+| `diagnostics.rs`                             | 用户主动开启的 JSONL 诊断日志（有大小上限，不记录剪贴板内容）                                                                                                                                                            |
+| `tray/`                                      | 托盘菜单与 macOS 菜单栏面板                                                                                                                                                                                              |
 
 ## 4. 关键流程
 
@@ -104,7 +104,7 @@ sequenceDiagram
 - 角色由**切换目标**决定，与键鼠插在哪台电脑无关：画面所在的电脑运行 Deskflow **Receiver**（client），它自己的键鼠照常工作；另一台运行 **Host**（server），把它的键鼠转发过来（`sharing::host_for_target`）。二者用 TLS 和互相校验的证书指纹连接。
 - ScreenSwitch 通过私有“路由信箱”（`SCREENSWITCH_ROUTE_DIR/route`）让引擎把输入切到指定电脑，并等待 `route-result` 回执。
 - Host 端持有会话（`desired_input`），由 `supervise_input_sharing` 守护：切换画面时保持引擎预热状态，轻微网络抖动先容忍断线窗口再按退避重连，只要对端仍应答签名心跳，失败只退避不放弃。
-- Windows 授权安装 `ScreenSwitchInputService` 后，`sharing.rs` 通过命名管道请求服务端以活动控制台会话的 `winlogon.exe` 主令牌（`LocalSystem` + `TokenUIAccess`）启动 `deskflow-core.exe`，证书与私钥保存在受保护的 `%ProgramData%\ScreenSwitch` 管理员 ACL 目录，覆盖锁屏、登录界面与管理员窗口的输入注入。
+- Windows 授权安装 `ScreenSwitchInputService` 后，`sharing.rs` 通过命名管道请求服务端以活动控制台会话的 `winlogon.exe` 主令牌（`LocalSystem` + `TokenUIAccess`）启动 `deskflow-core.exe`，证书与私钥保存在受保护的 `%ProgramData%\ScreenSwitch` 管理员 ACL 目录，覆盖锁屏、登录界面与管理员窗口的输入注入；首次授权后，应用启动或校验权限时若检测到新的已签名 `ScreenSwitch.exe` / `runtime.tar.gz`，会通过 Minisign 公钥验签并由服务端在管理员受保护目录中验证哈希后完成静默自升级，无需再次 UAC 授权。
 - 用户或唤醒同步切换、对端发来当前切换 ID 的 `Phase::Release`（休眠或熄屏）、本机休眠、关闭键鼠共享或解绑都会释放会话。连接也可因无障碍权限缺失、对端心跳超时（15 秒）或连续重连失败超过 2 分钟而终止。延迟到达的 `Release` 不会影响另一次切换的会话。
 - Host 端的 Deskflow 在钩子层拦截切换快捷键和 `Ctrl+Alt+Shift+F12`，任何时候都能把画面和键鼠收回本机。
 - 当 macOS 作为 Host 向 Windows 共享键鼠且开启「macOS 键位映射」时，通过 Deskflow 的 `computer_<remote>` 配置写入每台设备修饰键映射（默认 `Command -> Ctrl`、`Control -> Win`、`Option -> Alt`），并按需通过环境变量 `SCREENSWITCH_BACKSPACE_TO_DELETE` 将发往对端的 `Delete (⌫)` 改写为 `Delete`；该映射仅在转发到对端时生效，不影响 Host 本机按键与快捷键拦截。

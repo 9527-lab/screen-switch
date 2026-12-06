@@ -454,6 +454,22 @@ impl Sharing {
         self.reclaim_notify.notified().await;
     }
 
+    #[cfg(windows)]
+    pub(crate) async fn ensure_windows_service_ready(&self) -> bool {
+        let Ok(archive_sha) = self.runtime_archive_sha256() else {
+            return false;
+        };
+        let archive_path = self.resources.join("runtime.tar.gz");
+        let Some(trust_path) = self.resources.parent().map(|parent| {
+            parent
+                .join("native")
+                .join(crate::windows_service::TRUST_MANIFEST_NAME)
+        }) else {
+            return false;
+        };
+        crate::windows_service::ensure_ready(&archive_sha, &archive_path, &trust_path).await
+    }
+
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn runtime_archive_sha256(&self) -> Result<String> {
         Ok(self.manifest()?.archive_sha256)
@@ -667,9 +683,7 @@ impl Sharing {
         let accessibility_denied = Arc::new(AtomicBool::new(false));
 
         #[cfg(windows)]
-        let mut use_service = self
-            .runtime_archive_sha256()
-            .is_ok_and(|sha| crate::windows_service::status(&sha));
+        let mut use_service = self.ensure_windows_service_ready().await;
         #[cfg(not(windows))]
         let mut use_service = false;
 

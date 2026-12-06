@@ -89,7 +89,7 @@ If the macOS firewall is on, open **Permissions & Security** to allow incoming c
 On Windows, authorize two items under **Permissions & Security** before switching displays:
 
 - **Deskflow firewall:** Select **Authorize** so bundled Deskflow briefly listens for the **Allow access** prompt (if Windows suppresses the prompt, open Windows Firewall settings and allow `%APPDATA%\com.screenswitch.desktop\input-engine\runtime-windows\runtime\deskflow-core.exe`).
-- **Sign-in & elevated input service:** Select **Authorize** to install the protected Windows service (`ScreenSwitchInputService`), which launches bundled Deskflow with a UIAccess token so remote keyboard and mouse sharing works on the Windows lock/sign-in screen, UAC prompts, and elevated windows.
+- **Sign-in & elevated input service:** Select **Authorize** to install the protected Windows service (`ScreenSwitchInputService`), which launches bundled Deskflow with a UIAccess token so remote keyboard and mouse sharing works on the Windows lock/sign-in screen, UAC prompts, and elevated windows. After the initial one-time authorization, subsequent signed updates verify and upgrade the service automatically without prompting again.
 
 ## Build from source
 

@@ -92,6 +92,8 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             let store = Store::load(data_dir.clone())?;
             let autostart = std::env::args_os().skip(1).any(|arg| arg == AUTOSTART_ARG);
+            #[cfg(windows)]
+            let input_enabled = store.value.sharing.input;
             let log_dir = app.path().app_log_dir()?;
             if crate::diagnostics::init(&log_dir, store.value.sharing.diagnostics).is_err() {
                 eprintln!("[screenswitch] Could not initialize diagnostics");
@@ -118,6 +120,14 @@ pub fn run() {
                 shortcut: Mutex::default(),
             };
             app.manage(state);
+            #[cfg(windows)]
+            if input_enabled {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    let _ = state.sharing.ensure_windows_service_ready().await;
+                });
+            }
             commands::start_wake_sync(app.handle());
             crate::system_wake::start(app.handle());
             #[cfg(target_os = "macos")]

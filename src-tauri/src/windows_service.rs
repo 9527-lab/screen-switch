@@ -14,6 +14,11 @@ use std::path::PathBuf;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const SERVICE_NAME: &str = "ScreenSwitchInputService";
 #[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const UPDATER_MINISIGN_PUBKEY: &str =
+    "RWRxH4XCw9WnabyJNjLhGXwzHY1an9FLowN0XTIeZosoW274O+mXOE/b";
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const TRUST_MANIFEST_NAME: &str = "windows-service-trust.json";
+#[cfg_attr(not(windows), allow(dead_code))]
 const PIPE_NAME: &str = r"\\.\pipe\ScreenSwitchInputService";
 #[cfg_attr(not(windows), allow(dead_code))]
 const MAX_REQUEST_BYTES: usize = 40 * 1024;
@@ -116,6 +121,90 @@ impl ServiceStartRequest {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct ServiceTrustManifest {
+    pub version: u32,
+    pub service_exe_sha256: String,
+    pub deskflow_archive_sha256: String,
+    pub signature: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct ServiceUpgradeRequest {
+    pub source_exe: String,
+    pub source_archive: String,
+    pub service_exe_sha256: String,
+    pub deskflow_archive_sha256: String,
+    pub signature: String,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn service_trust_payload(exe_sha256: &str, archive_sha256: &str) -> String {
+    format!("screenswitch-windows-service-v1\nexe:{exe_sha256}\narchive:{archive_sha256}\n")
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn verify_service_trust_signature(
+    pubkey_base64: &str,
+    exe_sha256: &str,
+    archive_sha256: &str,
+    signature_text: &str,
+) -> Result<()> {
+    ensure!(is_sha256_hex(exe_sha256), "invalid service binary digest");
+    ensure!(
+        is_sha256_hex(archive_sha256),
+        "invalid deskflow archive digest"
+    );
+    ensure!(
+        !signature_text.contains('\0') && signature_text.len() <= 4096,
+        "invalid service signature"
+    );
+    let key = minisign_verify::PublicKey::from_base64(pubkey_base64)
+        .map_err(|err| anyhow::anyhow!("invalid updater public key: {err}"))?;
+    let signature = minisign_verify::Signature::decode(signature_text.trim())
+        .map_err(|err| anyhow::anyhow!("invalid service trust signature: {err}"))?;
+    let payload = service_trust_payload(exe_sha256, archive_sha256);
+    key.verify(payload.as_bytes(), &signature, false)
+        .map_err(|err| anyhow::anyhow!("service trust signature verification failed: {err}"))?;
+    Ok(())
+}
+
+impl ServiceUpgradeRequest {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.source_exe.is_empty()
+                && self.source_exe.len() <= 4096
+                && !self.source_exe.contains('\0'),
+            "invalid source executable path"
+        );
+        ensure!(
+            !self.source_archive.is_empty()
+                && self.source_archive.len() <= 4096
+                && !self.source_archive.contains('\0'),
+            "invalid source archive path"
+        );
+        verify_service_trust_signature(
+            UPDATER_MINISIGN_PUBKEY,
+            &self.service_exe_sha256,
+            &self.deskflow_archive_sha256,
+            &self.signature,
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "camelCase")]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -123,6 +212,10 @@ pub(crate) enum ServiceCommand {
     Start {
         #[serde(flatten)]
         request: ServiceStartRequest,
+    },
+    Upgrade {
+        #[serde(flatten)]
+        request: ServiceUpgradeRequest,
     },
     Stop,
 }
@@ -176,8 +269,8 @@ mod platform {
     };
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{
-        LocalFree, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, HANDLE, HLOCAL,
-        HWND, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        CloseHandle, LocalFree, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST,
+        GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, HWND, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
@@ -188,7 +281,8 @@ mod platform {
         SECURITY_ATTRIBUTES, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        ReadFile, WriteFile, PIPE_ACCESS_DUPLEX, SYNCHRONIZE,
+        CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_SHARE_NONE, OPEN_EXISTING,
+        PIPE_ACCESS_DUPLEX, SYNCHRONIZE,
     };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -220,7 +314,7 @@ mod platform {
     use windows_sys::Win32::System::Threading::{
         CreateEventW, CreateProcessAsUserW, GetExitCodeProcess, OpenProcess, OpenProcessToken,
         SetEvent, TerminateProcess, WaitForMultipleObjects, WaitForSingleObject, CREATE_NO_WINDOW,
-        CREATE_UNICODE_ENVIRONMENT, INFINITE, PROCESS_INFORMATION,
+        CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, INFINITE, PROCESS_INFORMATION,
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTF_USESHOWWINDOW,
         STARTF_USESTDHANDLES, STARTUPINFOW,
     };
@@ -245,6 +339,9 @@ mod platform {
     static SERVICE_STATUS_HANDLE_CELL: OnceLock<isize> = OnceLock::new();
     static STOP_EVENT_CELL: OnceLock<isize> = OnceLock::new();
     static SERVICE_STOPPING: AtomicBool = AtomicBool::new(false);
+    static SERVICE_UPGRADE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    static CLIENT_UPGRADE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    static CLIENT_UPGRADE_FAILED: AtomicBool = AtomicBool::new(false);
 
     struct ServiceHandle(windows_sys::Win32::System::Services::SC_HANDLE);
     impl Drop for ServiceHandle {
@@ -339,15 +436,37 @@ mod platform {
         Ok(format!("\"{}\"", raw.replace('"', "\\\"")))
     }
 
+    fn sha256_file(path: &Path) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+
+        let mut file = fs::File::open(path)?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            let read = file.read(&mut buf)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buf[..read]);
+        }
+        Ok(hex::encode(hasher.finalize()))
+    }
+
     fn current_exe_sha256() -> Option<&'static str> {
         static SHA: OnceLock<Option<String>> = OnceLock::new();
         SHA.get_or_init(|| {
-            use sha2::{Digest, Sha256};
             let exe = std::env::current_exe().ok()?;
-            let bytes = fs::read(exe).ok()?;
-            Some(hex::encode(Sha256::digest(&bytes)))
+            sha256_file(&exe).ok()
         })
         .as_deref()
+    }
+
+    fn system_directory() -> Result<PathBuf> {
+        let mut system = vec![0u16; 32_768];
+        let len = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
+        ensure!(len > 0 && len < system.len(), "missing System32 directory");
+        Ok(PathBuf::from(OsString::from_wide(&system[..len])))
     }
 
     pub(crate) fn status(expected_archive_sha256: &str) -> bool {
@@ -461,6 +580,7 @@ mod platform {
             status(expected_archive_sha256),
             "Windows service did not reach running state"
         );
+        CLIENT_UPGRADE_FAILED.store(false, Ordering::Release);
         Ok(true)
     }
 
@@ -479,6 +599,16 @@ mod platform {
                 return Some(2);
             };
             return Some(match install_and_start_service(Path::new(&source)) {
+                Ok(()) => 0,
+                Err(_) => 1,
+            });
+        }
+        if flag == "--restart-windows-service" {
+            let old_pid = args
+                .next()
+                .and_then(|arg| arg.to_string_lossy().parse::<u32>().ok())
+                .unwrap_or(0);
+            return Some(match restart_windows_service(old_pid) {
                 Ok(()) => 0,
                 Err(_) => 1,
             });
@@ -529,6 +659,121 @@ mod platform {
         }
     }
 
+    fn stop_existing_service(
+        existing: windows_sys::Win32::System::Services::SC_HANDLE,
+        fallback_pid: u32,
+        graceful_timeout: Duration,
+    ) {
+        let mut stopped = SERVICE_STATUS::default();
+        let _ = unsafe { ControlService(existing, SERVICE_CONTROL_STOP, &mut stopped) };
+        let deadline = Instant::now() + graceful_timeout;
+        while Instant::now() < deadline {
+            if matches!(
+                service_status(),
+                Ok(None)
+                    | Ok(Some(SERVICE_STATUS_PROCESS {
+                        dwCurrentState: SERVICE_STOPPED,
+                        ..
+                    }))
+            ) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        let pid = service_status()
+            .ok()
+            .flatten()
+            .and_then(|s| {
+                (s.dwCurrentState != SERVICE_STOPPED && s.dwProcessId != 0).then_some(s.dwProcessId)
+            })
+            .or_else(|| (fallback_pid != 0).then_some(fallback_pid));
+        if let Some(pid) = pid {
+            terminate_pid(pid);
+        }
+        let kill_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < kill_deadline {
+            if matches!(
+                service_status(),
+                Ok(None)
+                    | Ok(Some(SERVICE_STATUS_PROCESS {
+                        dwCurrentState: SERVICE_STOPPED,
+                        ..
+                    }))
+            ) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn cleanup_stale_old_binary() {
+        let old_exe = protected_root()
+            .join("service")
+            .join("ScreenSwitch.exe.old");
+        let _ = fs::remove_file(old_exe);
+    }
+
+    fn start_and_wait_service(svc: windows_sys::Win32::System::Services::SC_HANDLE) -> Result<()> {
+        for attempt in 0..5 {
+            let started = unsafe { StartServiceW(svc, 0, null()) };
+            if started != 0 {
+                break;
+            }
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(ERROR_SERVICE_ALREADY_RUNNING as i32) {
+                break;
+            }
+            if attempt == 4 {
+                bail!("StartServiceW failed: {err}");
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        for _ in 0..40 {
+            if service_running().unwrap_or(false) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        bail!("ScreenSwitchInputService did not enter running state");
+    }
+
+    fn restart_windows_service(old_pid: u32) -> Result<()> {
+        let scm = ServiceHandle(unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_ALL_ACCESS) });
+        ensure!(!scm.0.is_null(), "OpenSCManagerW failed");
+        let svc_name = wide_null(SERVICE_NAME);
+        let svc = ServiceHandle(unsafe {
+            OpenServiceW(
+                scm.0,
+                svc_name.as_ptr(),
+                windows_sys::Win32::System::Services::SERVICE_ALL_ACCESS,
+            )
+        });
+        ensure!(!svc.0.is_null(), "OpenServiceW failed");
+        stop_existing_service(svc.0, old_pid, Duration::from_secs(5));
+        cleanup_stale_old_binary();
+        start_and_wait_service(svc.0)
+    }
+
+    fn replace_protected_service_binary(staged_exe: &Path, service_dir: &Path) -> Result<()> {
+        let target_exe = service_dir.join("ScreenSwitch.exe");
+        let next_exe = service_dir.join("ScreenSwitch.exe.new");
+        let backup_exe = service_dir.join("ScreenSwitch.exe.old");
+        let _ = fs::remove_file(&next_exe);
+        fs::copy(staged_exe, &next_exe).context("cannot copy staged service binary")?;
+        let _ = fs::remove_file(&backup_exe);
+        if target_exe.exists() {
+            fs::rename(&target_exe, &backup_exe).context("cannot rotate running service binary")?;
+            if let Err(err) = fs::rename(&next_exe, &target_exe) {
+                let _ = fs::rename(&backup_exe, &target_exe);
+                return Err(err).context("cannot publish upgraded service binary");
+            }
+        } else {
+            fs::rename(&next_exe, &target_exe).context("cannot install service binary")?;
+        }
+        let _ = fs::remove_file(&backup_exe);
+        Ok(())
+    }
+
     fn install_and_start_service(source_deskflow: &Path) -> Result<()> {
         let source_exe = source_deskflow.join("runtime").join("deskflow-core.exe");
         let source_receipt = source_deskflow.join(ARCHIVE_RECEIPT);
@@ -561,24 +806,12 @@ mod platform {
             )
         });
         if !existing.0.is_null() {
-            let mut stopped = SERVICE_STATUS::default();
-            let _ = unsafe { ControlService(existing.0, SERVICE_CONTROL_STOP, &mut stopped) };
-            for _ in 0..20 {
-                if !service_running().unwrap_or(false) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(150));
-            }
-            if let Ok(Some(proc_status)) = service_status() {
-                if proc_status.dwCurrentState != SERVICE_STOPPED && proc_status.dwProcessId != 0 {
-                    terminate_pid(proc_status.dwProcessId);
-                }
-            }
+            stop_existing_service(existing.0, 0, Duration::from_secs(3));
         }
         // A prior wedged service session can leave deskflow-core.exe holding files open.
         terminate_named_processes("deskflow-core.exe");
 
-        fs::copy(&current_exe, &target_exe).context("cannot stage service binary")?;
+        replace_protected_service_binary(&current_exe, &service_dir)?;
         if let Some(sha) = current_exe_sha256() {
             fs::write(service_dir.join(SERVICE_RECEIPT), format!("{sha}\n"))?;
         }
@@ -632,21 +865,112 @@ mod platform {
             ensure!(!handle.0.is_null(), "CreateServiceW failed");
             handle
         };
-        let started = unsafe { StartServiceW(svc.0, 0, null()) };
-        if started == 0 {
-            let err = std::io::Error::last_os_error();
+        start_and_wait_service(svc.0)
+    }
+
+    fn perform_self_upgrade(request: &ServiceUpgradeRequest) -> Result<()> {
+        use std::os::windows::process::CommandExt;
+
+        let _guard = SERVICE_UPGRADE_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap();
+
+        let root = protected_root();
+        let service_dir = root.join("service");
+        let deskflow_dir = protected_deskflow_dir();
+        let service_staging = root.join("service-staging");
+        let deskflow_staging = root.join("deskflow-staging");
+
+        if service_staging.exists() {
+            let _ = fs::remove_dir_all(&service_staging);
+        }
+        if deskflow_staging.exists() {
+            let _ = fs::remove_dir_all(&deskflow_staging);
+        }
+        fs::create_dir_all(&service_dir)?;
+        fs::create_dir_all(&service_staging)?;
+        fs::create_dir_all(&deskflow_staging)?;
+        apply_file_sddl(&root, SDDL_PROTECTED_PROGRAM_DATA)?;
+        apply_file_sddl(&service_staging, SDDL_ADMIN_ONLY)?;
+        apply_file_sddl(&deskflow_staging, SDDL_ADMIN_ONLY)?;
+
+        let result = (|| -> Result<()> {
+            let staged_exe = service_staging.join("ScreenSwitch.exe");
+            fs::copy(&request.source_exe, &staged_exe)
+                .context("cannot stage upgraded service binary")?;
+            let actual_exe_sha = sha256_file(&staged_exe)?;
             ensure!(
-                err.raw_os_error() == Some(ERROR_SERVICE_ALREADY_RUNNING as i32),
-                "StartServiceW failed: {err}"
+                actual_exe_sha == request.service_exe_sha256,
+                "staged service binary digest mismatch"
             );
-        }
-        for _ in 0..40 {
-            if service_running().unwrap_or(false) {
-                return Ok(());
+
+            let staged_archive = deskflow_staging.join("runtime.tar.gz");
+            fs::copy(&request.source_archive, &staged_archive)
+                .context("cannot stage upgraded Deskflow archive")?;
+            let actual_archive_sha = sha256_file(&staged_archive)?;
+            ensure!(
+                actual_archive_sha == request.deskflow_archive_sha256,
+                "staged Deskflow archive digest mismatch"
+            );
+
+            let tar = system_directory()?.join("tar.exe");
+            let extract = std::process::Command::new(tar)
+                .creation_flags(CREATE_NO_WINDOW)
+                .arg("-xzf")
+                .arg(&staged_archive)
+                .arg("-C")
+                .arg(&deskflow_staging)
+                .output()?;
+            ensure!(
+                extract.status.success(),
+                "cannot extract upgraded Deskflow archive"
+            );
+            let _ = fs::remove_file(&staged_archive);
+            ensure!(
+                deskflow_staging
+                    .join("runtime")
+                    .join("deskflow-core.exe")
+                    .is_file(),
+                "extracted Deskflow engine missing"
+            );
+            fs::write(
+                deskflow_staging.join(ARCHIVE_RECEIPT),
+                &request.deskflow_archive_sha256,
+            )?;
+
+            preempt_active_session();
+            terminate_named_processes("deskflow-core.exe");
+
+            if deskflow_dir.exists() {
+                let backup = root.join("deskflow-old");
+                if backup.exists() {
+                    let _ = fs::remove_dir_all(&backup);
+                }
+                fs::rename(&deskflow_dir, &backup)?;
+                if let Err(err) = fs::rename(&deskflow_staging, &deskflow_dir) {
+                    let _ = fs::rename(&backup, &deskflow_dir);
+                    return Err(err.into());
+                }
+                let _ = fs::remove_dir_all(&backup);
+            } else {
+                fs::rename(&deskflow_staging, &deskflow_dir)?;
             }
-            std::thread::sleep(Duration::from_millis(150));
-        }
-        bail!("ScreenSwitchInputService did not enter running state");
+            apply_file_sddl(&deskflow_dir, SDDL_PROTECTED_PROGRAM_DATA)?;
+            ensure_service_firewall_rule(&protected_engine_path())?;
+
+            replace_protected_service_binary(&staged_exe, &service_dir)?;
+            fs::write(
+                service_dir.join(SERVICE_RECEIPT),
+                format!("{}\n", request.service_exe_sha256),
+            )?;
+            apply_file_sddl(&service_dir, SDDL_PROTECTED_PROGRAM_DATA)?;
+            Ok(())
+        })();
+
+        let _ = fs::remove_dir_all(&service_staging);
+        let _ = fs::remove_dir_all(&deskflow_staging);
+        result
     }
 
     fn copy_dir_replace(src: &Path, dst: &Path) -> Result<()> {
@@ -688,10 +1012,7 @@ mod platform {
     }
 
     fn ensure_service_firewall_rule(engine: &Path) -> Result<()> {
-        let mut system = vec![0u16; 32_768];
-        let len = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
-        ensure!(len > 0 && len < system.len(), "missing System32 directory");
-        let system_dir = PathBuf::from(OsString::from_wide(&system[..len]));
+        let system_dir = system_directory()?;
         let netsh = system_dir.join("netsh.exe");
         let rule_name = "ScreenSwitch Elevated Input Service TCP 48220";
         let _ = std::process::Command::new(&netsh)
@@ -765,6 +1086,24 @@ mod platform {
         unsafe { SetServiceStatus(handle, &status) };
     }
 
+    fn wake_pipe_listener() {
+        let pipe_name = wide_null(PIPE_NAME);
+        let handle = unsafe {
+            CreateFileW(
+                pipe_name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_NONE,
+                null(),
+                OPEN_EXISTING,
+                0,
+                null_mut(),
+            )
+        };
+        if handle != INVALID_HANDLE_VALUE {
+            unsafe { CloseHandle(handle) };
+        }
+    }
+
     unsafe extern "system" fn service_ctrl_handler(
         control: u32,
         _event_type: u32,
@@ -778,6 +1117,7 @@ mod platform {
                 if let Some(&event_raw) = STOP_EVENT_CELL.get() {
                     unsafe { SetEvent(event_raw as HANDLE) };
                 }
+                wake_pipe_listener();
                 0
             }
             SERVICE_CONTROL_INTERROGATE => 0,
@@ -935,8 +1275,10 @@ mod platform {
             ensure!(buf.len() <= MAX_REQUEST_BYTES, "oversized service request");
             if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
                 let command: ServiceCommand = serde_json::from_slice(&buf[..pos])?;
-                if let ServiceCommand::Start { request } = &command {
-                    request.validate()?;
+                match &command {
+                    ServiceCommand::Start { request } => request.validate()?,
+                    ServiceCommand::Upgrade { request } => request.validate()?,
+                    ServiceCommand::Stop => {}
                 }
                 return Ok(command);
             }
@@ -1029,7 +1371,23 @@ mod platform {
         Ok(dup_guard)
     }
 
+    fn write_pipe_line(pipe: HANDLE, line: &[u8]) {
+        let mut written = 0u32;
+        let _ = unsafe {
+            WriteFile(
+                pipe,
+                line.as_ptr(),
+                line.len() as u32,
+                &mut written,
+                null_mut(),
+            )
+        };
+        unsafe { FlushFileBuffers(pipe) };
+    }
+
     fn handle_pipe_client(pipe: HANDLE, stop_event: HANDLE) -> Result<()> {
+        use std::os::windows::process::CommandExt;
+
         let mut client_pid = 0u32;
         ensure!(
             unsafe { GetNamedPipeClientProcessId(pipe, &mut client_pid) } != 0 && client_pid != 0,
@@ -1042,17 +1400,19 @@ mod platform {
         let request = match read_command_line(pipe)? {
             ServiceCommand::Stop => {
                 preempt_active_session();
-                let ack = b"OK\n";
-                let mut written = 0u32;
-                let _ = unsafe {
-                    WriteFile(
-                        pipe,
-                        ack.as_ptr(),
-                        ack.len() as u32,
-                        &mut written,
-                        null_mut(),
-                    )
-                };
+                write_pipe_line(pipe, b"OK\n");
+                return Ok(());
+            }
+            ServiceCommand::Upgrade { request } => {
+                perform_self_upgrade(&request)?;
+                let current_pid = std::process::id();
+                let ack = format!("OK {current_pid}\n");
+                write_pipe_line(pipe, ack.as_bytes());
+                let _ = std::process::Command::new(protected_service_exe())
+                    .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+                    .arg("--restart-windows-service")
+                    .arg(current_pid.to_string())
+                    .spawn();
                 return Ok(());
             }
             ServiceCommand::Start { request } => request,
@@ -1286,17 +1646,13 @@ mod platform {
         }
     }
 
-    pub(crate) async fn spawn_session(
-        request: ServiceStartRequest,
-    ) -> Result<(ServiceSession, Box<dyn tokio::io::AsyncRead + Unpin + Send>)> {
-        use tokio::io::AsyncWriteExt;
+    async fn connect_service_pipe() -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
         use tokio::net::windows::named_pipe::ClientOptions;
 
-        request.validate()?;
         let deadline = Instant::now() + Duration::from_secs(3);
-        let client = loop {
+        loop {
             match ClientOptions::new().open(PIPE_NAME) {
-                Ok(client) => break client,
+                Ok(client) => return Ok(client),
                 Err(_) if Instant::now() < deadline => {
                     tokio::time::sleep(Duration::from_millis(60)).await;
                 }
@@ -1304,7 +1660,148 @@ mod platform {
                     return Err(error).context("cannot connect to ScreenSwitchInputService")
                 }
             }
+        }
+    }
+
+    async fn try_self_upgrade(
+        expected_archive_sha256: &str,
+        archive_path: &Path,
+        trust_path: &Path,
+    ) -> Result<u32> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let trust: ServiceTrustManifest = serde_json::from_slice(
+            &tokio::fs::read(trust_path)
+                .await
+                .context("missing windows-service-trust.json")?,
+        )?;
+        ensure!(
+            trust.version == 1,
+            "unsupported service trust manifest version"
+        );
+        let current_exe = std::env::current_exe().context("missing current executable")?;
+        let current_exe_sha = current_exe_sha256().context("cannot hash current executable")?;
+        ensure!(
+            trust.service_exe_sha256 == current_exe_sha,
+            "service trust manifest does not match current ScreenSwitch.exe"
+        );
+        ensure!(
+            trust.deskflow_archive_sha256 == expected_archive_sha256,
+            "service trust manifest does not match bundled Deskflow archive"
+        );
+        ensure!(archive_path.is_file(), "bundled Deskflow archive missing");
+        verify_service_trust_signature(
+            UPDATER_MINISIGN_PUBKEY,
+            &trust.service_exe_sha256,
+            &trust.deskflow_archive_sha256,
+            &trust.signature,
+        )?;
+
+        let source_exe = current_exe
+            .to_str()
+            .context("non-Unicode ScreenSwitch.exe path")?
+            .to_owned();
+        let source_archive = archive_path
+            .to_str()
+            .context("non-Unicode Deskflow archive path")?
+            .to_owned();
+        let request = ServiceUpgradeRequest {
+            source_exe,
+            source_archive,
+            service_exe_sha256: trust.service_exe_sha256,
+            deskflow_archive_sha256: trust.deskflow_archive_sha256,
+            signature: trust.signature,
         };
+        request.validate()?;
+
+        let mut client = connect_service_pipe().await?;
+        let mut line = serde_json::to_vec(&ServiceCommand::Upgrade { request })?;
+        line.push(b'\n');
+        client.write_all(&line).await?;
+        client.flush().await?;
+
+        let mut ack = String::new();
+        let read = tokio::time::timeout(
+            Duration::from_secs(15),
+            BufReader::new(client).read_line(&mut ack),
+        )
+        .await
+        .context("timed out waiting for service self-upgrade")??;
+        ensure!(read > 0, "service closed pipe without accepting upgrade");
+        let old_pid: u32 = ack
+            .trim()
+            .strip_prefix("OK ")
+            .and_then(|value| value.parse().ok())
+            .context("unexpected service upgrade acknowledgment")?;
+
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < deadline {
+            if let Ok(Some(proc_status)) = service_status() {
+                if proc_status.dwCurrentState == SERVICE_RUNNING
+                    && proc_status.dwProcessId != 0
+                    && proc_status.dwProcessId != old_pid
+                    && status(expected_archive_sha256)
+                {
+                    return Ok(proc_status.dwProcessId);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        bail!("upgraded ScreenSwitchInputService did not enter running state")
+    }
+
+    pub(crate) async fn ensure_ready(
+        expected_archive_sha256: &str,
+        archive_path: &Path,
+        trust_path: &Path,
+    ) -> bool {
+        if status(expected_archive_sha256) {
+            return true;
+        }
+        if CLIENT_UPGRADE_FAILED.load(Ordering::Acquire) {
+            return false;
+        }
+        if !matches!(service_status(), Ok(Some(_))) {
+            return false;
+        }
+        let _guard = CLIENT_UPGRADE_LOCK
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+        if status(expected_archive_sha256) {
+            return true;
+        }
+        if CLIENT_UPGRADE_FAILED.load(Ordering::Acquire) {
+            return false;
+        }
+        match try_self_upgrade(expected_archive_sha256, archive_path, trust_path).await {
+            Ok(new_pid) => {
+                tracing::info!(
+                    target: "screenswitch",
+                    event = "windows_service_self_upgraded",
+                    new_pid
+                );
+                true
+            }
+            Err(error) => {
+                CLIENT_UPGRADE_FAILED.store(true, Ordering::Release);
+                tracing::warn!(
+                    target: "screenswitch",
+                    event = "windows_service_self_upgrade_failed",
+                    %error
+                );
+                false
+            }
+        }
+    }
+
+    pub(crate) async fn spawn_session(
+        request: ServiceStartRequest,
+    ) -> Result<(ServiceSession, Box<dyn tokio::io::AsyncRead + Unpin + Send>)> {
+        use tokio::io::AsyncWriteExt;
+
+        request.validate()?;
+        let client = connect_service_pipe().await?;
         let (reader, mut writer) = tokio::io::split(client);
         let mut line = serde_json::to_vec(&ServiceCommand::Start { request })?;
         line.push(b'\n');
@@ -1384,5 +1881,68 @@ mod tests {
         );
         assert!(text.contains("SCREENSWITCH_BACKSPACE_TO_DELETE=1\0"));
         assert!(updated.ends_with(&[0, 0]));
+    }
+
+    #[test]
+    fn verifies_updater_pubkey_and_service_trust_signature() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let configured_b64 = conf["plugins"]["updater"]["pubkey"].as_str().unwrap();
+        let decoded_bytes = tauri_pubkey_bytes(configured_b64);
+        let decoded_str = std::str::from_utf8(&decoded_bytes).unwrap();
+        let configured_key_line = decoded_str.lines().nth(1).unwrap().trim();
+        assert_eq!(configured_key_line, UPDATER_MINISIGN_PUBKEY);
+        assert_eq!(
+            minisign_verify::PublicKey::from_base64(configured_key_line).unwrap(),
+            minisign_verify::PublicKey::from_base64(UPDATER_MINISIGN_PUBKEY).unwrap(),
+        );
+
+        let test_pubkey = "RWTEgfanHMHcqxItZ/yqfXNsAMBrt7ajTuT7Rv0NRbirfwdzDjlx6+Vb";
+        let exe_sha = format!("{:064x}", 1u8);
+        let archive_sha = format!("{:064x}", 2u8);
+        let signature = "untrusted comment: signature from tauri secret key\n\
+RUTEgfanHMHcq21LV2v8WluQxT3qAo8P6ePFwW+f8eJhn61Lip45W/Ky6WVoaZcfEiz7ROH94a8TOXb62WClVORz25429w9ZgAM=\n\
+trusted comment: timestamp:1796559097\tfile:payload.txt\n\
+OpuEcQIo5LinV7ZajlMDaPj0OGU2vfqT8SLniDzzVKtE52EMK/0YTpJjL8UGOpszfj439nNtMnAYq4H+0zd+DA==\n";
+
+        assert!(
+            verify_service_trust_signature(test_pubkey, &exe_sha, &archive_sha, signature).is_ok()
+        );
+        let tampered_exe = format!("{:064x}", 3u8);
+        assert!(verify_service_trust_signature(
+            test_pubkey,
+            &tampered_exe,
+            &archive_sha,
+            signature
+        )
+        .is_err());
+        assert!(
+            verify_service_trust_signature(test_pubkey, "short", &archive_sha, signature).is_err()
+        );
+    }
+
+    fn tauri_pubkey_bytes(encoded: &str) -> Vec<u8> {
+        let bytes = encoded.as_bytes();
+        let mut out = Vec::new();
+        let mut val = 0u32;
+        let mut bits = -8i32;
+        for &b in bytes {
+            let d = match b {
+                b'A'..=b'Z' => (b - b'A') as u32,
+                b'a'..=b'z' => (b - b'a' + 26) as u32,
+                b'0'..=b'9' => (b - b'0' + 52) as u32,
+                b'+' => 62,
+                b'/' => 63,
+                b'=' | b'\r' | b'\n' => continue,
+                _ => panic!("invalid base64"),
+            };
+            val = (val << 6) | d;
+            bits += 6;
+            if bits >= 0 {
+                out.push(((val >> bits) & 0xff) as u8);
+                bits -= 8;
+            }
+        }
+        out
     }
 }

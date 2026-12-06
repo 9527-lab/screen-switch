@@ -206,10 +206,16 @@ pub async fn permission_status(
     #[cfg(windows)]
     {
         let _ = (check_network, wol_enabled);
-        let archive_sha = state.sharing.runtime_archive_sha256().ok();
-        let service_active = archive_sha
-            .as_deref()
-            .is_some_and(crate::windows_service::status);
+        let service_active = if sharing.input {
+            state.sharing.ensure_windows_service_ready().await
+        } else {
+            state
+                .sharing
+                .runtime_archive_sha256()
+                .ok()
+                .as_deref()
+                .is_some_and(crate::windows_service::status)
+        };
         let engine = if sharing.input {
             if service_active {
                 Some(crate::windows_service::protected_engine_path())
@@ -305,6 +311,9 @@ pub async fn authorize_windows_firewall(
         if permission == Permission::WindowsElevatedInput {
             if !sharing.input {
                 return Err("input sharing is disabled".into());
+            }
+            if state.sharing.ensure_windows_service_ready().await {
+                return Ok(FirewallAuthorization::Ready);
             }
             tracing::info!(target: "screenswitch", event = "windows_service_authorization_requested");
             let engine_exe = state.sharing.unpack().await.map_err(|_| {

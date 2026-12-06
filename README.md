@@ -89,7 +89,7 @@ macOS 开启系统防火墙时，可在 **权限与安全** 中放行 ScreenSwit
 Windows 上，切屏前请在 **权限与安全** 完成两项授权：
 
 - **Deskflow 防火墙**：点击 **授权**，让内置 Deskflow 短暂监听以弹出 **允许访问**（未弹窗时可通过「打开 Windows 防火墙设置」手动放行 `%APPDATA%\com.screenswitch.desktop\input-engine\runtime-windows\runtime\deskflow-core.exe`）。
-- **登录界面与高权限控制服务**：点击 **授权** 安装受保护的 Windows 服务（`ScreenSwitchInputService`），用于以系统辅助功能令牌运行内置 Deskflow，使 macOS / 对端键鼠共享在 Windows 锁屏、用户登录界面、UAC 弹窗及管理员窗口中继续保持控制与稳定连接。
+- **登录界面与高权限控制服务**：点击 **授权** 安装受保护的 Windows 服务（`ScreenSwitchInputService`），用于以系统辅助功能令牌运行内置 Deskflow，使 macOS / 对端键鼠共享在 Windows 锁屏、用户登录界面、UAC 弹窗及管理员窗口中继续保持控制与稳定连接；首次授权后，后续已签名版本更新时会自动校验并升级该服务，无需重复授权。
 
 ## 从源码构建
 

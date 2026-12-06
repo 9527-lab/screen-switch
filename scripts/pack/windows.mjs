@@ -22,7 +22,14 @@ if (thumbprint && !/^[a-f\d]{40}$/i.test(thumbprint))
   throw new Error("Expected a 40-digit Authenticode certificate thumbprint.");
 
 run(process.execPath, [fromRoot("scripts/pack/nsis-toolchain.mjs")]);
-const overrides = { bundle: { createUpdaterArtifacts: updater } };
+const overrides = {
+  build: {
+    beforeBundleCommand: updater
+      ? "node scripts/pack/sign-service.mjs --require-key"
+      : "node scripts/pack/sign-service.mjs",
+  },
+  bundle: { createUpdaterArtifacts: updater },
+};
 if (thumbprint) {
   overrides.bundle.windows = {
     certificateThumbprint: thumbprint,

@@ -182,17 +182,19 @@ export default function MacTray() {
           <span className="mac-tray__title" title={snapshot?.displayName || undefined}>
             {snapshot?.displayName || t("trayDisplay")}
           </span>
-          <div className="mac-tray__toggle" title={t("trayShortcut")}>
-            <GlassSwitch
-              checked={snapshot?.shortcutEnabled ?? false}
-              disabled={!snapshot || busy !== null}
-              label={t("trayShortcut")}
-              onChange={(enabled) =>
-                void run("shortcut", async () => {
-                  await invoke("tray_set_shortcut", { enabled });
-                })
-              }
-            />
+          <div className="mac-tray__toggle" title={snapshot ? t("trayShortcut") : undefined}>
+            {snapshot && (
+              <GlassSwitch
+                checked={snapshot.shortcutEnabled}
+                disabled={busy !== null}
+                label={t("trayShortcut")}
+                onChange={(enabled) =>
+                  void run("shortcut", async () => {
+                    await invoke("tray_set_shortcut", { enabled });
+                  })
+                }
+              />
+            )}
           </div>
         </header>
         <div

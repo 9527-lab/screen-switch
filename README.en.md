@@ -23,7 +23,7 @@ Code on your Mac and test or play on Windows? Connect both computers to the same
 
 ## Quick switching from the menu bar
 
-Switch computers without opening the main window. Open ScreenSwitch from the menu bar to see each computer and its video input, then pick the one you want on screen. Use the toggle at the top to pause the switching shortcut, or the gear at the bottom to open Settings.
+Switch computers without opening the main window. Open ScreenSwitch from the menu bar to see each computer and its video input, then pick the one you want on screen. The toggle at the top controls the switching shortcut on this computer only and keeps its state across restarts. Use the gear at the bottom to open Settings.
 
 <img src="assets/readme/en/macos-tray.webp" width="100%" alt="ScreenSwitch macOS menu bar panel with two video inputs, a shortcut toggle, Settings, and Quit">
 

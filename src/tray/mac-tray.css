@@ -45,6 +45,11 @@ html[data-surface="tray"] #root {
 .mac-tray__toggle {
   flex: none;
 }
+.mac-tray__toggle {
+  /* Reserve the switch's space while the saved preference loads. */
+  min-width: 42px;
+  min-height: 30px;
+}
 .mac-tray__toggle .glass-switch__label {
   display: none;
 }

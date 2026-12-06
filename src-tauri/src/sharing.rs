@@ -31,8 +31,6 @@ pub struct Offer {
     pub instance: Uuid,
     pub certificate: String,
     pub can_host: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub reverse_mouse_scroll: bool,
 }
 
 impl Offer {
@@ -308,6 +306,7 @@ pub(crate) enum EngineRole {
     Host {
         shortcut: Option<String>,
         macos_key_map: Option<MacosKeyMap>,
+        reverse_mac_wheel: bool,
     },
     Receiver {
         reverse_scroll: bool,
@@ -320,25 +319,21 @@ impl EngineRole {
         local_platform: &str,
         peer_platform: &str,
         local_reverse_mouse_scroll: bool,
-        peer_reverse_mouse_scroll: bool,
         host_shortcut: Option<String>,
         local_macos_key_map: Option<MacosKeyMap>,
     ) -> Self {
+        let mac_windows_pair = local_platform == "darwin" && peer_platform == "win32";
         if local_is_host {
-            let macos_key_map = local_macos_key_map
-                .filter(|_| local_platform == "darwin" && peer_platform == "win32");
+            let macos_key_map = local_macos_key_map.filter(|_| mac_windows_pair);
             Self::Host {
                 shortcut: host_shortcut,
                 macos_key_map,
+                reverse_mac_wheel: mac_windows_pair && local_reverse_mouse_scroll,
             }
         } else {
-            let reverse_scroll = (local_platform == "darwin"
-                && peer_platform == "win32"
-                && local_reverse_mouse_scroll)
-                || (local_platform == "win32"
-                    && peer_platform == "darwin"
-                    && peer_reverse_mouse_scroll);
-            Self::Receiver { reverse_scroll }
+            Self::Receiver {
+                reverse_scroll: mac_windows_pair && local_reverse_mouse_scroll,
+            }
         }
     }
 
@@ -365,6 +360,16 @@ impl EngineRole {
             self,
             Self::Receiver {
                 reverse_scroll: true
+            }
+        )
+    }
+
+    fn reverse_mac_wheel(&self) -> bool {
+        matches!(
+            self,
+            Self::Host {
+                reverse_mac_wheel: true,
+                ..
             }
         )
     }
@@ -526,7 +531,6 @@ impl Sharing {
                         instance: Uuid::new_v4(),
                         certificate: hash(cert.der()),
                         can_host: self.manifest()?.input_route,
-                        reverse_mouse_scroll: false,
                     },
                     pem: format!("{}{}", cert.pem(), key_pair.serialize_pem()),
                 })
@@ -765,6 +769,11 @@ impl Sharing {
             } else {
                 command.env_remove("SCREENSWITCH_BACKSPACE_TO_DELETE");
             }
+            if role.reverse_mac_wheel() {
+                command.env("SCREENSWITCH_REVERSE_MAC_WHEEL", "1");
+            } else {
+                command.env_remove("SCREENSWITCH_REVERSE_MAC_WHEEL");
+            }
             command.creation_flags(0x08000000);
             command.arg("--new-instance");
             let mut child = command
@@ -836,6 +845,11 @@ impl Sharing {
             } else {
                 command.env_remove("SCREENSWITCH_BACKSPACE_TO_DELETE");
             }
+            if role.reverse_mac_wheel() {
+                command.env("SCREENSWITCH_REVERSE_MAC_WHEEL", "1");
+            } else {
+                command.env_remove("SCREENSWITCH_REVERSE_MAC_WHEEL");
+            }
             // Each ScreenSwitch instance already supervises a single child in its
             // own session directory; bypass Deskflow's global QSharedMemory check
             // so a recently terminated process can never trigger s_exitDuplicate.
@@ -872,7 +886,7 @@ impl Sharing {
                 remote.clone(),
             )));
         }
-        let reverse_shared_scroll = role.reverse_scroll();
+        let reverse_shared_scroll = role.reverse_scroll() || role.reverse_mac_wheel();
         *running = Some(Engine {
             peer,
             process,
@@ -1330,21 +1344,14 @@ mod tests {
             for peer in ["darwin", "win32", "unsupported"] {
                 for host in [true, false] {
                     for local_enabled in [true, false] {
-                        for peer_enabled in [true, false] {
-                            let role = EngineRole::for_sharing(
-                                host,
-                                local,
-                                peer,
-                                local_enabled,
-                                peer_enabled,
-                                None,
-                                None,
-                            );
-                            let expected = !host
-                                && ((local == "darwin" && peer == "win32" && local_enabled)
-                                    || (local == "win32" && peer == "darwin" && peer_enabled));
-                            assert_eq!(role.reverse_scroll(), expected);
-                        }
+                        let role =
+                            EngineRole::for_sharing(host, local, peer, local_enabled, None, None);
+                        let expected_receiver =
+                            !host && local == "darwin" && peer == "win32" && local_enabled;
+                        let expected_host_mac_wheel =
+                            host && local == "darwin" && peer == "win32" && local_enabled;
+                        assert_eq!(role.reverse_scroll(), expected_receiver);
+                        assert_eq!(role.reverse_mac_wheel(), expected_host_mac_wheel);
                     }
                 }
             }
@@ -1362,7 +1369,6 @@ mod tests {
                             host,
                             local,
                             peer,
-                            false,
                             false,
                             Some("Control+Alt+Right".into()),
                             configured,
@@ -1385,7 +1391,6 @@ mod tests {
                 true,
                 "darwin",
                 "win32",
-                false,
                 false,
                 Some("Control+Alt+Right".into()),
                 Some(map),
@@ -1518,7 +1523,6 @@ mod tests {
             instance: Uuid::new_v4(),
             certificate: "a".repeat(64),
             can_host: false,
-            reverse_mouse_scroll: false,
         };
         let mut receiver = candidate.clone();
         assert!(host_for_target(&candidate, &receiver, false).is_err());
@@ -1600,6 +1604,7 @@ mod tests {
                 EngineRole::Host {
                     shortcut: None,
                     macos_key_map: None,
+                    reverse_mac_wheel: false,
                 },
                 Uuid::new_v4(),
             )
@@ -1647,6 +1652,7 @@ mod tests {
                     EngineRole::Host {
                         shortcut: None,
                         macos_key_map: None,
+                        reverse_mac_wheel: false,
                     },
                     transition,
                 )

@@ -155,21 +155,14 @@ pub struct Control {
 }
 
 async fn local_offer(state: &AppState) -> Result<Offer> {
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut offer = state.sharing.offer().await?;
-    #[cfg(target_os = "macos")]
-    {
-        let store = state.store.lock().await;
-        offer.reverse_mouse_scroll = store.value.sharing.input && store.value.reverse_mouse_scroll;
-    }
-    Ok(offer)
+    state.sharing.offer().await
 }
 
 async fn engine_role(
     state: &AppState,
     binding: &PeerBinding,
     local_is_host: bool,
-    peer_offer: &Offer,
+    _peer_offer: &Offer,
 ) -> EngineRole {
     // Only the persisted, authenticated peer identity determines its platform.
     let local_platform = &state.lan.local().platform;
@@ -195,7 +188,6 @@ async fn engine_role(
         local_platform,
         &binding.peer.platform,
         local_reverse,
-        peer_offer.reverse_mouse_scroll,
         host_shortcut,
         local_key_map,
     )

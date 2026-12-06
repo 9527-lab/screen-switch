@@ -35,6 +35,19 @@ inline bool ddcMapPrimaryEntry(const std::string &peer, int ax, int ay, int aw, 
     return deskflow_ddc::primaryEntry({double(ax), double(ay), double(aw), double(ah)}, visible,
                                      side.at(0).toLatin1(), x, y);
 }
+
+inline void ddcUpdateRemotePointerScale(int remoteW, int remoteH) {
+    if (remoteW <= 0 || remoteH <= 0) {
+        deskflow_ddc::g_remotePointerScale.store(1.0, std::memory_order_relaxed);
+        return;
+    }
+    const auto rect = CGDisplayBounds(CGMainDisplayID());
+    deskflow_ddc::g_remotePointerScale.store(
+        deskflow_ddc::computePointerScale(rect.size.width, rect.size.height,
+                                          double(remoteW), double(remoteH)),
+        std::memory_order_relaxed);
+}
 #else
 inline bool ddcMapPrimaryEntry(const std::string &, int, int, int, int, int &, int &, bool = false) { return false; }
+inline void ddcUpdateRemotePointerScale(int, int) {}
 #endif

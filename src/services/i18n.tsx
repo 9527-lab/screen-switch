@@ -170,10 +170,9 @@ const zhCN: Record<string, string> = {
   sharingTitle: "设备间共享",
   sharingInput: "键鼠共享",
   reverseMouseScroll: "macOS 鼠标滚轮反向",
-  reverseMouseScrollHint:
-    "在 Mac 与 Windows 互享键鼠（双向）时反转滚轮方向，兼容 macOS 自然滚动与 Scroll Reverser 等工具，不影响本机键鼠或触控板。",
+  reverseMouseScrollHint: "在 Mac 与 Windows 互享键鼠（双向）时反转鼠标滚轮方向（不影响触控板）。",
   reverseMouseScrollNeedsSharing:
-    "开启键鼠共享后可修改；作用于 Mac 与 Windows 之间的双向共享滚轮。",
+    "开启键鼠共享后可修改；作用于 Mac 与 Windows 之间的双向共享鼠标滚轮。",
   macosKeyMap: "macOS 键位映射",
   macosKeyMapHint:
     "连接 Windows 设备时，将苹果键盘自动映射为 PC 对应按键（仅在 Mac 向 Windows 共享键鼠时生效，不影响本机输入）。",
@@ -491,9 +490,9 @@ const enUS: Record<string, string> = {
   sharingInput: "Keyboard and mouse sharing",
   reverseMouseScroll: "Reverse mouse wheel on macOS",
   reverseMouseScrollHint:
-    "Reverses mouse wheel direction in both directions between this Mac and Windows (compatible with macOS Natural Scrolling and Scroll Reverser). Local mice and trackpads are unchanged.",
+    "Reverses mouse wheel direction in both directions between this Mac and Windows (trackpad scrolling is unaffected).",
   reverseMouseScrollNeedsSharing:
-    "Enable keyboard and mouse sharing to change this option. It applies to shared wheel input between this Mac and Windows.",
+    "Enable keyboard and mouse sharing to change this option. It applies to shared mouse wheel input between this Mac and Windows.",
   macosKeyMap: "macOS key mapping for Windows",
   macosKeyMapHint:
     "Maps Apple keyboard keys to PC equivalents when this Mac controls a Windows computer. Local typing on this Mac is unchanged.",

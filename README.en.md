@@ -71,7 +71,7 @@ After pairing, both computers are visible at a glance.
 - **Keyboard and mouse:** Keep using the same keyboard and mouse after switching computers.
 - **Clipboard:** Copy text, web/chat images, or files on one computer and press **⌘V** or **Ctrl+V** on the other to paste into chat boxes, documents, or folders. Large files transfer on demand when pasted, with progress shown on the receiving computer.
 - Toggle either feature under **Settings → Device sharing**. Changes sync to the paired computer.
-- **Mac mouse wheel:** Reversal is on by default and can be changed under **Settings → Device sharing** when keyboard and mouse sharing is enabled. It reverses shared wheel input in both directions between Mac and Windows, staying compatible with macOS Natural Scrolling and Scroll Reverser.
+- **Mac mouse wheel:** Reversal is on by default and can be changed under **Settings → Device sharing** when keyboard and mouse sharing is enabled. It reverses mouse wheel direction in both directions between Mac and Windows while leaving trackpad scrolling unaffected.
 - **Mac key mapping for Windows:** Key mapping is on by default on macOS and can be changed under **Settings → Device sharing** when keyboard and mouse sharing is enabled. When a Mac sends input to a Windows computer, it maps `Command (⌘)` → `Ctrl`, `Control (⌃)` → `Win`, and `Option (⌥)` → `Alt` by default, with customizable targets in the mapping table for each modifier and `Delete (⌫)` (`Backspace` / `Delete`). Local typing on the Mac is unchanged.
 
 ## Software updates

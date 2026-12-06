@@ -2,9 +2,24 @@
 // Pure geometry shared by the pinned engine patch and its device-free tests.
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstdint>
 
 namespace deskflow_ddc {
+inline std::atomic<double> g_remotePointerScale{1.0};
+inline double computePointerScale(double localMainW, double localMainH,
+                                  double remoteW, double remoteH) {
+    if (!(localMainW > 0.0 && localMainH > 0.0 && remoteW > 0.0 && remoteH > 0.0)) return 1.0;
+    return std::clamp(std::min(remoteW / localMainW, remoteH / localMainH), 1.0, 4.0);
+}
+inline int32_t consumeScaledDelta(double raw, double scale, double &remainder) {
+    if (!std::isfinite(raw) || !std::isfinite(scale)) return 0;
+    remainder += raw * scale;
+    const double step = std::trunc(remainder);
+    remainder -= step;
+    return static_cast<int32_t>(step);
+}
 struct Rect { double x, y, width, height; };
 inline bool valid(const Rect &r) {
     return std::isfinite(r.x) && std::isfinite(r.y) && std::isfinite(r.width)

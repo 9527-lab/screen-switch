@@ -238,13 +238,38 @@ Server::~Server()
     });
     CFRunLoopWakeUp(m_eventTapRunLoop);
     return;
-  }`,
+  }
+  m_ddcMoveRemX = 0.0;
+  m_ddcMoveRemY = 0.0;
+  m_ddcWheelRemX = 0.0;
+  m_ddcWheelRemY = 0.0;`,
     );
   }
   edit(
     "src/lib/platform/OSXComputer.mm",
     "void OSXComputer::disable()\n{\n  showCursor();",
     "void OSXComputer::disable()\n{",
+  );
+  edit(
+    "src/lib/server/Server.cpp",
+    "    // cut over\n    m_active = dst;",
+    `    // cut over
+    m_active = dst;
+    ddcUpdateRemotePointerScale(dst == m_primaryClient ? 0 : dw, dst == m_primaryClient ? 0 : dh);`,
+  );
+  edit(
+    "src/lib/server/Server.cpp",
+    "  // update the mouse coordinates\n  if (client == m_active) {\n    m_x = x;\n    m_y = y;\n  }",
+    `  // update the mouse coordinates
+  if (client == m_active) {
+    m_x = x;
+    m_y = y;
+  }
+  if (m_active != nullptr && m_active != m_primaryClient) {
+    int32_t rx, ry, rw, rh;
+    m_active->getShape(rx, ry, rw, rh);
+    ddcUpdateRemotePointerScale(rw, rh);
+  }`,
   );
   patchMacReceiver(edit);
   edit(
@@ -291,7 +316,7 @@ function patchMacReceiver(edit) {
   edit(
     "src/lib/platform/OSXComputer.mm",
     '#include "platform/OSXClipboard.h"',
-    '#include "platform/OSXClipboard.h"\n#include "platform/DdcReceiverRoute.h"\n#include <algorithm>',
+    '#include "platform/OSXClipboard.h"\n#include "platform/DdcReceiverRoute.h"\n#include "server/DdcPrimaryEntry.h"\n#include <QtCore/qglobal.h>\n#include <algorithm>',
   );
   edit(
     "src/lib/platform/OSXComputer.h",
@@ -305,6 +330,11 @@ function patchMacReceiver(edit) {
   std::mutex m_ddcCursorMutex;
   std::array<int32_t, 4> m_ddcReceiverShape{};
   EventQueueTimer *m_ddcRouteTimer = nullptr;
+  double m_ddcMoveRemX = 0.0;
+  double m_ddcMoveRemY = 0.0;
+  mutable double m_ddcWheelRemX = 0.0;
+  mutable double m_ddcWheelRemY = 0.0;
+  void handleScrollWheelEvent(CGEventRef event);
   void refreshDdcReceiverShape(bool notify);`,
   );
   edit(
@@ -531,5 +561,63 @@ void OSXComputer::refreshDdcReceiverShape(bool notify)
     break;
   }
   return event;`,
+  );
+  // Preserve fractional Retina trackpad deltas and scale to physical remote
+  // resolution; distinguish 120 Hz continuous trackpad gestures from discrete wheel clicks.
+  edit(
+    receiverSource,
+    `    int32_t dx = (int32_t)CGEventGetIntegerValueField(event, kCGMouseEventDeltaX);
+    int32_t dy = (int32_t)CGEventGetIntegerValueField(event, kCGMouseEventDeltaY);`,
+    `    const double scale = deskflow_ddc::g_remotePointerScale.load(std::memory_order_relaxed);
+    const int32_t dx = deskflow_ddc::consumeScaledDelta(
+        CGEventGetDoubleValueField(event, kCGMouseEventDeltaX), scale, m_ddcMoveRemX);
+    const int32_t dy = deskflow_ddc::consumeScaledDelta(
+        CGEventGetDoubleValueField(event, kCGMouseEventDeltaY), scale, m_ddcMoveRemY);`,
+  );
+  edit(
+    receiverSource,
+    "bool OSXComputer::onMouseWheel(int32_t xDelta, int32_t yDelta) const",
+    `void OSXComputer::handleScrollWheelEvent(CGEventRef event)
+{
+  if (CGEventGetIntegerValueField(event, kCGScrollWheelEventIsContinuous) != 0) {
+    if (CGEventGetIntegerValueField(event, kCGScrollWheelEventScrollPhase) == kCGScrollPhaseBegan) {
+      m_ddcWheelRemX = 0.0;
+      m_ddcWheelRemY = 0.0;
+    }
+    const int32_t xDelta = deskflow_ddc::consumeScaledDelta(
+        -CGEventGetDoubleValueField(event, kCGScrollWheelEventPointDeltaAxis2), 1.5, m_ddcWheelRemX);
+    const int32_t yDelta = deskflow_ddc::consumeScaledDelta(
+        CGEventGetDoubleValueField(event, kCGScrollWheelEventPointDeltaAxis1), 1.5, m_ddcWheelRemY);
+    if (xDelta != 0 || yDelta != 0) {
+      onMouseWheel(xDelta, yDelta);
+    }
+    return;
+  }
+  int32_t xDelta = mapScrollWheelToDeskflow(
+      static_cast<int32_t>(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2)));
+  int32_t yDelta = mapScrollWheelToDeskflow(
+      static_cast<int32_t>(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1)));
+  if (qEnvironmentVariableIsSet("SCREENSWITCH_REVERSE_MAC_WHEEL")) {
+    xDelta = -xDelta;
+    yDelta = -yDelta;
+  }
+  if (xDelta != 0 || yDelta != 0) {
+    onMouseWheel(xDelta, yDelta);
+  }
+}
+
+bool OSXComputer::onMouseWheel(int32_t xDelta, int32_t yDelta) const`,
+  );
+  edit(
+    receiverSource,
+    `  case kCGEventScrollWheel:
+    computer->onMouseWheel(
+        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2)),
+        computer->mapScrollWheelToDeskflow(CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1))
+    );
+    break;`,
+    `  case kCGEventScrollWheel:
+    computer->handleScrollWheelEvent(event);
+    break;`,
   );
 }

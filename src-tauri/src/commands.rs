@@ -652,6 +652,10 @@ pub async fn receive_lan_notice(
                 Side::Peer => Side::Local,
             };
             let Ok(plan) = plan else { return };
+            if local_target == Side::Local {
+                state.sharing.stop_if_host().await;
+                crate::shortcut::set_host_yielded(app, state, false).await;
+            }
             {
                 let mut targets = state.targets.lock().await;
                 targets.paired = Some(local_target);
@@ -1433,7 +1437,7 @@ pub(crate) async fn supervise_input_sharing(app: AppHandle) {
             reconnecting = false;
             failures = 0;
             local_display_hits = 0;
-            if state.sharing.health().await == EngineHealth::Stopped {
+            if !state.sharing.holds_host_shortcut().await {
                 crate::shortcut::set_host_yielded(&app, &state, false).await;
             }
             continue;
@@ -1711,6 +1715,7 @@ pub(crate) async fn supervise_input_sharing(app: AppHandle) {
 }
 
 pub(crate) async fn sync_peer_sharing(
+    app: &AppHandle,
     state: &AppState,
     binding: &PeerBinding,
     values: SharingSettings,
@@ -1732,7 +1737,7 @@ pub(crate) async fn sync_peer_sharing(
     };
     if stop {
         state.targets.lock().await.desired_input = None;
-        state.sharing.stop().await;
+        stop_sharing_and_restore_shortcut(app, state).await;
     }
     tracing::info!(target: "screenswitch", event = "sharing_synced_from_peer");
 }

@@ -437,9 +437,12 @@ impl Sharing {
         Ok(self.identity().await?.offer.clone())
     }
 
-    pub async fn stop_if_idle(&self, access: &Mutex<()>) {
+    pub async fn stop_if_idle(&self, access: &Mutex<()>) -> bool {
         if let Ok(_guard) = access.try_lock() {
             self.stop().await;
+            true
+        } else {
+            false
         }
     }
 
@@ -449,6 +452,32 @@ impl Sharing {
             stop_engine_process(engine).await;
             tracing::info!(target: "screenswitch", event = "input_engine_stopped");
         }
+    }
+
+    pub(crate) async fn stop_if_host(&self) -> bool {
+        let existing = {
+            let mut running = self.engine.lock().await;
+            if running.as_ref().is_some_and(|engine| engine.role.is_host()) {
+                running.take()
+            } else {
+                None
+            }
+        };
+        if let Some(engine) = existing {
+            stop_engine_process(engine).await;
+            tracing::info!(target: "screenswitch", event = "input_engine_stopped");
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) async fn holds_host_shortcut(&self) -> bool {
+        let mut running = self.engine.lock().await;
+        running.as_mut().is_some_and(|engine| {
+            engine.role.host_shortcut().is_some()
+                && engine.child.try_wait().ok().flatten().is_none()
+        })
     }
 
     pub(crate) async fn health(&self) -> EngineHealth {

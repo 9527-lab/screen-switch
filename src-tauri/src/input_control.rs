@@ -195,6 +195,54 @@ async fn engine_role(
     )
 }
 
+async fn sequence_shortcut_handoff<T, SetYield, SetYieldFut, PrepareFut>(
+    yield_shortcut: bool,
+    mut set_yield: SetYield,
+    prepare: PrepareFut,
+) -> T
+where
+    SetYield: FnMut(bool) -> SetYieldFut,
+    SetYieldFut: std::future::Future<Output = ()>,
+    PrepareFut: std::future::Future<Output = T>,
+{
+    if yield_shortcut {
+        // Release the OS hotkey before Deskflow Server starts and calls RegisterHotKey.
+        set_yield(true).await;
+    }
+    let result = prepare.await;
+    if !yield_shortcut {
+        // Reclaim the OS hotkey only after `sharing.prepare` has terminated any
+        // previous Deskflow Server process that was still holding RegisterHotKey.
+        set_yield(false).await;
+    }
+    result
+}
+
+async fn prepare_engine(
+    app: &AppHandle,
+    state: &AppState,
+    local: Uuid,
+    peer_id: Uuid,
+    address: std::net::IpAddr,
+    offer: Offer,
+    role: EngineRole,
+    transition: Uuid,
+) -> Result<()> {
+    let yield_shortcut = role.host_shortcut().is_some();
+    sequence_shortcut_handoff(
+        yield_shortcut,
+        |yielded| crate::shortcut::set_host_yielded(app, state, yielded),
+        async {
+            state
+                .sharing
+                .prepare(local, peer_id, address, offer, role, transition)
+                .await
+                .context(Stage::EngineStart)
+        },
+    )
+    .await
+}
+
 pub(crate) async fn negotiate_with_retry(
     app: &AppHandle,
     state: &AppState,
@@ -374,19 +422,17 @@ impl Control {
         check_host_firewall(state, local_host).await?;
         tracing::info!(target: "screenswitch", event = "input_peer_accepted", %transition, host = local_host);
         let role = engine_role(state, &control.binding, local_host, &peer).await;
-        crate::shortcut::set_host_yielded(app, state, role.host_shortcut().is_some()).await;
-        state
-            .sharing
-            .prepare(
-                local,
-                peer_id,
-                address.ip(),
-                peer.clone(),
-                role,
-                transition,
-            )
-            .await
-            .context(Stage::EngineStart)?;
+        prepare_engine(
+            app,
+            state,
+            local,
+            peer_id,
+            address.ip(),
+            peer.clone(),
+            role,
+            transition,
+        )
+        .await?;
         // Listen for authenticated peer failure even before the TLS session is up.
         tokio::try_join!(state.sharing.wait_connected(transition), async {
             ensure!(
@@ -533,19 +579,17 @@ async fn serve(
             .await
             .context(Stage::PeerAcceptance)?;
         let role = engine_role(state, &control.binding, local_host, &offer).await;
-        crate::shortcut::set_host_yielded(app, state, role.host_shortcut().is_some()).await;
-        state
-            .sharing
-            .prepare(
-                local,
-                peer,
-                address.ip(),
-                offer.clone(),
-                role,
-                transition,
-            )
-            .await
-            .context(Stage::EngineStart)?;
+        prepare_engine(
+            app,
+            state,
+            local,
+            peer,
+            address.ip(),
+            offer.clone(),
+            role,
+            transition,
+        )
+        .await?;
         state
             .sharing
             .wait_connected(transition)
@@ -684,5 +728,37 @@ mod tests {
         assert!(frame
             .verify(receiver.local().id, &binding, nonce, Some(transition))
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn handoff_releases_before_host_start_and_reclaims_after_receiver_start() {
+        let log = std::sync::Mutex::new(Vec::new());
+        sequence_shortcut_handoff(
+            true,
+            |yielded| {
+                let log = &log;
+                async move { log.lock().unwrap().push(format!("yield:{yielded}")) }
+            },
+            async { log.lock().unwrap().push("prepare:host".into()) },
+        )
+        .await;
+        sequence_shortcut_handoff(
+            false,
+            |yielded| {
+                let log = &log;
+                async move { log.lock().unwrap().push(format!("yield:{yielded}")) }
+            },
+            async { log.lock().unwrap().push("prepare:receiver".into()) },
+        )
+        .await;
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "yield:true",
+                "prepare:host",
+                "prepare:receiver",
+                "yield:false"
+            ]
+        );
     }
 }

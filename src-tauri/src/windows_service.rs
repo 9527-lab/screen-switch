@@ -706,11 +706,27 @@ mod platform {
         }
     }
 
+    fn wait_pid_exit(pid: u32) {
+        if pid == 0 {
+            return;
+        }
+        let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+        if !handle.is_null() {
+            let _guard = unsafe { OwnedHandle::from_raw_handle(handle) };
+            unsafe { WaitForSingleObject(handle, 2000) };
+        }
+    }
+
     fn cleanup_stale_old_binary() {
         let old_exe = protected_root()
             .join("service")
             .join("ScreenSwitch.exe.old");
-        let _ = fs::remove_file(old_exe);
+        for _ in 0..10 {
+            if !old_exe.exists() || fs::remove_file(&old_exe).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn start_and_wait_service(svc: windows_sys::Win32::System::Services::SC_HANDLE) -> Result<()> {
@@ -750,6 +766,7 @@ mod platform {
         });
         ensure!(!svc.0.is_null(), "OpenServiceW failed");
         stop_existing_service(svc.0, old_pid, Duration::from_secs(5));
+        wait_pid_exit(old_pid);
         cleanup_stale_old_binary();
         start_and_wait_service(svc.0)
     }
@@ -1143,6 +1160,7 @@ mod platform {
         let _ = STOP_EVENT_CELL.set(stop_event as isize);
         set_service_status(SERVICE_START_PENDING, 3000);
         set_service_status(SERVICE_RUNNING, 0);
+        cleanup_stale_old_binary();
         service_loop(stop_event);
         set_service_status(SERVICE_STOPPED, 0);
     }

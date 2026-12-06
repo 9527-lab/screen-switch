@@ -324,7 +324,7 @@ pub(crate) async fn record_switch(state: &AppState, transition: Uuid, side: Side
         };
     }
     if side == Side::Local {
-        crate::system_wake::mark_display_awake();
+        crate::system_wake::mark_awake();
     }
     state.wake_sync.invalidate(now);
     let mut store = state.store.lock().await;
@@ -549,7 +549,7 @@ async fn sync_local_after_wake(
     };
     let result = async {
         if crate::system_wake::display_asleep() {
-            if crate::display_wake::prepare(false).await.is_err() {
+            if crate::display_wake::prepare().await.is_err() {
                 return Err("switchLocalWakeFailed".into());
             }
             tokio::time::sleep(crate::display_wake::SETTLE).await;
@@ -1300,7 +1300,7 @@ async fn apply_transition(
                 tracing::warn!(target: "screenswitch", event = "switch_blocked", %transition, reason = "peer_offline_missing_local");
                 return Err("switchOfflineMissingLocal".into());
             };
-            if crate::display_wake::prepare(false).await.is_err() {
+            if crate::display_wake::prepare().await.is_err() {
                 tracing::warn!(target: "screenswitch", event = "display_wake_failed", %transition, peer = false);
                 return Err("switchLocalWakeFailed".into());
             }
@@ -1431,7 +1431,7 @@ async fn apply_ready_transition(
 
     match side {
         Side::Local => {
-            if crate::display_wake::prepare(false).await.is_err() {
+            if crate::display_wake::prepare().await.is_err() {
                 tracing::warn!(target: "screenswitch", event = "display_wake_failed", %transition, peer = false);
                 return Err("switchLocalWakeFailed".into());
             }

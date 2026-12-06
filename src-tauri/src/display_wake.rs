@@ -32,16 +32,16 @@ pub(crate) fn is_recent_self_wake(within: Duration) -> bool {
     now_ms.saturating_sub(last_ms) <= within.as_millis() as u64
 }
 
-pub(crate) async fn prepare(remote: bool) -> anyhow::Result<()> {
+pub(crate) async fn prepare() -> anyhow::Result<()> {
     mark_self_wake();
-    tokio::time::timeout(REQUEST_TIMEOUT, request(remote)).await??;
+    tokio::time::timeout(REQUEST_TIMEOUT, request()).await??;
     mark_self_wake();
-    crate::system_wake::mark_display_awake();
+    crate::system_wake::mark_awake();
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
-async fn request(remote: bool) -> anyhow::Result<()> {
+async fn request() -> anyhow::Result<()> {
     use core_foundation::base::TCFType;
     use core_foundation::string::{CFString, CFStringRef};
 
@@ -79,14 +79,10 @@ async fn request(remote: bool) -> anyhow::Result<()> {
         anyhow::ensure!(status == 0, "display power assertion failed: {status:#x}");
         let hold = Assertion(hold);
         let mut active = 0;
-        // IOPMUserActiveType: 0 = local, 1 = remote.
-        let status = unsafe {
-            IOPMAssertionDeclareUserActivity(
-                name.as_concrete_TypeRef(),
-                u32::from(remote),
-                &mut active,
-            )
-        };
+        // kIOPMUserActiveLocal (0) turns on displays and promotes a Wake-on-LAN
+        // DarkWake into a full user wake; kIOPMUserActiveRemote (1) keeps displays off.
+        let status =
+            unsafe { IOPMAssertionDeclareUserActivity(name.as_concrete_TypeRef(), 0, &mut active) };
         anyhow::ensure!(status == 0, "display wake failed: {status:#x}");
         Ok::<_, anyhow::Error>((hold, Assertion(active)))
     })
@@ -99,7 +95,7 @@ async fn request(remote: bool) -> anyhow::Result<()> {
 }
 
 #[cfg(windows)]
-async fn request(_remote: bool) -> anyhow::Result<()> {
+async fn request() -> anyhow::Result<()> {
     use windows_sys::Win32::System::Power::{
         SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
     };
@@ -128,6 +124,6 @@ async fn request(_remote: bool) -> anyhow::Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-async fn request(_remote: bool) -> anyhow::Result<()> {
+async fn request() -> anyhow::Result<()> {
     anyhow::bail!("display wake is not supported on this platform")
 }

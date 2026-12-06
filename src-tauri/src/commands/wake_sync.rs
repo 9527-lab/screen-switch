@@ -96,6 +96,10 @@ impl WakeSync {
         self.0.lock().unwrap().peer_at(now) == Some(transition)
     }
 
+    pub(crate) fn has_active_peer(&self, now: Instant) -> bool {
+        self.0.lock().unwrap().peer_at(now).is_some()
+    }
+
     pub(crate) fn reserve_peer(
         &self,
         transition: Uuid,

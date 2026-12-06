@@ -394,7 +394,6 @@ impl Lan {
         &self.device
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
     pub async fn sync_link_now(&self, state: &AppState) {
         if let Some(socket) = self.listener.get() {
             self.send_link_updates(socket, state, Instant::now()).await;
@@ -527,6 +526,9 @@ impl Lan {
     }
 
     async fn send_link_updates(&self, socket: &UdpSocket, state: &AppState, now: Instant) {
+        if crate::system_wake::system_asleep() {
+            return;
+        }
         let (binding, outbox) = {
             let store = state.store.lock().await;
             (
@@ -673,7 +675,8 @@ impl Lan {
             share_input,
             deskflow_firewall,
             input_alert: None,
-            display_asleep: phase == Phase::Ready && crate::system_wake::display_asleep(),
+            display_asleep: phase == Phase::Ready
+                && (crate::system_wake::display_asleep() || crate::system_wake::system_asleep()),
             wake: None,
         };
         let signature = self.identity.sign_hex(&notice.signed_bytes()?);
@@ -1351,6 +1354,9 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 }
                 match message.action {
                     Action::Ping => {
+                        if crate::system_wake::system_asleep() {
+                            continue;
+                        }
                         let (settings, revisions, port, wake) = {
                             let store = state.store.lock().await;
                             // Do not send configuration to a revoked or superseded pairing.
@@ -1486,7 +1492,11 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 match notice.phase {
                     // No DDC lock here: both machines may be waiting for a reply.
                     Phase::Probe => {
-                        if crate::system_wake::system_asleep() {
+                        if should_ignore_while_asleep(
+                            notice.phase,
+                            notice.side,
+                            crate::system_wake::system_asleep(),
+                        ) {
                             continue;
                         }
                         if port.is_some()
@@ -1532,7 +1542,11 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         }
                     }
                     Phase::SyncProbe if notice.side == Side::Local => {
-                        if crate::system_wake::system_asleep() {
+                        if should_ignore_while_asleep(
+                            notice.phase,
+                            notice.side,
+                            crate::system_wake::system_asleep(),
+                        ) {
                             continue;
                         }
                         let phase = if accept_claim(&state, &binding, &notice, SwitchKind::Wake) {
@@ -1561,7 +1575,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                                     return false;
                                 }
                                 drop(store);
-                                match crate::display_wake::prepare(true).await {
+                                match crate::display_wake::prepare().await {
                                     Ok(()) => {
                                         tracing::info!(target: "screenswitch", event = "display_wake_prepared_for_peer", transition = %notice.transition);
                                         true
@@ -1582,6 +1596,9 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                                     None,
                                 ) {
                                     let _ = socket.send_to(&reply, address).await;
+                                }
+                                if phase == Phase::WakeReady {
+                                    state.lan.sync_link_now(&state).await;
                                 }
                             }
                         });
@@ -1613,6 +1630,21 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 }
             }
         }
+    }
+}
+
+fn should_ignore_while_asleep(phase: Phase, side: Side, system_asleep: bool) -> bool {
+    if !system_asleep {
+        return false;
+    }
+    match phase {
+        // A Wake-on-LAN Magic Packet wakes macOS into DarkWake without firing
+        // NSWorkspaceDidWakeNotification, so `system_asleep` stays true until
+        // `Phase::Wake` promotes the machine to a full user wake. Allow probes
+        // targeting this machine (`Side::Peer`) while ignoring away-switches.
+        Phase::Probe => side == Side::Local,
+        Phase::SyncProbe => true,
+        _ => false,
     }
 }
 
@@ -2115,5 +2147,22 @@ mod tests {
         let (sender, notice) = ready.unwrap();
         assert_eq!(sender, address);
         assert!(notice.port.is_none());
+    }
+
+    #[test]
+    fn dark_wake_allows_incoming_switch_probe_while_blocking_away_probes() {
+        assert!(!should_ignore_while_asleep(Phase::Probe, Side::Peer, false));
+        assert!(!should_ignore_while_asleep(
+            Phase::Probe,
+            Side::Local,
+            false
+        ));
+        assert!(!should_ignore_while_asleep(Phase::Probe, Side::Peer, true));
+        assert!(should_ignore_while_asleep(Phase::Probe, Side::Local, true));
+        assert!(should_ignore_while_asleep(
+            Phase::SyncProbe,
+            Side::Local,
+            true
+        ));
     }
 }

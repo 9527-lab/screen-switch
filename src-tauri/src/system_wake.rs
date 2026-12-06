@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 const EVENT_DEDUPE: Duration = Duration::from_millis(1500);
-const SELF_WAKE_GUARD: Duration = Duration::from_secs(4);
+const SELF_WAKE_GUARD: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PowerKind {
@@ -43,92 +43,142 @@ pub(crate) fn display_asleep() -> bool {
     POWER.lock().unwrap().display_slept.is_some()
 }
 
-pub(crate) fn mark_display_awake() {
-    let mut status = POWER.lock().unwrap();
-    if status.system_slept.is_none() {
-        status.display_slept = None;
-    }
+pub(crate) fn mark_awake() {
+    POWER.lock().unwrap().mark_awake(Instant::now());
 }
 
 pub(crate) fn system_asleep() -> bool {
     POWER.lock().unwrap().system_slept.is_some()
 }
 
-fn dispatch(app: &AppHandle, kind: PowerKind, source: &'static str) {
-    let state = app.state::<crate::commands::AppState>();
-    let mut status = POWER.lock().unwrap();
-    let now = Instant::now();
-    if status.last_event.is_some_and(|(prev_kind, prev_at)| {
-        prev_kind == kind && now.duration_since(prev_at) < EVENT_DEDUPE
-    }) {
-        return;
-    }
-    status.last_event = Some((kind, now));
-    let display_sleep_at = match kind {
-        PowerKind::SystemSleep => {
-            status.system_slept = Some(now);
-            status.display_slept = Some(now);
-            state.wake_sync.invalidate(now);
-            None
-        }
-        PowerKind::SystemWake => {
-            if status.system_slept.is_none()
-                && status.last_resume.is_some_and(|at| now - at < EVENT_DEDUPE)
-            {
-                return;
-            }
-            let floor = status
-                .system_slept
-                .take()
-                .or_else(|| now.checked_sub(EVENT_DEDUPE));
-            status.last_resume = Some(now);
-            state.wake_sync.resume(now, floor.unwrap_or(now));
-            None
-        }
-        PowerKind::DisplaySleep => {
-            status.display_slept = Some(now);
-            None
-        }
-        PowerKind::DisplayWake => {
-            let Some(slept_at) = status.display_slept.take() else {
-                return;
-            };
-            if status.system_slept.is_some()
-                || status.last_resume.is_some_and(|at| at >= slept_at)
-                || crate::display_wake::is_recent_self_wake(SELF_WAKE_GUARD)
-            {
-                return;
-            }
-            Some(slept_at)
-        }
-        #[cfg(windows)]
-        PowerKind::SystemShutdown => {
-            status.system_slept = Some(now);
-            state.wake_sync.invalidate(now);
-            None
-        }
-    };
-    drop(status);
+#[derive(Debug, PartialEq, Eq)]
+enum WakeEffect {
+    None,
+    SystemSleep,
+    SystemWake {
+        floor: Instant,
+    },
+    DisplaySleep,
+    DisplayWake {
+        slept_at: Instant,
+    },
+    #[cfg(windows)]
+    SystemShutdown,
+}
 
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
+impl PowerStatus {
+    fn mark_awake(&mut self, now: Instant) {
+        if self.system_slept.take().is_some() {
+            self.last_resume = Some(now);
+        }
+        self.display_slept = None;
+    }
+
+    fn apply(
+        &mut self,
+        kind: PowerKind,
+        now: Instant,
+        self_wake: bool,
+        active_peer_switch: bool,
+    ) -> WakeEffect {
+        if self.last_event.is_some_and(|(prev_kind, prev_at)| {
+            prev_kind == kind && now.duration_since(prev_at) < EVENT_DEDUPE
+        }) {
+            return WakeEffect::None;
+        }
+        self.last_event = Some((kind, now));
         match kind {
             PowerKind::SystemSleep => {
-                crate::commands::handle_system_sleep(&app, source, now).await;
+                self.system_slept = Some(now);
+                self.display_slept = Some(now);
+                WakeEffect::SystemSleep
             }
             PowerKind::SystemWake => {
-                crate::commands::reset_route_after_wake(&app, source, now).await;
+                let slept = self.system_slept.take();
+                // Promoting a DarkWake for an incoming switch delivers DidWake
+                // asynchronously after the switch has already been reserved or applied;
+                // clear the sleep flag without resetting the switch's route.
+                if self_wake || active_peer_switch {
+                    self.last_resume = Some(now);
+                    return WakeEffect::None;
+                }
+                if slept.is_none()
+                    && self
+                        .last_resume
+                        .is_some_and(|at| now.duration_since(at) < EVENT_DEDUPE)
+                {
+                    return WakeEffect::None;
+                }
+                let floor = slept
+                    .or_else(|| now.checked_sub(EVENT_DEDUPE))
+                    .unwrap_or(now);
+                self.last_resume = Some(now);
+                WakeEffect::SystemWake { floor }
             }
             PowerKind::DisplaySleep => {
-                crate::commands::handle_display_sleep(&app, source, now).await;
+                self.display_slept = Some(now);
+                WakeEffect::DisplaySleep
             }
             PowerKind::DisplayWake => {
-                if let Some(slept_at) = display_sleep_at {
-                    crate::commands::handle_display_wake(&app, source, now, slept_at).await;
+                let Some(slept_at) = self.display_slept.take() else {
+                    return WakeEffect::None;
+                };
+                if self.system_slept.is_some()
+                    || self.last_resume.is_some_and(|at| at >= slept_at)
+                    || self_wake
+                    || active_peer_switch
+                {
+                    return WakeEffect::None;
                 }
+                WakeEffect::DisplayWake { slept_at }
             }
             #[cfg(windows)]
             PowerKind::SystemShutdown => {
+                self.system_slept = Some(now);
+                WakeEffect::SystemShutdown
+            }
+        }
+    }
+}
+
+fn dispatch(app: &AppHandle, kind: PowerKind, source: &'static str) {
+    let state = app.state::<crate::commands::AppState>();
+    let now = Instant::now();
+    let self_wake = crate::display_wake::is_recent_self_wake(SELF_WAKE_GUARD);
+    let active_peer_switch = state.wake_sync.has_active_peer(now);
+    let effect = POWER
+        .lock()
+        .unwrap()
+        .apply(kind, now, self_wake, active_peer_switch);
+    match effect {
+        WakeEffect::None => return,
+        WakeEffect::SystemSleep => state.wake_sync.invalidate(now),
+        WakeEffect::SystemWake { floor } => state.wake_sync.resume(now, floor),
+        WakeEffect::DisplaySleep | WakeEffect::DisplayWake { .. } => {}
+        #[cfg(windows)]
+        WakeEffect::SystemShutdown => state.wake_sync.invalidate(now),
+    }
+
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match effect {
+            WakeEffect::None => {}
+            WakeEffect::SystemSleep => {
+                crate::commands::handle_system_sleep(&app, source, now).await;
+            }
+            WakeEffect::SystemWake { .. } => {
+                crate::commands::reset_route_after_wake(&app, source, now).await;
+                let state = app.state::<crate::commands::AppState>();
+                state.lan.sync_link_now(&state).await;
+            }
+            WakeEffect::DisplaySleep => {
+                crate::commands::handle_display_sleep(&app, source, now).await;
+            }
+            WakeEffect::DisplayWake { slept_at } => {
+                crate::commands::handle_display_wake(&app, source, now, slept_at).await;
+            }
+            #[cfg(windows)]
+            WakeEffect::SystemShutdown => {
                 crate::commands::handle_system_shutdown(&app, source).await;
             }
         }
@@ -366,4 +416,68 @@ mod platform {
     use super::*;
 
     pub(super) fn start(_app: &AppHandle) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_status() -> PowerStatus {
+        PowerStatus {
+            last_event: None,
+            system_slept: None,
+            display_slept: None,
+            last_resume: None,
+        }
+    }
+
+    #[test]
+    fn dark_wake_promotion_clears_sleep_without_resetting_active_switch() {
+        let mut status = empty_status();
+        let t0 = Instant::now();
+        assert_eq!(
+            status.apply(PowerKind::SystemSleep, t0, false, false),
+            WakeEffect::SystemSleep
+        );
+        assert!(status.system_slept.is_some());
+        assert!(status.display_slept.is_some());
+
+        let promoted = t0 + Duration::from_secs(2);
+        status.mark_awake(promoted);
+        assert!(status.system_slept.is_none());
+        assert!(status.display_slept.is_none());
+
+        // Late OS wake notifications caused by display_wake promotion must not
+        // reset the freshly established switch route or arm local wake-sync.
+        let did_wake = promoted + Duration::from_secs(2);
+        assert_eq!(
+            status.apply(PowerKind::SystemWake, did_wake, true, false),
+            WakeEffect::None
+        );
+        assert_eq!(
+            status.apply(
+                PowerKind::SystemWake,
+                did_wake + Duration::from_secs(2),
+                false,
+                true
+            ),
+            WakeEffect::None
+        );
+    }
+
+    #[test]
+    fn normal_user_wake_arms_sync_and_clears_sleep_state() {
+        let mut status = empty_status();
+        let t0 = Instant::now();
+        assert_eq!(
+            status.apply(PowerKind::SystemSleep, t0, false, false),
+            WakeEffect::SystemSleep
+        );
+        let wake = t0 + Duration::from_secs(10);
+        assert_eq!(
+            status.apply(PowerKind::SystemWake, wake, false, false),
+            WakeEffect::SystemWake { floor: t0 }
+        );
+        assert!(status.system_slept.is_none());
+    }
 }

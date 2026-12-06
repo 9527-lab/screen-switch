@@ -37,6 +37,7 @@
 - 注释说明“为什么”和约束，只描述当前行为。禁止历史叙述（如“之前/旧版/改成了/legacy/previously/v0.1.x 修复”）；变更历史只存在于 git log 与 CHANGELOG。
 - 不留死代码：未使用的模块、函数、注释掉的代码一律删除；`allow(dead_code)` 只允许以平台条件形式出现（如 `#[cfg_attr(not(windows), allow(dead_code))]`）。macOS 与 Windows 目标的 `cargo check` 都必须零警告。
 - 不写跨版本兼容分支：配对的两台电脑必须运行同一版本，局域网协议变化时直接修改，不保留旧消息格式。例外：本机持久化数据（设置、配对、设备身份）必须能被新版本读取，新增字段用 `#[serde(default)]`，不能因升级丢失用户配置。
+- DDC 只写不读：不得用显示器输入源读回值做任何切换、会话或唤醒决策（读回值普遍不可信，见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 4.4 节）；状态只来自两端确认的切换记录和明确事件。
 - 平台差异用 `#[cfg(target_os = "...")]` / `#[cfg(windows)]` 隔离在最小范围内。
 - 新增依赖要有明确理由，锁定版本并提交 `Cargo.lock` / `pnpm-lock.yaml`。
 

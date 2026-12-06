@@ -463,6 +463,7 @@ impl Lan {
         self.room.lock().unwrap().matching_binding(peer, pairing_id)
     }
 
+    #[cfg(target_os = "macos")]
     pub(crate) fn peer_input(&self, binding: &PeerBinding) -> Option<PeerInput> {
         self.presence.lock().unwrap().input(binding)
     }

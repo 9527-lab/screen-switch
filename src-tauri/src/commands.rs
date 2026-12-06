@@ -229,38 +229,6 @@ async fn notify_peer_release(state: &AppState, sender_side: Side) {
     }
 }
 
-/// Read the monitor's live VCP input source and map it to `Side::Local` or
-/// `Side::Peer` when unambiguous. Returns `None` if the display is asleep,
-/// mid-transition, unconfigured, or does not support DDC input readback.
-pub(crate) async fn observe_physical_side(state: &AppState) -> Option<Side> {
-    let (display_id, local_port, peer_port) = {
-        let store = state.store.lock().await;
-        let local_port = Port::from_config(&store.value.config)?;
-        let binding = store.value.peer_binding.as_ref()?;
-        let peer_port = state
-            .lan
-            .peer_input(binding)
-            .or_else(|| store.cached_peer_input(binding).cloned())
-            .and_then(|input| input.port);
-        (store.value.config.display_id.clone(), local_port, peer_port)
-    };
-    let current = state
-        .platform
-        .current_input_with_protocol(&display_id, local_port.protocol)
-        .await
-        .ok()
-        .flatten()?;
-    if current == local_port.value {
-        return Some(Side::Local);
-    }
-    if let Some(peer_port) = peer_port {
-        if peer_port.for_protocol(local_port.protocol) == Some(current) {
-            return Some(Side::Peer);
-        }
-    }
-    None
-}
-
 pub(crate) async fn handle_system_sleep(app: &AppHandle, source: &'static str) {
     let state = app.state::<AppState>();
     let Ok(_access) = tokio::time::timeout(Duration::from_secs(3), state.ddc_access.lock()).await
@@ -319,38 +287,20 @@ pub(crate) async fn handle_display_wake(app: &AppHandle, source: &'static str, w
             .as_ref()
             .is_some_and(|binding| !state.lan.is_peer_online(binding))
     };
-    let physical = observe_physical_side(&state).await;
-    if physical == Some(Side::Local) || peer_offline {
-        stop_sharing_and_restore_shortcut(app, &state).await;
-        {
-            let mut targets = state.targets.lock().await;
-            targets.paired = if physical == Some(Side::Local) {
-                Some(Side::Local)
-            } else {
-                None
-            };
-            targets.updated_at = Some(Instant::now());
-            targets.desired_input = None;
-        }
-        notify_peer_release(
-            &state,
-            if physical == Some(Side::Local) {
-                Side::Local
-            } else {
-                Side::Peer
-            },
-        )
-        .await;
-        hide_switch_overlay(app, &state, None).await;
-        publish_pairing(app, &state).await;
-        tracing::info!(
-            target: "screenswitch",
-            event = "display_wake_reclaimed_local_input",
-            source,
-            ?physical,
-            peer_offline
-        );
+    if !peer_offline {
+        return;
     }
+    stop_sharing_and_restore_shortcut(app, &state).await;
+    {
+        let mut targets = state.targets.lock().await;
+        targets.paired = None;
+        targets.updated_at = Some(Instant::now());
+        targets.desired_input = None;
+    }
+    notify_peer_release(&state, Side::Peer).await;
+    hide_switch_overlay(app, &state, None).await;
+    publish_pairing(app, &state).await;
+    tracing::info!(target: "screenswitch", event = "display_wake_released_offline_peer", source);
 }
 
 pub(crate) async fn reset_route_after_wake(
@@ -879,23 +829,9 @@ pub async fn toggle(app: AppHandle, state: State<'_, AppState>) -> Result<String
 
 pub(crate) async fn toggle_side(app: &AppHandle, state: &AppState) -> Result<String, String> {
     let _access = state.ddc_access.lock().await;
-    let should_probe = {
-        let targets = state.targets.lock().await;
-        targets.paired.is_none()
-            || targets
-                .updated_at
-                .is_none_or(|at| at.elapsed() >= Duration::from_secs(3))
-    };
-    let observed = if should_probe {
-        observe_physical_side(state).await
-    } else {
-        None
-    };
-    let current = match observed {
-        Some(side) => Some(side),
-        None => state.targets.lock().await.paired,
-    };
-    let next = match current {
+    // The direction comes only from the last switch both devices confirmed.
+    // Monitor input readback is never used: many displays report wrong values.
+    let next = match state.targets.lock().await.paired {
         None | Some(Side::Local) => Side::Peer,
         Some(Side::Peer) => Side::Local,
     };
@@ -1418,23 +1354,27 @@ pub(crate) async fn supervise_host_hotkey_reclaim(app: AppHandle) {
     }
 }
 
+/// Keep the Host's input session connected. The session is released only by an
+/// explicit event (a user switch, the peer's `Release`, local sleep, sharing
+/// disabled), when the peer stops answering signed heartbeats, or when
+/// reconnecting keeps failing for `RECONNECT_GIVE_UP`. While the peer still
+/// answers heartbeats (for example while its app restarts after an update),
+/// failed attempts only back off. Monitor input readback is never consulted.
 pub(crate) async fn supervise_input_sharing(app: AppHandle) {
+    const RECONNECT_GIVE_UP: Duration = Duration::from_secs(120);
+    const MAX_BACKOFF: Duration = Duration::from_secs(5);
     let state = app.state::<AppState>();
     let mut reconnecting = false;
     let mut failures: u32 = 0;
+    let mut failing_since: Option<Instant> = None;
     let mut next_attempt = Instant::now();
-    let mut last_ddc_check = Instant::now();
-    let mut local_display_hits: u8 = 0;
     loop {
         tokio::time::sleep(Duration::from_millis(900)).await;
-        let (session, updated_at) = {
-            let targets = state.targets.lock().await;
-            (targets.desired_input.clone(), targets.updated_at)
-        };
+        let session = state.targets.lock().await.desired_input.clone();
         let Some(session) = session else {
             reconnecting = false;
             failures = 0;
-            local_display_hits = 0;
+            failing_since = None;
             if state.sharing.health().await == EngineHealth::Stopped {
                 crate::shortcut::set_host_yielded(&app, &state, false).await;
             }
@@ -1454,7 +1394,7 @@ pub(crate) async fn supervise_input_sharing(app: AppHandle) {
             stop_sharing_and_restore_shortcut(&app, &state).await;
             reconnecting = false;
             failures = 0;
-            local_display_hits = 0;
+            failing_since = None;
             continue;
         }
         let peer_addr = state
@@ -1463,87 +1403,27 @@ pub(crate) async fn supervise_input_sharing(app: AppHandle) {
             .unwrap_or(session.peer_address);
         match state.sharing.health().await {
             EngineHealth::Healthy => {
+                failures = 0;
+                failing_since = None;
                 if reconnecting {
                     reconnecting = false;
-                    failures = 0;
                     tracing::info!(target: "screenswitch", event = "input_session_recovered");
                     let _ = state
                         .lan
                         .notify_input_alert(&session.binding, peer_addr, InputAlert::Recovered)
                         .await;
                 }
-                let settled = updated_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(4));
-                let interval = if local_display_hits > 0 {
-                    Duration::from_millis(2200)
-                } else {
-                    Duration::from_secs(5)
-                };
-                if settled && last_ddc_check.elapsed() >= interval {
-                    if let Ok(_guard) = state.ddc_access.try_lock() {
-                        last_ddc_check = Instant::now();
-                        if observe_physical_side(&state).await == Some(Side::Local) {
-                            local_display_hits = local_display_hits.saturating_add(1);
-                            if local_display_hits >= 2 {
-                                local_display_hits = 0;
-                                stop_sharing_and_restore_shortcut(&app, &state).await;
-                                {
-                                    let mut targets = state.targets.lock().await;
-                                    targets.paired = Some(Side::Local);
-                                    targets.updated_at = Some(Instant::now());
-                                    targets.desired_input = None;
-                                }
-                                let _ = state
-                                    .lan
-                                    .notify_session_release(
-                                        &session.binding,
-                                        peer_addr,
-                                        Side::Local,
-                                    )
-                                    .await;
-                                publish_pairing(&app, &state).await;
-                                tracing::info!(
-                                    target: "screenswitch",
-                                    event = "input_session_reconciled_to_local_display"
-                                );
-                                continue;
-                            }
-                        } else {
-                            local_display_hits = 0;
-                        }
-                    }
-                }
             }
             EngineHealth::NeedsReroute { target } => {
                 let Ok(_guard) = state.ddc_access.try_lock() else {
                     continue;
                 };
-                if observe_physical_side(&state).await == Some(Side::Local) {
-                    local_display_hits = 0;
-                    reconnecting = false;
-                    failures = 0;
-                    stop_sharing_and_restore_shortcut(&app, &state).await;
-                    {
-                        let mut targets = state.targets.lock().await;
-                        targets.paired = Some(Side::Local);
-                        targets.updated_at = Some(Instant::now());
-                        targets.desired_input = None;
-                    }
-                    let _ = state
-                        .lan
-                        .notify_session_release(&session.binding, peer_addr, Side::Local)
-                        .await;
-                    publish_pairing(&app, &state).await;
-                    tracing::info!(
-                        target: "screenswitch",
-                        event = "input_reroute_cancelled_display_is_local"
-                    );
-                    continue;
-                }
                 if state.sharing.route(Uuid::new_v4(), target).await.is_ok() {
                     tracing::info!(target: "screenswitch", event = "input_session_rerouted_after_reconnect");
+                    failures = 0;
+                    failing_since = None;
                     if reconnecting {
                         reconnecting = false;
-                        failures = 0;
                         let _ = state
                             .lan
                             .notify_input_alert(&session.binding, peer_addr, InputAlert::Recovered)
@@ -1558,24 +1438,21 @@ pub(crate) async fn supervise_input_sharing(app: AppHandle) {
                 stop_sharing_and_restore_shortcut(&app, &state).await;
                 reconnecting = false;
                 failures = 0;
-                local_display_hits = 0;
+                failing_since = None;
                 let _ = state
                     .lan
                     .notify_input_alert(&session.binding, peer_addr, InputAlert::MacPermission)
                     .await;
             }
             EngineHealth::Disconnected { elapsed } if elapsed < Duration::from_millis(2200) => {}
-            health @ (EngineHealth::Disconnected { .. }
+            EngineHealth::Disconnected { .. }
             | EngineHealth::Exited {
                 accessibility_denied: false,
             }
-            | EngineHealth::Stopped) => {
-                local_display_hits = 0;
-                let offline_too_long = matches!(
-                    health,
-                    EngineHealth::Disconnected { elapsed } if elapsed >= Duration::from_secs(6)
-                ) && !state.lan.is_peer_online(&session.binding);
-                if offline_too_long || failures >= 3 {
+            | EngineHealth::Stopped => {
+                let failing = *failing_since.get_or_insert_with(Instant::now);
+                let peer_online = state.lan.is_peer_online(&session.binding);
+                if !peer_online || failing.elapsed() >= RECONNECT_GIVE_UP {
                     stop_sharing_and_restore_shortcut(&app, &state).await;
                     {
                         let mut targets = state.targets.lock().await;
@@ -1585,6 +1462,7 @@ pub(crate) async fn supervise_input_sharing(app: AppHandle) {
                     }
                     reconnecting = false;
                     failures = 0;
+                    failing_since = None;
                     publish_pairing(&app, &state).await;
                     let _ = state
                         .lan
@@ -1592,8 +1470,8 @@ pub(crate) async fn supervise_input_sharing(app: AppHandle) {
                         .await;
                     tracing::warn!(
                         target: "screenswitch",
-                        event = "input_session_released_peer_offline",
-                        offline_too_long
+                        event = "input_session_released",
+                        peer_online
                     );
                     continue;
                 }
@@ -1603,27 +1481,6 @@ pub(crate) async fn supervise_input_sharing(app: AppHandle) {
                 let Ok(_guard) = state.ddc_access.try_lock() else {
                     continue;
                 };
-                if observe_physical_side(&state).await == Some(Side::Local) {
-                    stop_sharing_and_restore_shortcut(&app, &state).await;
-                    {
-                        let mut targets = state.targets.lock().await;
-                        targets.paired = Some(Side::Local);
-                        targets.updated_at = Some(Instant::now());
-                        targets.desired_input = None;
-                    }
-                    reconnecting = false;
-                    failures = 0;
-                    let _ = state
-                        .lan
-                        .notify_session_release(&session.binding, peer_addr, Side::Local)
-                        .await;
-                    publish_pairing(&app, &state).await;
-                    tracing::info!(
-                        target: "screenswitch",
-                        event = "input_reconnect_cancelled_display_is_local"
-                    );
-                    continue;
-                }
                 if !reconnecting {
                     reconnecting = true;
                     tracing::warn!(target: "screenswitch", event = "input_session_reconnecting");
@@ -1652,6 +1509,7 @@ pub(crate) async fn supervise_input_sharing(app: AppHandle) {
                     Ok(()) => {
                         reconnecting = false;
                         failures = 0;
+                        failing_since = None;
                         next_attempt = Instant::now();
                         tracing::info!(target: "screenswitch", event = "input_session_auto_reconnected", %transition);
                         let _ = state
@@ -1667,6 +1525,7 @@ pub(crate) async fn supervise_input_sharing(app: AppHandle) {
                             state.targets.lock().await.desired_input = None;
                             reconnecting = false;
                             failures = 0;
+                            failing_since = None;
                             let _ = state
                                 .lan
                                 .notify_input_alert(
@@ -1678,37 +1537,15 @@ pub(crate) async fn supervise_input_sharing(app: AppHandle) {
                             continue;
                         }
                         failures = failures.saturating_add(1);
+                        let backoff = (Duration::from_millis(1500) * failures).min(MAX_BACKOFF);
+                        next_attempt = Instant::now() + backoff;
                         tracing::warn!(
                             target: "screenswitch",
                             event = "input_session_reconnect_failed",
                             %transition,
-                            failures
+                            failures,
+                            ?backoff
                         );
-                        if failures >= 3 {
-                            {
-                                let mut targets = state.targets.lock().await;
-                                targets.desired_input = None;
-                                targets.paired = None;
-                                targets.updated_at = Some(Instant::now());
-                            }
-                            reconnecting = false;
-                            failures = 0;
-                            publish_pairing(&app, &state).await;
-                            let _ = state
-                                .lan
-                                .notify_input_alert(
-                                    &session.binding,
-                                    peer_addr,
-                                    InputAlert::Disconnected,
-                                )
-                                .await;
-                            tracing::warn!(
-                                target: "screenswitch",
-                                event = "input_session_released_after_retries"
-                            );
-                            continue;
-                        }
-                        next_attempt = Instant::now() + Duration::from_millis(1500);
                     }
                 }
             }

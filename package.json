@@ -1,6 +1,6 @@
 {
   "name": "screenswitch",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "description": "ScreenSwitch — switch one monitor between two computers over DDC/CI and share keyboard, mouse, and clipboard.",
   "type": "module",

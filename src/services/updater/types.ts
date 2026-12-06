@@ -19,7 +19,16 @@ export type UpdateStatus = {
   latest: UpdateInfo | null;
   lastCheckedAt: number | null;
 } & (
-  | { phase: "idle" | "checking" | "available" | "not-available" | "downloaded" | "installing" | "completed" }
+  | {
+      phase:
+        | "idle"
+        | "checking"
+        | "available"
+        | "not-available"
+        | "downloaded"
+        | "installing"
+        | "completed";
+    }
   | { phase: "downloading"; progress: UpdateProgress }
   | { phase: "error"; error: UpdateError }
 );

@@ -85,10 +85,7 @@ function keyInfo(event: KeyboardEvent): { token: string; label: string } | null 
   return null;
 }
 
-function parseValue(
-  value: string,
-  isMac: boolean,
-): { mods: string[]; key: string | null } {
+function parseValue(value: string, isMac: boolean): { mods: string[]; key: string | null } {
   if (!value.trim()) return { mods: [], key: null };
   const mods: string[] = [];
   let key: string | null = null;

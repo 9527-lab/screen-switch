@@ -81,12 +81,7 @@ interface OverlaySource {
 }
 
 export type InputAlertKind =
-  | "reconnecting"
-  | "recovered"
-  | "disconnected"
-  | "failed"
-  | "macPermission"
-  | "handshake";
+  "reconnecting" | "recovered" | "disconnected" | "failed" | "macPermission" | "handshake";
 
 export interface InputAlertOverlayEvent {
   id: string;
@@ -146,11 +141,7 @@ export const PLATFORM_LABELS: Record<string, string> = {
   unsupported: "暂不支持",
 };
 
-export function sourceLabel(
-  sources: Source[],
-  value: number | null,
-  notSet = "未设置",
-): string {
+export function sourceLabel(sources: Source[], value: number | null, notSet = "未设置"): string {
   if (value == null) return notSet;
   const preset = sources.find((s) => s.value === value);
   return preset ? preset.label : String(value);
@@ -165,10 +156,21 @@ export interface SharingSnapshot {
   peerName: string | null;
 }
 
-export type PermissionId = "localNetwork" | "deskflowAccessibility" | "clipboardAccessibility"
-  | "inputMonitoring" | "appFirewall" | "deskflowFirewall";
+export type PermissionId =
+  | "localNetwork"
+  | "deskflowAccessibility"
+  | "clipboardAccessibility"
+  | "inputMonitoring"
+  | "appFirewall"
+  | "deskflowFirewall";
 export type PermissionStatus = "granted" | "missing" | "unknown" | "ineffective" | "restricted";
-export type FirewallAuthorization = "cancelled" | "ready" | "promptNotConfirmed" | "notEffective" | "addFailed" | "verificationFailed";
+export type FirewallAuthorization =
+  | "cancelled"
+  | "ready"
+  | "promptNotConfirmed"
+  | "notEffective"
+  | "addFailed"
+  | "verificationFailed";
 export interface PermissionCheck {
   id: PermissionId;
   status: PermissionStatus;

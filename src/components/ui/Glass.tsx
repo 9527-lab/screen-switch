@@ -136,12 +136,7 @@ interface SegmentedControlProps {
   ariaLabel: string;
 }
 
-export function SegmentedControl({
-  options,
-  value,
-  onChange,
-  ariaLabel,
-}: SegmentedControlProps) {
+export function SegmentedControl({ options, value, onChange, ariaLabel }: SegmentedControlProps) {
   return (
     <div className="segmented" role="radiogroup" aria-label={ariaLabel}>
       {options.map((option) => (

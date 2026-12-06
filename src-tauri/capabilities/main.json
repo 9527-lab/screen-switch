@@ -1,11 +1,5 @@
 {
   "identifier": "main",
-  "windows": [
-    "main",
-    "overlay",
-    "paste-overlay"
-  ],
-  "permissions": [
-    "core:default"
-  ]
+  "windows": ["main", "overlay", "paste-overlay"],
+  "permissions": ["core:default"]
 }

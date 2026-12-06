@@ -33,7 +33,10 @@ export function useSharingSettings() {
       }
     }
     void poll();
-    return () => { live = false; clearTimeout(timer); };
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
   }, []);
 
   async function update(action: () => Promise<SharingSnapshot>) {
@@ -42,9 +45,15 @@ export function useSharingSettings() {
     revision.current++;
     setSaving(true);
     setSaveError(null);
-    try { setSharing(await action()); setLoadError(null); }
-    catch (cause) { setSaveError(String(cause)); }
-    finally { mutating.current = false; setSaving(false); }
+    try {
+      setSharing(await action());
+      setLoadError(null);
+    } catch (cause) {
+      setSaveError(String(cause));
+    } finally {
+      mutating.current = false;
+      setSaving(false);
+    }
   }
 
   return { sharing, saving, error: saveError ?? loadError, update };

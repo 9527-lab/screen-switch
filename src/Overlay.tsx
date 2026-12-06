@@ -119,7 +119,10 @@ export default function Overlay() {
         </span>
         <span className="overlay-copy">
           <strong title={deviceTitle}>{deviceTitle}</strong>
-          <em title={name}>{active ? `${t(preview ? "overlaySwitching" : "overlayArriving")} · ` : ""}{name}</em>
+          <em title={name}>
+            {active ? `${t(preview ? "overlaySwitching" : "overlayArriving")} · ` : ""}
+            {name}
+          </em>
         </span>
         {active && !preview && (
           <span className="overlay-check">

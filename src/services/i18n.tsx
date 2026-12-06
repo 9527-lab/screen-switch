@@ -25,13 +25,13 @@ const zhCN: Record<string, string> = {
   traySwitching: "正在切换…",
   traySettings: "打开设置",
   trayQuit: "退出 ScreenSwitch",
-  "updatesTitle": "软件更新",
-  "updatesCheck": "检查更新",
-  "updatesCurrent": "当前版本",
-  "updatesPlatform": "运行平台",
-  "updatesLatest": "最新版本",
-  "updatesLastCheck": "最后检查时间",
-  "updatesUnsupported": "仅在 macOS 或 Windows 桌面应用中可检查更新。",
+  updatesTitle: "软件更新",
+  updatesCheck: "检查更新",
+  updatesCurrent: "当前版本",
+  updatesPlatform: "运行平台",
+  updatesLatest: "最新版本",
+  updatesLastCheck: "最后检查时间",
+  updatesUnsupported: "仅在 macOS 或 Windows 桌面应用中可检查更新。",
   "updatesState-idle": "还没有检查更新。",
   "updatesState-checking": "正在检查更新…",
   "updatesState-available": "发现新版本，可以下载。",
@@ -41,19 +41,20 @@ const zhCN: Record<string, string> = {
   "updatesState-installing": "正在安装更新…",
   "updatesState-completed": "安装完成，正在重新启动…",
   "updatesError-signature": "签名验证失败，更新未安装。请重新检查更新或联系维护者。",
-  "updatesError-network": "无法从 GitHub 获取更新。请检查网络连接，或确认已有公开的更新版本，再重试。",
+  "updatesError-network":
+    "无法从 GitHub 获取更新。请检查网络连接，或确认已有公开的更新版本，再重试。",
   "updatesError-platform": "这个版本没有适用于当前平台的更新包。",
   "updatesError-check": "检查更新失败，请重试。",
   "updatesError-download": "下载更新失败，请重试。",
   "updatesError-install": "无法安装更新。请查看详情并检查安装位置的写入权限。",
   "updatesError-restart": "已安装更新，但无法重新启动。请重试或手动退出后再打开。",
-  "updatesDetails": "查看详细错误",
-  "updatesNotes": "更新日志",
-  "updatesNoNotes": "此版本未提供更新日志。",
-  "updatesPublished": "发布时间",
-  "updatesInstall": "立即安装并重启",
-  "updatesRestart": "重新启动",
-  "updatesDownload": "下载更新",
+  updatesDetails: "查看详细错误",
+  updatesNotes: "更新日志",
+  updatesNoNotes: "此版本未提供更新日志。",
+  updatesPublished: "发布时间",
+  updatesInstall: "立即安装并重启",
+  updatesRestart: "重新启动",
+  updatesDownload: "下载更新",
 
   brand: "ScreenSwitch",
   windowMinimize: "最小化",
@@ -96,17 +97,26 @@ const zhCN: Record<string, string> = {
   shareUnsupportedPair: "当前设备组合缺少支持键鼠路由的引擎。请更新两端的 ScreenSwitch。",
   switchUnbound: "尚未绑定设备。请先在两端运行 ScreenSwitch 并完成局域网绑定。",
   switchMissingLocal: "未切换：本机尚未设置信号源。请在本机选择显示器和输入端口后保存。",
-  switchDeskflowFirewallRequired: "未切换：请先在本机 ScreenSwitch 的「权限 → Deskflow 防火墙」授权键鼠共享。",
-  switchDeskflowFirewallCheck: "未切换：本机 Deskflow 防火墙未就绪。请打开「权限」重新检查，再切屏。",
-  switchPeerDeskflowFirewallRequired: "未切换：请先在对端 Windows 的 ScreenSwitch「权限 → Deskflow 防火墙」中授权。",
-  switchPeerDeskflowFirewallCheck: "未切换：对端 Windows 的 Deskflow 防火墙未就绪。请在对端的「权限」页重新检查。",
-  switchMissingPeer: "未切换：绑定设备尚未设置信号源。请在对端的 ScreenSwitch 中选择显示器和输入端口后保存。",
-  switchMissingBoth: "未切换：两台电脑都尚未设置信号源。请在两端分别保存本机的显示器和输入端口，无需重新绑定。",
-  switchOffline: "未切换：绑定设备未响应。请确认两端都在同一局域网，并运行支持此功能的新版 ScreenSwitch。",
+  switchDeskflowFirewallRequired:
+    "未切换：请先在本机 ScreenSwitch 的「权限 → Deskflow 防火墙」授权键鼠共享。",
+  switchDeskflowFirewallCheck:
+    "未切换：本机 Deskflow 防火墙未就绪。请打开「权限」重新检查，再切屏。",
+  switchPeerDeskflowFirewallRequired:
+    "未切换：请先在对端 Windows 的 ScreenSwitch「权限 → Deskflow 防火墙」中授权。",
+  switchPeerDeskflowFirewallCheck:
+    "未切换：对端 Windows 的 Deskflow 防火墙未就绪。请在对端的「权限」页重新检查。",
+  switchMissingPeer:
+    "未切换：绑定设备尚未设置信号源。请在对端的 ScreenSwitch 中选择显示器和输入端口后保存。",
+  switchMissingBoth:
+    "未切换：两台电脑都尚未设置信号源。请在两端分别保存本机的显示器和输入端口，无需重新绑定。",
+  switchOffline:
+    "未切换：绑定设备未响应。请确认两端都在同一局域网，并运行支持此功能的新版 ScreenSwitch。",
   switchOfflineMissingLocal: "未切换：本机尚未设置信号源，且绑定设备未响应，无法检查对端配置。",
   switchLocalWakeFailed: "未切换：系统未能唤醒本机的显示输出。请先唤醒本机显示器，再重试。",
-  switchPeerWakeFailed: "未切换：未能确认对端已接受显示唤醒请求。请唤醒对端电脑，并确认两端都已更新 ScreenSwitch，再重试。",
-  switchProtocolMismatch: "未切换：两端的输入协议不同，无法识别对端自定义端口。请核对两端的输入协议和端口。",
+  switchPeerWakeFailed:
+    "未切换：未能确认对端已接受显示唤醒请求。请唤醒对端电脑，并确认两端都已更新 ScreenSwitch，再重试。",
+  switchProtocolMismatch:
+    "未切换：两端的输入协议不同，无法识别对端自定义端口。请核对两端的输入协议和端口。",
   switchSourceConflict: "未切换：两端配置指向同一个输入端口。请检查各自的接线和输入源设置。",
   switchLocal: "切换到本机",
   switchPeer: "切换到另一台电脑",
@@ -143,7 +153,8 @@ const zhCN: Record<string, string> = {
 
   toastSwitchSent: "已发送切换指令",
   lanTitle: "局域网设备",
-  lanHint: "在同一局域网的两台电脑上打开最新版 ScreenSwitch，选择要绑定的设备，再由对方接受请求。无需先设置信号源。",
+  lanHint:
+    "在同一局域网的两台电脑上打开最新版 ScreenSwitch，选择要绑定的设备，再由对方接受请求。无需先设置信号源。",
   lanMe: "本机",
   lanSearching: "正在查找附近设备…",
   lanNetworkHint: "如果没有发现设备，请检查两台电脑的防火墙，以及 macOS 的本地网络权限。",
@@ -154,11 +165,14 @@ const zhCN: Record<string, string> = {
   sharingTitle: "设备间共享",
   sharingInput: "键鼠共享",
   reverseMouseScroll: "macOS 鼠标滚轮反向",
-  reverseMouseScrollHint: "在 Mac 与 Windows 互享键鼠（双向）时反转滚轮方向，兼容 macOS 自然滚动与 Scroll Reverser 等工具，不影响本机键鼠或触控板。",
-  reverseMouseScrollNeedsSharing: "开启键鼠共享后可修改；作用于 Mac 与 Windows 之间的双向共享滚轮。",
+  reverseMouseScrollHint:
+    "在 Mac 与 Windows 互享键鼠（双向）时反转滚轮方向，兼容 macOS 自然滚动与 Scroll Reverser 等工具，不影响本机键鼠或触控板。",
+  reverseMouseScrollNeedsSharing:
+    "开启键鼠共享后可修改；作用于 Mac 与 Windows 之间的双向共享滚轮。",
   sharingClipboard: "剪切板共享",
   sharingLoading: "正在读取共享设置…",
-  sharingClipboardHint: "支持跨设备复制粘贴文字、网页/聊天框图片与本地文件。图片复制后可直接粘贴到对端聊天框或文档；大文件在按 ⌘V / Ctrl+V 时自动拉取并粘贴到当前窗口或文件夹。",
+  sharingClipboardHint:
+    "支持跨设备复制粘贴文字、网页/聊天框图片与本地文件。图片复制后可直接粘贴到对端聊天框或文档；大文件在按 ⌘V / Ctrl+V 时自动拉取并粘贴到当前窗口或文件夹。",
   permissionTitle: "权限与安全",
   permissionSubtitle: "查看和管理本机所需的系统权限。",
   permissionView: "查看权限",
@@ -167,10 +181,13 @@ const zhCN: Record<string, string> = {
   permissionMissing: "未开启",
   permissionIneffective: "尚未生效",
   permissionRestricted: "受系统限制",
-  permissionMacFirewallHint: "尚未确认这款应用可以接收传入连接。打开引导后，macOS 可能要求管理员确认。",
-  permissionMacFirewallRestricted: "系统已开启「阻止所有传入连接」，单独放行应用不会生效。请在系统设置中检查该选项。",
+  permissionMacFirewallHint:
+    "尚未确认这款应用可以接收传入连接。打开引导后，macOS 可能要求管理员确认。",
+  permissionMacFirewallRestricted:
+    "系统已开启「阻止所有传入连接」，单独放行应用不会生效。请在系统设置中检查该选项。",
   permissionMacFirewallSettings: "打开防火墙设置",
-  permissionMacFirewallError: "无法完成 macOS 防火墙授权。请在「系统设置 → 网络 → 防火墙」中检查规则。",
+  permissionMacFirewallError:
+    "无法完成 macOS 防火墙授权。请在「系统设置 → 网络 → 防火墙」中检查规则。",
   permissionMacFirewallUnverified: "macOS 尚未确认入站规则已生效。请检查防火墙设置后重新检测。",
   permissionUnknown: "待确认",
   permissionGrantedTitle: "已就绪的权限",
@@ -186,7 +203,8 @@ const zhCN: Record<string, string> = {
   permissionDeskflowAccessibility: "Deskflow 辅助功能",
   permissionDeskflowAccessibilityPurpose: "允许内置 Deskflow 转发键鼠。",
   permissionClipboardAccessibility: "ScreenSwitch 辅助功能",
-  permissionClipboardAccessibilityPurpose: "让 ScreenSwitch 在接收跨设备文件后，将粘贴操作自动回放到当前应用窗口或 Finder。",
+  permissionClipboardAccessibilityPurpose:
+    "让 ScreenSwitch 在接收跨设备文件后，将粘贴操作自动回放到当前应用窗口或 Finder。",
   permissionInputMonitoring: "ScreenSwitch 输入监控",
   permissionInputMonitoringPurpose: "让 ScreenSwitch 识别粘贴快捷键，按需接收并粘贴大文件。",
   permissionOpenGuide: "打开授权引导",
@@ -194,36 +212,49 @@ const zhCN: Record<string, string> = {
   permissionFirewallCancelled: "授权请求已取消。",
   permissionFirewallError: "无法完成 Windows 防火墙授权请求。",
   permissionFirewallAddFailed: "Windows 未能添加防火墙规则。请查看诊断日志中的添加错误。",
-  permissionFirewallVerificationFailed: "无法读回并验证防火墙规则，尚不能确认授权是否成功。请查看诊断日志中的验证错误。",
+  permissionFirewallVerificationFailed:
+    "无法读回并验证防火墙规则，尚不能确认授权是否成功。请查看诊断日志中的验证错误。",
   permissionFirewallRecheck: "防火墙规则已就绪。",
   permissionFirewallAuthorize: "授权",
-  permissionFirewallWaiting: "正在等待 Windows 防火墙提示。如果出现「允许访问」，请勾选当前使用的网络类型（公用或专用）。只在信任当前局域网时授权。",
+  permissionFirewallWaiting:
+    "正在等待 Windows 防火墙提示。如果出现「允许访问」，请勾选当前使用的网络类型（公用或专用）。只在信任当前局域网时授权。",
   permissionFirewallOpenSettings: "打开 Windows 防火墙设置",
-  permissionFirewallSettingsHint: "尚未检测到授权。打开设置后，点「更改设置」，在列表中找到 deskflow-core.exe，勾选当前使用的网络类型（公用或专用），再点「确定」。",
-  permissionFirewallNotEffective: "规则已添加，但 Windows 未确认入站访问已生效。请检查是否有阻止规则或组织策略。",
-  permissionFirewallRuntimeUnavailable: "无法准备内置 Deskflow，未修改防火墙。请退出并重新打开 ScreenSwitch 后重试。",
+  permissionFirewallSettingsHint:
+    "尚未检测到授权。打开设置后，点「更改设置」，在列表中找到 deskflow-core.exe，勾选当前使用的网络类型（公用或专用），再点「确定」。",
+  permissionFirewallNotEffective:
+    "规则已添加，但 Windows 未确认入站访问已生效。请检查是否有阻止规则或组织策略。",
+  permissionFirewallRuntimeUnavailable:
+    "无法准备内置 Deskflow，未修改防火墙。请退出并重新打开 ScreenSwitch 后重试。",
   permissionAppFirewall: "ScreenSwitch 防火墙",
-  permissionAppFirewallPurpose: "允许可信局域网中的其他设备发现 ScreenSwitch，并连接已启用的共享服务。",
+  permissionAppFirewallPurpose:
+    "允许可信局域网中的其他设备发现 ScreenSwitch，并连接已启用的共享服务。",
   permissionDeskflowFirewall: "Deskflow 防火墙",
   permissionDeskflowFirewallPurpose: "允许配对的设备连接内置 Deskflow 的键鼠共享服务。",
   clipboardPastePreparing: "正在准备接收文件…",
   clipboardPasteReceiving: "正在接收文件…",
   clipboardPasteFinalizing: "文件已接收，正在准备粘贴…",
   clipboardPasteCompleted: "文件接收完成。",
-  clipboardPasteFailed: "无法粘贴文件。请确认对端在线、文件未更改、两端已更新，然后重新复制并粘贴。",
+  clipboardPasteFailed:
+    "无法粘贴文件。请确认对端在线、文件未更改、两端已更新，然后重新复制并粘贴。",
   clipboardPasteReady: "文件已就绪。请回到原来的文件夹或桌面，再按一次粘贴。",
   sharingDiagnostics: "诊断模式",
-  sharingHint: "配对后，在任一端修改键鼠或剪切板开关都会同步到另一端；如果对方离线，会在重新连接后同步。",
-  shareVideoOnlyMacPermission: "画面已切换，但 Mac 未授权 Deskflow。请在 Mac 的「系统设置 → 隐私与安全性 → 辅助功能」中允许内置 Deskflow.app，然后重试切换。",
-  shareVideoOnlyHandshake: "画面已切换，但未收到对端有效的键鼠共享应答。请确认两端运行的是同一构建版本，再重试。",
-  shareVideoOnly: "画面已切换，但键鼠共享暂未连接，正在后台自动重试。您也可以暂用当前画面电脑的键鼠。",
+  sharingHint:
+    "配对后，在任一端修改键鼠或剪切板开关都会同步到另一端；如果对方离线，会在重新连接后同步。",
+  shareVideoOnlyMacPermission:
+    "画面已切换，但 Mac 未授权 Deskflow。请在 Mac 的「系统设置 → 隐私与安全性 → 辅助功能」中允许内置 Deskflow.app，然后重试切换。",
+  shareVideoOnlyHandshake:
+    "画面已切换，但未收到对端有效的键鼠共享应答。请确认两端运行的是同一构建版本，再重试。",
+  shareVideoOnly:
+    "画面已切换，但键鼠共享暂未连接，正在后台自动重试。您也可以暂用当前画面电脑的键鼠。",
   inputShareReconnectingTitle: "键鼠共享正在自动重连…",
   inputShareReconnectingDetail: "检测到连接波动，正在后台恢复键鼠控制，无需来回切屏。",
   inputShareRecoveredTitle: "键鼠共享已恢复连接",
   inputShareRecoveredDetail: "已重新接管当前屏幕的键盘与鼠标。",
-  inputShareDisconnected: "键鼠共享连接已中断，后台仍在尝试重连。若长时间未恢复，请检查局域网连接或暂用当前电脑键鼠。",
+  inputShareDisconnected:
+    "键鼠共享连接已中断，后台仍在尝试重连。若长时间未恢复，请检查局域网连接或暂用当前电脑键鼠。",
   inputAlertFailedTitle: "键鼠共享未连接",
-  sharingDiagHint: "只在开启诊断模式时记录日志。导出双端日志需要已绑定的设备在线，且两端都已开启诊断模式。",
+  sharingDiagHint:
+    "只在开启诊断模式时记录日志。导出双端日志需要已绑定的设备在线，且两端都已开启诊断模式。",
   logsExportLocal: "导出本机日志",
   logsExportBoth: "导出双端日志",
   logsClear: "清理日志",
@@ -269,35 +300,40 @@ const enUS: Record<string, string> = {
   traySwitching: "Switching…",
   traySettings: "Open Settings",
   trayQuit: "Quit ScreenSwitch",
-  "updatesTitle": "Software update",
-  "updatesCheck": "Check for updates",
-  "updatesCurrent": "Current version",
-  "updatesPlatform": "Platform",
-  "updatesLatest": "Latest version",
-  "updatesLastCheck": "Last checked",
-  "updatesUnsupported": "Updates are available in the macOS or Windows desktop app.",
+  updatesTitle: "Software update",
+  updatesCheck: "Check for updates",
+  updatesCurrent: "Current version",
+  updatesPlatform: "Platform",
+  updatesLatest: "Latest version",
+  updatesLastCheck: "Last checked",
+  updatesUnsupported: "Updates are available in the macOS or Windows desktop app.",
   "updatesState-idle": "No update check yet.",
   "updatesState-checking": "Checking for updates…",
   "updatesState-available": "A new version is ready to download.",
   "updatesState-not-available": "You’re up to date.",
   "updatesState-downloading": "Downloading and verifying the update…",
-  "updatesState-downloaded": "Download complete and signature verified. Save your work before installing.",
+  "updatesState-downloaded":
+    "Download complete and signature verified. Save your work before installing.",
   "updatesState-installing": "Installing the update…",
   "updatesState-completed": "Update installed. Restarting…",
-  "updatesError-signature": "Signature verification failed; the update was not installed. Check again or contact the maintainer.",
-  "updatesError-network": "Could not reach the GitHub update feed. Check your connection or confirm a public update is available, then retry.",
+  "updatesError-signature":
+    "Signature verification failed; the update was not installed. Check again or contact the maintainer.",
+  "updatesError-network":
+    "Could not reach the GitHub update feed. Check your connection or confirm a public update is available, then retry.",
   "updatesError-platform": "This release does not have an update for your platform.",
   "updatesError-check": "Could not check for updates. Try again.",
   "updatesError-download": "The download failed. Try again.",
-  "updatesError-install": "Could not install the update. See details and check write permissions for the app’s location.",
-  "updatesError-restart": "The update was installed but the app could not restart. Retry or quit and reopen it manually.",
-  "updatesDetails": "Show error details",
-  "updatesNotes": "Release notes",
-  "updatesNoNotes": "No release notes were provided.",
-  "updatesPublished": "Published",
-  "updatesInstall": "Install and restart now",
-  "updatesRestart": "Restart",
-  "updatesDownload": "Download update",
+  "updatesError-install":
+    "Could not install the update. See details and check write permissions for the app’s location.",
+  "updatesError-restart":
+    "The update was installed but the app could not restart. Retry or quit and reopen it manually.",
+  updatesDetails: "Show error details",
+  updatesNotes: "Release notes",
+  updatesNoNotes: "No release notes were provided.",
+  updatesPublished: "Published",
+  updatesInstall: "Install and restart now",
+  updatesRestart: "Restart",
+  updatesDownload: "Download update",
 
   brand: "ScreenSwitch",
   windowMinimize: "Minimize",
@@ -319,7 +355,8 @@ const enUS: Record<string, string> = {
 
   ready: "Ready",
   pending: "Setup needed",
-  bridgeUnavailable: "No DDC/CI bridge detected. Make sure native dependencies are bundled with the app.",
+  bridgeUnavailable:
+    "No DDC/CI bridge detected. Make sure native dependencies are bundled with the app.",
 
   displaySetupTitle: "Display and local input",
   rescan: "Rescan",
@@ -337,21 +374,35 @@ const enUS: Record<string, string> = {
   notSet: "Not set",
   custom: "Custom…",
 
-  shareUnsupportedPair: "Neither device can supply the input-routing engine. Update ScreenSwitch on both devices.",
+  shareUnsupportedPair:
+    "Neither device can supply the input-routing engine. Update ScreenSwitch on both devices.",
   switchUnbound: "No device is paired. Run ScreenSwitch on both computers and pair them first.",
-  switchMissingLocal: "Switch cancelled: this computer has no input configured. Choose and save its display and input port.",
-  switchDeskflowFirewallRequired: "Switch cancelled: authorize Deskflow under Permissions → Deskflow firewall on this computer first.",
-  switchDeskflowFirewallCheck: "Switch cancelled: the local Deskflow firewall is not ready. Recheck it in Permissions before switching.",
-  switchPeerDeskflowFirewallRequired: "Switch cancelled: authorize Deskflow under Permissions → Deskflow firewall on the paired Windows computer first.",
-  switchPeerDeskflowFirewallCheck: "Switch cancelled: the Deskflow firewall on the paired Windows computer is not ready. Recheck it in Permissions there.",
-  switchMissingPeer: "Switch cancelled: the paired computer has no input configured. Save its display and input port in ScreenSwitch on that computer.",
-  switchMissingBoth: "Switch cancelled: neither computer has an input configured. Save each computer’s own display and input port; no need to pair again.",
-  switchOffline: "Switch cancelled: the paired computer did not respond. Make sure both are on the same LAN and running a compatible ScreenSwitch version.",
-  switchOfflineMissingLocal: "Switch cancelled: this computer has no input configured and the paired computer did not respond, so its input could not be checked.",
-  switchLocalWakeFailed: "Switch cancelled: the system could not wake this computer’s display output. Wake its display and try again.",
-  switchPeerWakeFailed: "Switch cancelled: the other computer did not confirm the display wake request. Wake the other computer, make sure ScreenSwitch is up to date on both, and try again.",
-  switchProtocolMismatch: "Switch cancelled: the peer’s custom input cannot be translated between protocols. Check both computers’ input protocols and ports.",
-  switchSourceConflict: "Switch cancelled: both computers are configured for the same input. Check the cables and input settings.",
+  switchMissingLocal:
+    "Switch cancelled: this computer has no input configured. Choose and save its display and input port.",
+  switchDeskflowFirewallRequired:
+    "Switch cancelled: authorize Deskflow under Permissions → Deskflow firewall on this computer first.",
+  switchDeskflowFirewallCheck:
+    "Switch cancelled: the local Deskflow firewall is not ready. Recheck it in Permissions before switching.",
+  switchPeerDeskflowFirewallRequired:
+    "Switch cancelled: authorize Deskflow under Permissions → Deskflow firewall on the paired Windows computer first.",
+  switchPeerDeskflowFirewallCheck:
+    "Switch cancelled: the Deskflow firewall on the paired Windows computer is not ready. Recheck it in Permissions there.",
+  switchMissingPeer:
+    "Switch cancelled: the paired computer has no input configured. Save its display and input port in ScreenSwitch on that computer.",
+  switchMissingBoth:
+    "Switch cancelled: neither computer has an input configured. Save each computer’s own display and input port; no need to pair again.",
+  switchOffline:
+    "Switch cancelled: the paired computer did not respond. Make sure both are on the same LAN and running a compatible ScreenSwitch version.",
+  switchOfflineMissingLocal:
+    "Switch cancelled: this computer has no input configured and the paired computer did not respond, so its input could not be checked.",
+  switchLocalWakeFailed:
+    "Switch cancelled: the system could not wake this computer’s display output. Wake its display and try again.",
+  switchPeerWakeFailed:
+    "Switch cancelled: the other computer did not confirm the display wake request. Wake the other computer, make sure ScreenSwitch is up to date on both, and try again.",
+  switchProtocolMismatch:
+    "Switch cancelled: the peer’s custom input cannot be translated between protocols. Check both computers’ input protocols and ports.",
+  switchSourceConflict:
+    "Switch cancelled: both computers are configured for the same input. Check the cables and input settings.",
   switchLocal: "Switch to this computer",
   switchPeer: "Switch to other computer",
 
@@ -387,10 +438,12 @@ const enUS: Record<string, string> = {
 
   toastSwitchSent: "Switch command sent",
   lanTitle: "LAN devices",
-  lanHint: "Open the current ScreenSwitch on both computers on the same LAN, select a device, and have the other device accept the request. No input setup is required to pair.",
+  lanHint:
+    "Open the current ScreenSwitch on both computers on the same LAN, select a device, and have the other device accept the request. No input setup is required to pair.",
   lanMe: "This computer",
   lanSearching: "Looking for nearby devices…",
-  lanNetworkHint: "If no devices appear, check the firewall on both computers and Local Network permission on macOS.",
+  lanNetworkHint:
+    "If no devices appear, check the firewall on both computers and Local Network permission on macOS.",
   lanBound: "Paired device",
   lanNotPaired: "Not paired",
   lanSwitchHint: "Click a device icon to switch the monitor input.",
@@ -398,24 +451,32 @@ const enUS: Record<string, string> = {
   sharingTitle: "Device sharing",
   sharingInput: "Keyboard and mouse sharing",
   reverseMouseScroll: "Reverse mouse wheel on macOS",
-  reverseMouseScrollHint: "Reverses mouse wheel direction in both directions between this Mac and Windows (compatible with macOS Natural Scrolling and Scroll Reverser). Local mice and trackpads are unchanged.",
-  reverseMouseScrollNeedsSharing: "Enable keyboard and mouse sharing to change this option. It applies to shared wheel input between this Mac and Windows.",
+  reverseMouseScrollHint:
+    "Reverses mouse wheel direction in both directions between this Mac and Windows (compatible with macOS Natural Scrolling and Scroll Reverser). Local mice and trackpads are unchanged.",
+  reverseMouseScrollNeedsSharing:
+    "Enable keyboard and mouse sharing to change this option. It applies to shared wheel input between this Mac and Windows.",
   sharingClipboard: "Clipboard sharing",
   sharingLoading: "Loading sharing settings…",
-  sharingClipboardHint: "Copy and paste text, web/chat images, and local files across devices. Images paste directly into chat boxes or documents; large files transfer on demand when you press ⌘V / Ctrl+V in any app or folder.",
+  sharingClipboardHint:
+    "Copy and paste text, web/chat images, and local files across devices. Images paste directly into chat boxes or documents; large files transfer on demand when you press ⌘V / Ctrl+V in any app or folder.",
   permissionTitle: "Permissions & Security",
   permissionSubtitle: "Review and manage required system permissions on this computer.",
   permissionView: "View permissions",
-  permissionSettingsHint: "Check system access for LAN discovery, input sharing, and clipboard sharing.",
+  permissionSettingsHint:
+    "Check system access for LAN discovery, input sharing, and clipboard sharing.",
   permissionGranted: "Ready",
   permissionMissing: "Not enabled",
   permissionIneffective: "Not active",
   permissionRestricted: "Restricted by macOS",
-  permissionMacFirewallHint: "Incoming connections for this app haven't been verified. macOS may ask an administrator to confirm.",
-  permissionMacFirewallRestricted: "Block all incoming connections is on. App exceptions won't work until that setting is changed in System Settings.",
+  permissionMacFirewallHint:
+    "Incoming connections for this app haven't been verified. macOS may ask an administrator to confirm.",
+  permissionMacFirewallRestricted:
+    "Block all incoming connections is on. App exceptions won't work until that setting is changed in System Settings.",
   permissionMacFirewallSettings: "Open Firewall Settings",
-  permissionMacFirewallError: "Could not authorize macOS Firewall access. Check the rules under System Settings → Network → Firewall.",
-  permissionMacFirewallUnverified: "macOS has not confirmed the inbound rule. Check Firewall settings, then recheck.",
+  permissionMacFirewallError:
+    "Could not authorize macOS Firewall access. Check the rules under System Settings → Network → Firewall.",
+  permissionMacFirewallUnverified:
+    "macOS has not confirmed the inbound rule. Check Firewall settings, then recheck.",
   permissionUnknown: "Unverified",
   permissionGrantedTitle: "Ready permissions",
   permissionNeedsAttention: "Some permissions need attention",
@@ -424,65 +485,90 @@ const enUS: Record<string, string> = {
   permissionRecheck: "Recheck",
   permissionChecking: "Checking…",
   permissionCheckFailed: "Could not check permissions. Try again.",
-  permissionAutoRecheck: "Checks refresh when you return from system settings. Ready items disappear from the sidebar.",
+  permissionAutoRecheck:
+    "Checks refresh when you return from system settings. Ready items disappear from the sidebar.",
   permissionLocalNetwork: "Local Network",
-  permissionLocalNetworkPurpose: "Lets ScreenSwitch discover and connect to computers on the same LAN.",
+  permissionLocalNetworkPurpose:
+    "Lets ScreenSwitch discover and connect to computers on the same LAN.",
   permissionDeskflowAccessibility: "Deskflow Accessibility",
-  permissionDeskflowAccessibilityPurpose: "Lets the bundled Deskflow forward keyboard and mouse input.",
+  permissionDeskflowAccessibilityPurpose:
+    "Lets the bundled Deskflow forward keyboard and mouse input.",
   permissionClipboardAccessibility: "ScreenSwitch Accessibility",
-  permissionClipboardAccessibilityPurpose: "Lets ScreenSwitch replay the paste shortcut to the active app or Finder once remote files are staged.",
+  permissionClipboardAccessibilityPurpose:
+    "Lets ScreenSwitch replay the paste shortcut to the active app or Finder once remote files are staged.",
   permissionInputMonitoring: "ScreenSwitch Input Monitoring",
-  permissionInputMonitoringPurpose: "Lets ScreenSwitch recognize the paste shortcut and transfer large files on demand.",
+  permissionInputMonitoringPurpose:
+    "Lets ScreenSwitch recognize the paste shortcut and transfer large files on demand.",
   permissionOpenGuide: "Open authorization guide",
   permissionGuideError: "Could not open the authorization guide. Try again.",
   permissionFirewallCancelled: "The authorization request was cancelled.",
   permissionFirewallError: "Could not complete the Windows Firewall authorization request.",
-  permissionFirewallAddFailed: "Windows could not add the firewall rule. See the diagnostic log for the add error.",
-  permissionFirewallVerificationFailed: "Could not read back and verify the firewall rule. See the diagnostic log for the verification error.",
+  permissionFirewallAddFailed:
+    "Windows could not add the firewall rule. See the diagnostic log for the add error.",
+  permissionFirewallVerificationFailed:
+    "Could not read back and verify the firewall rule. See the diagnostic log for the verification error.",
   permissionFirewallRecheck: "The firewall rules are in place.",
   permissionFirewallAuthorize: "Authorize",
-  permissionFirewallWaiting: "Waiting for Windows Firewall. If Allow access appears, select your current network type (Public or Private). Only authorize on a trusted LAN.",
+  permissionFirewallWaiting:
+    "Waiting for Windows Firewall. If Allow access appears, select your current network type (Public or Private). Only authorize on a trusted LAN.",
   permissionFirewallOpenSettings: "Open Windows Firewall settings",
-  permissionFirewallSettingsHint: "Access hasn't been confirmed. In Windows Firewall, click Change settings, find deskflow-core.exe, check the box for your current network type (Public or Private), and click OK.",
-  permissionFirewallNotEffective: "The rule is installed, but Windows did not confirm inbound access. Check for blocking rules or organization policies.",
-  permissionFirewallRuntimeUnavailable: "Could not prepare bundled Deskflow. No firewall changes were made. Quit and reopen ScreenSwitch, then try again.",
+  permissionFirewallSettingsHint:
+    "Access hasn't been confirmed. In Windows Firewall, click Change settings, find deskflow-core.exe, check the box for your current network type (Public or Private), and click OK.",
+  permissionFirewallNotEffective:
+    "The rule is installed, but Windows did not confirm inbound access. Check for blocking rules or organization policies.",
+  permissionFirewallRuntimeUnavailable:
+    "Could not prepare bundled Deskflow. No firewall changes were made. Quit and reopen ScreenSwitch, then try again.",
   permissionAppFirewall: "ScreenSwitch firewall",
-  permissionAppFirewallPurpose: "Lets computers on your trusted LAN discover ScreenSwitch and connect to enabled sharing services.",
+  permissionAppFirewallPurpose:
+    "Lets computers on your trusted LAN discover ScreenSwitch and connect to enabled sharing services.",
   permissionDeskflowFirewall: "Deskflow firewall",
-  permissionDeskflowFirewallPurpose: "Lets the paired computer connect to the bundled Deskflow input-sharing service.",
+  permissionDeskflowFirewallPurpose:
+    "Lets the paired computer connect to the bundled Deskflow input-sharing service.",
   clipboardPastePreparing: "Preparing to receive files…",
   clipboardPasteReceiving: "Receiving files…",
   clipboardPasteFinalizing: "Files received. Preparing to paste…",
   clipboardPasteCompleted: "Files received.",
-  clipboardPasteFailed: "Could not paste the files. Check that the peer is online, the files are unchanged and both apps are up to date, then copy and paste again.",
-  clipboardPasteReady: "Files are ready. Return to the original folder or desktop and press Paste again.",
+  clipboardPasteFailed:
+    "Could not paste the files. Check that the peer is online, the files are unchanged and both apps are up to date, then copy and paste again.",
+  clipboardPasteReady:
+    "Files are ready. Return to the original folder or desktop and press Paste again.",
   sharingDiagnostics: "Diagnostics",
-  sharingHint: "Keyboard/mouse and clipboard settings sync across paired devices, including when an offline device reconnects.",
-  shareVideoOnlyMacPermission: "Video switched, but macOS denied Deskflow access. On the Mac, allow the bundled Deskflow.app under System Settings → Privacy & Security → Accessibility, then retry the switch.",
-  shareVideoOnlyHandshake: "Video switched, but the other computer did not return a valid input-sharing response. Make sure both computers are running the same build, then retry.",
-  shareVideoOnly: "Video switched, but keyboard and mouse sharing did not connect yet. Retrying automatically in the background.",
+  sharingHint:
+    "Keyboard/mouse and clipboard settings sync across paired devices, including when an offline device reconnects.",
+  shareVideoOnlyMacPermission:
+    "Video switched, but macOS denied Deskflow access. On the Mac, allow the bundled Deskflow.app under System Settings → Privacy & Security → Accessibility, then retry the switch.",
+  shareVideoOnlyHandshake:
+    "Video switched, but the other computer did not return a valid input-sharing response. Make sure both computers are running the same build, then retry.",
+  shareVideoOnly:
+    "Video switched, but keyboard and mouse sharing did not connect yet. Retrying automatically in the background.",
   inputShareReconnectingTitle: "Reconnecting keyboard & mouse…",
-  inputShareReconnectingDetail: "Connection interrupted. Restoring input sharing automatically without switching screens.",
+  inputShareReconnectingDetail:
+    "Connection interrupted. Restoring input sharing automatically without switching screens.",
   inputShareRecoveredTitle: "Keyboard & mouse reconnected",
   inputShareRecoveredDetail: "Input control has been restored to this screen.",
-  inputShareDisconnected: "Keyboard and mouse sharing disconnected. Still retrying in the background—check your LAN connection or use local input.",
+  inputShareDisconnected:
+    "Keyboard and mouse sharing disconnected. Still retrying in the background—check your LAN connection or use local input.",
   inputAlertFailedTitle: "Keyboard & mouse unavailable",
-  sharingDiagHint: "Logs are recorded only while diagnostics are enabled. To export both devices’ logs, the paired device must be online and diagnostics must be enabled on both devices.",
+  sharingDiagHint:
+    "Logs are recorded only while diagnostics are enabled. To export both devices’ logs, the paired device must be online and diagnostics must be enabled on both devices.",
   logsExportLocal: "Export local logs",
   logsExportBoth: "Export both devices’ logs",
   logsClear: "Clear logs",
-  logsClearConfirm: "Delete diagnostics on this device? This won’t remove peer logs or any previous exports.",
+  logsClearConfirm:
+    "Delete diagnostics on this device? This won’t remove peer logs or any previous exports.",
   logsClearConfirmButton: "Delete local logs",
   logsClearCancel: "Cancel",
   logsExported: "Diagnostic logs exported.",
   logsCleared: "Local diagnostic logs cleared.",
   logsLocalUnavailable: "Enable diagnostics on this device first.",
-  logsPeerUnavailable: "Could not export both devices’ logs. Make sure both devices are up to date, online, and have diagnostics enabled.",
+  logsPeerUnavailable:
+    "Could not export both devices’ logs. Make sure both devices are up to date, online, and have diagnostics enabled.",
   logsExportFailed: "Could not save the logs. Check that the destination is writable.",
   logsClearFailed: "Could not clear local logs.",
   lanUnbind: "Unpair",
   lanUnbindTitle: "Unpair this device?",
-  lanUnbindHint: "Keyboard and mouse sharing will stop. If the other device is offline, it will unpair when it reconnects.",
+  lanUnbindHint:
+    "Keyboard and mouse sharing will stop. If the other device is offline, it will unpair when it reconnects.",
   lanOnline: "Online",
   lanOffline: "Offline",
   lanKeepPairing: "Keep pairing",

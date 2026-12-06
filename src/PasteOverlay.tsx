@@ -23,15 +23,21 @@ export default function PasteOverlay() {
   useEffect(() => {
     let disposed = false;
     let receivedEvent = false;
-    const subscription = listen<PasteStatus | null>("clipboard-paste-status", ({ payload }) => {
-      receivedEvent = true;
-      if (!disposed) setStatus(payload);
-    }, { target: "paste-overlay" });
-    void subscription.then(async () => {
-      if (disposed || receivedEvent) return;
-      const initial = await invoke<PasteStatus | null>("clipboard_paste_status");
-      if (!disposed && !receivedEvent) setStatus(initial);
-    }).catch(() => undefined);
+    const subscription = listen<PasteStatus | null>(
+      "clipboard-paste-status",
+      ({ payload }) => {
+        receivedEvent = true;
+        if (!disposed) setStatus(payload);
+      },
+      { target: "paste-overlay" },
+    );
+    void subscription
+      .then(async () => {
+        if (disposed || receivedEvent) return;
+        const initial = await invoke<PasteStatus | null>("clipboard_paste_status");
+        if (!disposed && !receivedEvent) setStatus(initial);
+      })
+      .catch(() => undefined);
     return () => {
       disposed = true;
       void subscription.then((off) => off()).catch(() => undefined);

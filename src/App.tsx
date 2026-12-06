@@ -70,11 +70,8 @@ export default function App() {
   const [detecting, setDetecting] = useState(false);
   const [detection, setDetection] = useState<Detection | null>(null);
 
-  const [view, setView] = useState<View>(
-    () =>
-      new URLSearchParams(window.location.search).get("view") === "settings"
-        ? "settings"
-        : "main",
+  const [view, setView] = useState<View>(() =>
+    new URLSearchParams(window.location.search).get("view") === "settings" ? "settings" : "main",
   );
   const lanPanel = useLanPanel(view === "main");
   const sharingSettings = useSharingSettings();
@@ -88,23 +85,36 @@ export default function App() {
   }
   useEffect(() => {
     let active = true;
-    void api.permissionResume().then((id) => {
-      if (active && id) {
-        setPermissionTarget({ id });
-        setView("permissions");
-      }
-    }).catch(() => undefined);
-    return () => { active = false; };
+    void api
+      .permissionResume()
+      .then((id) => {
+        if (active && id) {
+          setPermissionTarget({ id });
+          setView("permissions");
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
   }, []);
   useEffect(() => {
     let active = true;
     const subscriptions = [
-      listen("open-main", () => {
-        if (active) setView("main");
-      }, { target: "main" }),
-      listen("open-settings", () => {
-        if (active) setView("settings");
-      }, { target: "main" }),
+      listen(
+        "open-main",
+        () => {
+          if (active) setView("main");
+        },
+        { target: "main" },
+      ),
+      listen(
+        "open-settings",
+        () => {
+          if (active) setView("settings");
+        },
+        { target: "main" },
+      ),
     ];
     return () => {
       active = false;
@@ -127,13 +137,10 @@ export default function App() {
   const [saving, setSaving] = useState(false);
   const [switching, setSwitching] = useState(false);
 
-  const notify = useCallback(
-    (text: string, kind: "info" | "error" = "info") => {
-      setMessage(text);
-      setMessageKind(kind);
-    },
-    [],
-  );
+  const notify = useCallback((text: string, kind: "info" | "error" = "info") => {
+    setMessage(text);
+    setMessageKind(kind);
+  }, []);
 
   useEffect(() => {
     void api.setTheme(resolved).catch(() => undefined);
@@ -198,30 +205,49 @@ export default function App() {
 
   const sources = effectiveProtocol === "input-alt" ? ALT_SOURCES : STANDARD_SOURCES;
 
-  const config = useMemo<Config>(() => ({
-    displayId, ddcProtocol: protocol, ddcAutoProtocol: effectiveProtocol, localInput,
-    localInputLabel: localSource.label?.trim() ?? null,
-    shortcut,
-  }), [displayId, protocol, effectiveProtocol, localInput, localSource.label, shortcut]);
+  const config = useMemo<Config>(
+    () => ({
+      displayId,
+      ddcProtocol: protocol,
+      ddcAutoProtocol: effectiveProtocol,
+      localInput,
+      localInputLabel: localSource.label?.trim() ?? null,
+      shortcut,
+    }),
+    [displayId, protocol, effectiveProtocol, localInput, localSource.label, shortcut],
+  );
   const binding = pairing?.binding;
   const unsavedMapping = snapshot && !sameInputMapping(snapshot.config, config);
 
   useEffect(() => {
     let live = true;
     const subscriptions = [
-      listen<ShortcutStatus>("shortcut-changed", ({ payload }) => {
-        if (live) setSnapshot(previous => previous ? { ...previous, ...payload } : previous);
-      }, { target: "main" }),
-      listen<string>("switch-error", ({ payload }) => {
-        if (live) notify(t(payload), "error");
-      }, { target: "main" }),
-      listen<string>("switch-warning", ({ payload }) => {
-        if (live) notify(t(payload));
-      }, { target: "main" }),
+      listen<ShortcutStatus>(
+        "shortcut-changed",
+        ({ payload }) => {
+          if (live) setSnapshot((previous) => (previous ? { ...previous, ...payload } : previous));
+        },
+        { target: "main" },
+      ),
+      listen<string>(
+        "switch-error",
+        ({ payload }) => {
+          if (live) notify(t(payload), "error");
+        },
+        { target: "main" },
+      ),
+      listen<string>(
+        "switch-warning",
+        ({ payload }) => {
+          if (live) notify(t(payload));
+        },
+        { target: "main" },
+      ),
     ];
     return () => {
       live = false;
-      for (const subscription of subscriptions) void subscription.then((off) => off()).catch(() => undefined);
+      for (const subscription of subscriptions)
+        void subscription.then((off) => off()).catch(() => undefined);
     };
   }, [notify, t]);
 
@@ -284,7 +310,10 @@ export default function App() {
       notify(String(e), "error");
     } finally {
       // The source is saved even if shortcut registration failed.
-      await api.state().then(setSnapshot).catch(() => undefined);
+      await api
+        .state()
+        .then(setSnapshot)
+        .catch(() => undefined);
       setSaving(false);
     }
   }, [config, displayId, localInput, localSource.code, shortcut, identity, displayName, notify, t]);
@@ -354,13 +383,17 @@ export default function App() {
             <h1>{t(title)}</h1>
             <p>{t(subtitle)}</p>
           </div>
-          {showSwitchContext && pairing && <span className={`status-pill ${binding ? "ok" : "idle"}`}>
-            <span className="status-dot" />
-            {binding ? t("lanBound") : t("lanNotPaired")}
-          </span>}
+          {showSwitchContext && pairing && (
+            <span className={`status-pill ${binding ? "ok" : "idle"}`}>
+              <span className="status-dot" />
+              {binding ? t("lanBound") : t("lanNotPaired")}
+            </span>
+          )}
         </header>
 
-        {showSwitchContext && snapshot && !snapshot.available && <div className="notice">{t("bridgeUnavailable")}</div>}
+        {showSwitchContext && snapshot && !snapshot.available && (
+          <div className="notice">{t("bridgeUnavailable")}</div>
+        )}
 
         <div className="content-scroll" key={view}>
           {view === "main" ? (
@@ -394,7 +427,12 @@ export default function App() {
                     {detecting && <span className="detecting">{t("detecting")}</span>}
                   </div>
                 ) : (
-                  <GlassButton variant="primary" block onClick={scan} disabled={scanning || detecting}>
+                  <GlassButton
+                    variant="primary"
+                    block
+                    onClick={scan}
+                    disabled={scanning || detecting}
+                  >
                     {scanning ? t("scanning") : t("scanDisplays")}
                   </GlassButton>
                 )}
@@ -402,19 +440,39 @@ export default function App() {
                 {detection?.recommended && <p className="hint">{t("autoDetected")}</p>}
 
                 <GlassField label={t("localInput")}>
-                  <SourcePicker draft={localSource} sources={sources} onChange={setLocalSource} sideLabel={t("localInput")} disabled={detecting} />
+                  <SourcePicker
+                    draft={localSource}
+                    sources={sources}
+                    onChange={setLocalSource}
+                    sideLabel={t("localInput")}
+                    disabled={detecting}
+                  />
                 </GlassField>
                 <div className="settings-actions">
-                  <GlassButton variant="primary" onClick={() => void save()} disabled={saving || detecting}>
+                  <GlassButton
+                    variant="primary"
+                    onClick={() => void save()}
+                    disabled={saving || detecting}
+                  >
                     {saving ? t("saving") : t("save")}
                   </GlassButton>
                 </div>
               </GlassCard>
-              <PeerPairing pairing={pairing} {...lanPanel} switching={switching || saving}
-                unsavedMapping={!!unsavedMapping} onSwitch={(side) => void switchSide(side)} />
+              <PeerPairing
+                pairing={pairing}
+                {...lanPanel}
+                switching={switching || saving}
+                unsavedMapping={!!unsavedMapping}
+                onSwitch={(side) => void switchSide(side)}
+              />
             </>
           ) : view === "permissions" ? (
-            <PermissionGuide {...permissions} pending={pendingPermissions} target={permissionTarget} macOS={platform === "darwin"} />
+            <PermissionGuide
+              {...permissions}
+              pending={pendingPermissions}
+              target={permissionTarget}
+              macOS={platform === "darwin"}
+            />
           ) : view === "about" ? (
             <SoftwareUpdate />
           ) : (
@@ -422,7 +480,17 @@ export default function App() {
               <GlassCard title={t("shortcutTitle")}>
                 <GlassField
                   label={t("shortcutLabel")}
-                  hint={snapshot && t(!snapshot.shortcutEnabled ? "shortcutDisabled" : snapshot.shortcutRegistered ? "shortcutRegistered" : "shortcutNotRegistered") || undefined}
+                  hint={
+                    (snapshot &&
+                      t(
+                        !snapshot.shortcutEnabled
+                          ? "shortcutDisabled"
+                          : snapshot.shortcutRegistered
+                            ? "shortcutRegistered"
+                            : "shortcutNotRegistered",
+                      )) ||
+                    undefined
+                  }
                 >
                   <ShortcutRecorder
                     value={shortcut}
@@ -433,11 +501,13 @@ export default function App() {
               </GlassCard>
 
               <GlassCard title={t("generalTitle")}>
-                {snapshot && <GlassSwitch
-                  checked={autostart}
-                  onChange={toggleAutostart}
-                  label={t("autostartLabel")}
-                />}
+                {snapshot && (
+                  <GlassSwitch
+                    checked={autostart}
+                    onChange={toggleAutostart}
+                    label={t("autostartLabel")}
+                  />
+                )}
                 <GlassField label={t("languageLabel")}>
                   <SegmentedControl
                     ariaLabel={t("languageLabel")}
@@ -453,9 +523,15 @@ export default function App() {
 
               <SharingOptions {...sharingSettings} />
 
-              <GlassCard title={t("permissionTitle")} action={<GlassButton size="sm" onClick={() => openPermissions()}>
-                <ShieldIcon size={14} />{t("permissionView")}
-              </GlassButton>}>
+              <GlassCard
+                title={t("permissionTitle")}
+                action={
+                  <GlassButton size="sm" onClick={() => openPermissions()}>
+                    <ShieldIcon size={14} />
+                    {t("permissionView")}
+                  </GlassButton>
+                }
+              >
                 <p className="hint">{t("permissionSettingsHint")}</p>
               </GlassCard>
 
@@ -522,7 +598,9 @@ function Sidebar(props: {
           className={view === "main" ? "is-active" : ""}
           onClick={() => onNavigate("main")}
         >
-          <span className="sidebar__nav-icon"><DesktopIcon size={17} /></span>
+          <span className="sidebar__nav-icon">
+            <DesktopIcon size={17} />
+          </span>
           <span>{t("navSwitch")}</span>
         </button>
         <button
@@ -530,7 +608,9 @@ function Sidebar(props: {
           className={view === "settings" ? "is-active" : ""}
           onClick={() => onNavigate("settings")}
         >
-          <span className="sidebar__nav-icon"><SettingsIcon size={15} strokeWidth={2} /></span>
+          <span className="sidebar__nav-icon">
+            <SettingsIcon size={15} strokeWidth={2} />
+          </span>
           <span>{t("navSettings")}</span>
         </button>
         <button
@@ -538,12 +618,18 @@ function Sidebar(props: {
           className={view === "about" ? "is-active" : ""}
           onClick={() => onNavigate("about")}
         >
-          <span className="sidebar__nav-icon"><InfoIcon size={18} strokeWidth={1.65} /></span>
+          <span className="sidebar__nav-icon">
+            <InfoIcon size={18} strokeWidth={1.65} />
+          </span>
           <span>{t("navAbout")}</span>
         </button>
       </nav>
 
-      <PermissionReminders pending={props.pendingPermissions} selected={props.selectedPermission} onOpen={props.onOpenPermissions} />
+      <PermissionReminders
+        pending={props.pendingPermissions}
+        selected={props.selectedPermission}
+        onOpen={props.onOpenPermissions}
+      />
 
       <div className="sidebar__footer">
         <SegmentedControl
@@ -561,7 +647,13 @@ function Sidebar(props: {
   );
 }
 
-function SourcePicker({ draft, sources, onChange, sideLabel, disabled }: {
+function SourcePicker({
+  draft,
+  sources,
+  onChange,
+  sideLabel,
+  disabled,
+}: {
   draft: InputDraft;
   sources: Source[];
   onChange: (draft: InputDraft) => void;
@@ -590,7 +682,9 @@ function SourcePicker({ draft, sources, onChange, sideLabel, disabled }: {
       >
         <option value="empty">{t("notSet")}</option>
         {sources.map((source) => (
-          <option key={source.value} value={source.value}>{source.label}</option>
+          <option key={source.value} value={source.value}>
+            {source.label}
+          </option>
         ))}
         <option value="custom">{t("custom")}</option>
       </select>
@@ -620,7 +714,11 @@ function SourcePicker({ draft, sources, onChange, sideLabel, disabled }: {
               />
             </label>
           </div>
-          {invalidCode && <p className="hint" role="status">{t("errInputCode")}</p>}
+          {invalidCode && (
+            <p className="hint" role="status">
+              {t("errInputCode")}
+            </p>
+          )}
         </>
       )}
     </div>

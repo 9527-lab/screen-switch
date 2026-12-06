@@ -1171,8 +1171,8 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                                 .and_then(|binding| lan.peer_services(binding))
                                 .is_some_and(|(_, peer)| !peer.input)
                     };
-                    if should_stop {
-                        state.sharing.stop_if_idle(&state.ddc_access).await;
+                    if should_stop && state.sharing.stop_if_idle(&state.ddc_access).await {
+                        crate::shortcut::set_host_yielded(&app, &state, false).await;
                     }
                 }
                 continue;
@@ -1344,6 +1344,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                             let app = app.clone();
                             tauri::async_runtime::spawn(async move {
                                 commands::sync_peer_sharing(
+                                    &app,
                                     &app.state::<AppState>(),
                                     &binding,
                                     values,

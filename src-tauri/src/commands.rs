@@ -88,9 +88,11 @@ impl SwitchTargets {
     }
 }
 
-const PEER_WAIT: Duration = Duration::from_secs(8);
 const OVERLAY_WAKING_TTL_MS: u64 = 12_000;
+const OVERLAY_WOL_TTL_MS: u64 = 25_000;
+const OVERLAY_WAITING_TTL_MS: u64 = 4_000;
 const OVERLAY_WAKING_MIN_MS: u64 = 350;
+const OVERLAY_CONNECTING_MIN_MS: u64 = 450;
 const OVERLAY_PREVIEW_MS: u64 = 500;
 const OVERLAY_PREVIEW_TTL_MS: u64 = 1400;
 const OVERLAY_ARRIVAL_MS: u64 = 3000;
@@ -219,22 +221,34 @@ async fn show_switch_overlay(
     show_overlay(app, state, transition, duration, "switch-overlay", payload).await
 }
 
+#[derive(Clone, Copy)]
+enum WakeOverlayKind {
+    Display,
+    Wol,
+    Connecting,
+}
+
 async fn show_wake_overlay(
     app: &AppHandle,
     state: &AppState,
     transition: Uuid,
     device: &str,
-    waiting: bool,
+    kind: WakeOverlayKind,
 ) -> bool {
+    let (duration, phase) = match kind {
+        WakeOverlayKind::Display => (OVERLAY_WAKING_TTL_MS, "waking"),
+        WakeOverlayKind::Wol => (OVERLAY_WOL_TTL_MS, "wol"),
+        WakeOverlayKind::Connecting => (OVERLAY_WAITING_TTL_MS, "waiting"),
+    };
     show_overlay(
         app,
         state,
         transition,
-        OVERLAY_WAKING_TTL_MS,
+        duration,
         "switch-overlay",
         WakeOverlayPayload {
             id: transition,
-            phase: if waiting { "waiting" } else { "waking" },
+            phase,
             device,
         },
     )
@@ -339,31 +353,32 @@ async fn release_local_route(app: &AppHandle, state: &AppState) {
     stop_sharing_and_restore_shortcut(app, state).await;
 }
 
-async fn persist_and_notify_power_transition(
-    app: &AppHandle,
-    state: &AppState,
-    power_state: crate::wake_manager::PeerPowerState,
-) {
-    let allow_wifi = state.store.lock().await.value.wol.allow_wifi_wowlan;
-    let profile = tokio::task::spawn_blocking(move || {
-        crate::wake_manager::refresh_local_capability(allow_wifi).to_profile()
-    })
-    .await
-    .ok();
-    let (record, binding) = {
+async fn persist_and_notify_sleep(app: &AppHandle, state: &AppState) {
+    #[cfg(windows)]
+    let wake = {
+        let adapters = tokio::task::spawn_blocking(crate::wake_manager::refresh_windows_adapters)
+            .await
+            .unwrap_or_default();
         let mut store = state.store.lock().await;
-        if let Some(profile) = profile.as_ref() {
-            store.value.local_wake_profile = Some(profile.clone());
+        if !adapters.is_empty() {
+            store.value.local_wake_adapters = adapters.clone();
             let _ = store.save();
         }
+        Some(crate::wake_manager::local_peer_wake_state(&store.value))
+    };
+    #[cfg(not(windows))]
+    let wake = None;
+
+    let (record, binding) = {
         let targets = state.targets.lock().await;
+        let store = state.store.lock().await;
         (targets.record, store.value.peer_binding.clone())
     };
     if let Some(binding) = binding {
         let transition = record.map_or_else(Uuid::new_v4, |r| r.transition);
         state
             .lan
-            .notify_power_release(&binding, transition, power_state, profile)
+            .notify_sleep_release(&binding, transition, wake)
             .await;
     }
     release_local_route(app, state).await;
@@ -386,8 +401,7 @@ pub(crate) async fn handle_system_sleep(app: &AppHandle, source: &'static str, a
         return;
     }
     let previous = state.targets.lock().await.side();
-    persist_and_notify_power_transition(app, &state, crate::wake_manager::PeerPowerState::Sleeping)
-        .await;
+    persist_and_notify_sleep(app, &state).await;
     hide_switch_overlay(app, &state, None).await;
     publish_pairing(app, &state).await;
     tracing::info!(target: "screenswitch", event = "system_sleep_route_released", source, ?previous);
@@ -397,12 +411,7 @@ pub(crate) async fn handle_system_sleep(app: &AppHandle, source: &'static str, a
 pub(crate) async fn handle_system_shutdown(app: &AppHandle, source: &'static str) {
     let state = app.state::<AppState>();
     let _access = tokio::time::timeout(Duration::from_secs(2), state.ddc_access.lock()).await;
-    persist_and_notify_power_transition(
-        app,
-        &state,
-        crate::wake_manager::PeerPowerState::PoweredOff,
-    )
-    .await;
+    persist_and_notify_sleep(app, &state).await;
     tracing::info!(target: "screenswitch", event = "system_shutdown_notified", source);
 }
 
@@ -595,23 +604,14 @@ pub struct PairingSnapshot {
     local: LanDevice,
     binding: Option<PeerBinding>,
     local_port: Option<Port>,
-    peer_effective_power_state: crate::wake_manager::PeerPowerState,
 }
 
 async fn pairing_snapshot(state: &AppState) -> PairingSnapshot {
     let store = state.store.lock().await;
-    let peer_effective_power_state = store
-        .value
-        .peer_binding
-        .as_ref()
-        .map_or(crate::wake_manager::PeerPowerState::Unknown, |binding| {
-            state.lan.effective_peer_power_state(binding)
-        });
     PairingSnapshot {
         local: state.lan.local().clone(),
         binding: store.value.peer_binding.clone(),
         local_port: Port::from_config(&store.value.config),
-        peer_effective_power_state,
     }
 }
 
@@ -807,36 +807,15 @@ pub async fn receive_lan_notice(
         store.value.config.clone()
     };
     if notice.phase == Phase::Release {
-        if notice.power_state.is_some() || notice.wake_profile.is_some() {
+        if let Some(wake) = notice.wake {
             let mut store = state.store.lock().await;
-            if let Some(stored_binding) = store.value.peer_binding.as_mut() {
-                if stored_binding.same_pairing(&binding) {
-                    if let Some(profile) = notice.wake_profile {
-                        stored_binding.wake_profile =
-                            Some(crate::wake_manager::merge_wake_profile(
-                                stored_binding.wake_profile.as_ref(),
-                                profile,
-                            ));
-                    }
-                    if let Some(power_state) = notice.power_state {
-                        stored_binding.peer_power_state = Some(power_state);
-                        stored_binding.peer_power_updated_ms = Some(
-                            std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_millis() as u64,
-                        );
-                    }
-                    let _ = store.save();
-                }
-            }
+            let _ = store.cache_verified_peer_wake(&binding, wake);
         }
         // This release is idempotent and cannot retire any other switch's route.
         if state.targets.lock().await.release_route(notice.transition) {
             stop_sharing_and_restore_shortcut(app, state).await;
             tracing::info!(target: "screenswitch", event = "input_session_peer_released", transition = %notice.transition);
         }
-        publish_pairing(app, state).await;
         return;
     }
     let has_claim = state.wake_sync.has_peer(notice.transition, Instant::now());
@@ -867,7 +846,14 @@ pub async fn receive_lan_notice(
         | Phase::InputStatus
         | Phase::Release => {}
         Phase::Waking if notice.side == Side::Local => {
-            show_wake_overlay(app, state, notice.transition, &binding.peer.name, false).await;
+            show_wake_overlay(
+                app,
+                state,
+                notice.transition,
+                &binding.peer.name,
+                WakeOverlayKind::Display,
+            )
+            .await;
         }
         Phase::Waking => {}
         Phase::Preview => {
@@ -1239,6 +1225,19 @@ async fn apply_transition(
         "switchUnbound"
     })?;
     let local_port = Port::from_config(&config);
+    let peer_wake = state.store.lock().await.peer_wake(&binding);
+    let can_wol = crate::wake_manager::peer_can_wol(&binding, &peer_wake);
+    let mut overlay_shown_at: Option<tokio::time::Instant> = None;
+    if side == Side::Peer && local_port.is_some() && !state.lan.is_peer_online(&binding) {
+        let kind = if can_wol {
+            WakeOverlayKind::Wol
+        } else {
+            WakeOverlayKind::Connecting
+        };
+        if show_wake_overlay(app, state, transition, &binding.peer.name, kind).await {
+            overlay_shown_at = Some(tokio::time::Instant::now());
+        }
+    }
     // A signed live reply with no port means the peer is online but not set up.
     let mut reply = state
         .lan
@@ -1246,11 +1245,17 @@ async fn apply_transition(
         .await;
     let mut wol_attempted = false;
     if reply.is_none() && side == Side::Peer && local_port.is_some() {
-        let wol_settings = state.store.lock().await.value.wol.clone();
-        show_wake_overlay(app, state, transition, &binding.peer.name, true).await;
-        if binding.wol_enabled
-            && crate::wake_manager::peer_has_wake_targets(&binding, wol_settings.allow_wifi_wowlan)
-        {
+        if can_wol {
+            if overlay_shown_at.is_none() {
+                show_wake_overlay(
+                    app,
+                    state,
+                    transition,
+                    &binding.peer.name,
+                    WakeOverlayKind::Wol,
+                )
+                .await;
+            }
             wol_attempted = true;
             reply = crate::wake_manager::wake_peer(
                 &state.lan,
@@ -1258,26 +1263,35 @@ async fn apply_transition(
                 transition,
                 side,
                 share_input,
-                &wol_settings,
+                &peer_wake,
             )
             .await;
         } else {
-            // Silence cannot distinguish suspend, app exit, and a network fault.
-            // Keep the current output and let the user wake the peer while we retry.
-            reply = tokio::time::timeout(PEER_WAIT, async {
-                loop {
-                    tokio::time::sleep(Duration::from_millis(350)).await;
-                    if let Some(ready) = state
-                        .lan
-                        .ready_peer(&binding, transition, side, share_input)
-                        .await
-                    {
-                        break ready;
-                    }
+            if overlay_shown_at.is_none()
+                && show_wake_overlay(
+                    app,
+                    state,
+                    transition,
+                    &binding.peer.name,
+                    WakeOverlayKind::Connecting,
+                )
+                .await
+            {
+                overlay_shown_at = Some(tokio::time::Instant::now());
+            }
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            reply = state
+                .lan
+                .ready_peer(&binding, transition, side, share_input)
+                .await;
+            if reply.is_none() {
+                if let Some(shown_at) = overlay_shown_at {
+                    tokio::time::sleep_until(
+                        shown_at + Duration::from_millis(OVERLAY_CONNECTING_MIN_MS),
+                    )
+                    .await;
                 }
-            })
-            .await
-            .ok();
+            }
         }
     }
     let Some((address, ready)) = reply else {
@@ -1305,13 +1319,15 @@ async fn apply_transition(
             tracing::info!(target: "screenswitch", event = "switch_completed_offline_local", %transition);
             return Ok("local".into());
         }
-        tracing::warn!(target: "screenswitch", event = "switch_blocked", %transition, wol_attempted, reason = "peer_no_signed_reply");
+        tracing::warn!(target: "screenswitch", event = "switch_blocked", %transition, wol_attempted, can_wol, peer_platform = %binding.peer.platform, reason = "peer_no_signed_reply");
         return Err(if local_port.is_none() {
             "switchOfflineMissingLocal"
         } else if wol_attempted {
             "switchWolFailed"
+        } else if binding.peer.platform == "darwin" {
+            "switchOfflineMacNoWake"
         } else {
-            "switchOffline"
+            "switchOfflineNoWol"
         }
         .into());
     };
@@ -1321,15 +1337,8 @@ async fn apply_transition(
     {
         let mut store = state.store.lock().await;
         if let Some(stored) = store.value.peer_binding.as_mut() {
-            if stored.same_pairing(&binding) {
+            if stored.same_pairing(&binding) && stored.last_address != Some(address) {
                 stored.last_address = Some(address);
-                stored.peer_power_state = Some(crate::wake_manager::PeerPowerState::Online);
-                stored.peer_power_updated_ms = Some(
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64,
-                );
                 let _ = store.save();
             }
         }
@@ -1402,7 +1411,14 @@ async fn apply_ready_transition(
     let waking_shown = target_asleep
         && match side {
             Side::Peer => {
-                show_wake_overlay(app, state, transition, &binding.peer.name, false).await
+                show_wake_overlay(
+                    app,
+                    state,
+                    transition,
+                    &binding.peer.name,
+                    WakeOverlayKind::Display,
+                )
+                .await
             }
             Side::Local => {
                 state
@@ -1856,66 +1872,60 @@ pub async fn set_macos_key_map(
     Ok(current_sharing(&state).await)
 }
 
+#[cfg(windows)]
 #[tauri::command]
 pub async fn wol_status(
     state: State<'_, AppState>,
-) -> Result<crate::wake_manager::WolStatusSnapshot, String> {
-    let settings = state.store.lock().await.value.wol.clone();
-    let allow_wifi = settings.allow_wifi_wowlan;
-    let local = tokio::task::spawn_blocking(move || {
-        crate::wake_manager::refresh_local_capability(allow_wifi)
-    })
-    .await
-    .map_err(|error| error.to_string())?;
-    Ok(crate::wake_manager::WolStatusSnapshot { settings, local })
-}
-
-#[tauri::command]
-pub async fn set_wol_settings(
-    app: AppHandle,
-    window: tauri::WebviewWindow,
-    state: State<'_, AppState>,
-    settings: crate::wake_manager::WolSettings,
-) -> Result<crate::wake_manager::WolStatusSnapshot, String> {
-    if window.label() != "main" {
-        return Err("invalid window".into());
+) -> Result<crate::wake_manager::WindowsWolStatus, String> {
+    let enabled = state.store.lock().await.value.wol_enabled;
+    let status =
+        tokio::task::spawn_blocking(move || crate::wake_manager::inspect_windows_wol(enabled))
+            .await
+            .map_err(|error| error.to_string())?;
+    let adapters = tokio::task::spawn_blocking(crate::wake_manager::refresh_windows_adapters)
+        .await
+        .unwrap_or_default();
+    if !adapters.is_empty() {
+        let mut store = state.store.lock().await;
+        store.value.local_wake_adapters = adapters;
+        let _ = store.save();
     }
-    let saved = state.store.lock().await.set_wol_settings(settings)?;
-    let allow_wifi = saved.allow_wifi_wowlan;
-    let local = tokio::task::spawn_blocking(move || {
-        crate::wake_manager::refresh_local_capability(allow_wifi)
-    })
-    .await
-    .map_err(|error| error.to_string())?;
-    tracing::info!(
-        target: "screenswitch",
-        event = "wol_settings_changed",
-        allow_wifi_wowlan = saved.allow_wifi_wowlan,
-        has_custom_broadcast = saved.custom_broadcast.is_some(),
-        retry_count = saved.retry_count,
-        retry_interval_ms = saved.retry_interval_ms
-    );
-    publish_pairing(&app, &state).await;
-    Ok(crate::wake_manager::WolStatusSnapshot {
-        settings: saved,
-        local,
-    })
+    Ok(status)
 }
 
+#[cfg(windows)]
 #[tauri::command]
-pub async fn set_peer_wol_enabled(
-    app: AppHandle,
+pub async fn set_wol_enabled(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     enabled: bool,
-) -> Result<PairingSnapshot, String> {
+) -> Result<crate::wake_manager::WindowsWolStatus, String> {
     if window.label() != "main" {
         return Err("invalid window".into());
     }
-    state.store.lock().await.set_peer_wol_enabled(enabled)?;
-    tracing::info!(target: "screenswitch", event = "peer_wol_toggled", enabled);
-    publish_pairing(&app, &state).await;
-    Ok(pairing_snapshot(&state).await)
+    state.store.lock().await.set_wol_enabled(enabled)?;
+    let adapters = tokio::task::spawn_blocking(crate::wake_manager::refresh_windows_adapters)
+        .await
+        .unwrap_or_default();
+    if !adapters.is_empty() {
+        let mut store = state.store.lock().await;
+        store.value.local_wake_adapters = adapters;
+        let _ = store.save();
+    }
+    let status =
+        tokio::task::spawn_blocking(move || crate::wake_manager::inspect_windows_wol(enabled))
+            .await
+            .map_err(|error| error.to_string())?;
+    tracing::info!(
+        target: "screenswitch",
+        event = "windows_wol_toggled",
+        enabled,
+        ethernet_ready = status.ethernet_ready,
+        nic_wake_disabled = status.nic_wake_disabled,
+        fast_startup_on = status.fast_startup_on
+    );
+    state.lan.sync_link_now(&state).await;
+    Ok(status)
 }
 
 pub(crate) async fn supervise_host_hotkey_reclaim(app: AppHandle) {

@@ -14,8 +14,7 @@ import type {
   SharingSnapshot,
   SharingSetting,
   ThemeMode,
-  WolSettings,
-  WolStatusSnapshot,
+  WindowsWolStatus,
 } from "../types";
 
 export const api = {
@@ -57,9 +56,6 @@ export const api = {
     invoke("unbind_peer", { peerId, pairingId }),
   setLocale: (locale: string) => invoke<string>("set_locale", { locale }),
   setShortcutPaused: (paused: boolean) => invoke<boolean>("set_shortcut_paused", { paused }),
-  wolStatus: () => invoke<WolStatusSnapshot>("wol_status"),
-  setWolSettings: (settings: WolSettings) =>
-    invoke<WolStatusSnapshot>("set_wol_settings", { settings }),
-  setPeerWolEnabled: (enabled: boolean) =>
-    invoke<PairingSnapshot>("set_peer_wol_enabled", { enabled }),
+  wolStatus: () => invoke<WindowsWolStatus>("wol_status"),
+  setWolEnabled: (enabled: boolean) => invoke<WindowsWolStatus>("set_wol_enabled", { enabled }),
 };

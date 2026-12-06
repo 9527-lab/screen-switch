@@ -111,7 +111,15 @@ export default function Overlay() {
             <RefreshIcon size={21} className="overlay-spin" />
           </span>
           <span className="overlay-alert__copy">
-            <strong>{t(transition.phase === "waking" ? "overlayWaking" : "overlayWaiting")}</strong>
+            <strong>
+              {t(
+                transition.phase === "wol"
+                  ? "overlayWolWaking"
+                  : transition.phase === "waking"
+                    ? "overlayWaking"
+                    : "overlayWaiting",
+              )}
+            </strong>
             <p>{transition.device}</p>
           </span>
         </div>

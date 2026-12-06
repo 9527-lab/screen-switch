@@ -98,6 +98,12 @@ struct CachedPeerInput {
     input: PeerInput,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CachedPeerWake {
+    binding: PeerBinding,
+    wake: crate::wake_manager::PeerWakeState,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SwitchRecord {
     pub(crate) side: Side,
@@ -123,14 +129,18 @@ pub struct Stored {
     pub(crate) last_switch: Option<SwitchRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cached_peer_input: Option<CachedPeerInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cached_peer_wake: Option<CachedPeerWake>,
     pub sharing: SharingSettings,
     pub(crate) sharing_revisions: SharingRevisions,
     pub(crate) revoked_bindings: Vec<RevokedBinding>,
     #[serde(default = "default_locale")]
     pub locale: String,
-    pub wol: crate::wake_manager::WolSettings,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_wake_profile: Option<crate::wake_manager::PeerWakeProfile>,
+    #[cfg(windows)]
+    pub wol_enabled: bool,
+    #[cfg(windows)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_wake_adapters: Vec<crate::wake_manager::WakeTargetNic>,
 }
 
 fn default_locale() -> String {
@@ -154,12 +164,15 @@ impl Default for Stored {
             peer_binding: None,
             last_switch: None,
             cached_peer_input: None,
+            cached_peer_wake: None,
             sharing: SharingSettings::default(),
             sharing_revisions: SharingRevisions::default(),
             revoked_bindings: vec![],
             locale: default_locale(),
-            wol: crate::wake_manager::WolSettings::default(),
-            local_wake_profile: None,
+            #[cfg(windows)]
+            wol_enabled: true,
+            #[cfg(windows)]
+            local_wake_adapters: Vec::new(),
         }
     }
 }
@@ -228,6 +241,51 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn peer_wake(&self, binding: &PeerBinding) -> crate::wake_manager::PeerWakeState {
+        self.value
+            .cached_peer_wake
+            .as_ref()
+            .filter(|cached| cached.binding.same_pairing(binding))
+            .map(|cached| cached.wake.clone())
+            .unwrap_or_default()
+    }
+
+    /// Called only after verifying the peer signature. Returns `Ok(true)` if the
+    /// cached Wake-on-LAN state changed and was saved.
+    pub(crate) fn cache_verified_peer_wake(
+        &mut self,
+        binding: &PeerBinding,
+        wake: crate::wake_manager::PeerWakeState,
+    ) -> Result<bool> {
+        if !self
+            .value
+            .peer_binding
+            .as_ref()
+            .is_some_and(|current| current.same_pairing(binding))
+        {
+            return Ok(false);
+        }
+        let existing = self
+            .value
+            .cached_peer_wake
+            .as_ref()
+            .filter(|cached| cached.binding.same_pairing(binding))
+            .map(|cached| &cached.wake);
+        let merged = crate::wake_manager::merge_peer_wake_state(existing, wake);
+        if existing == Some(&merged) {
+            return Ok(false);
+        }
+        let previous = self.value.cached_peer_wake.replace(CachedPeerWake {
+            binding: binding.clone(),
+            wake: merged,
+        });
+        if let Err(error) = self.save() {
+            self.value.cached_peer_wake = previous;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn set_reverse_mouse_scroll(&mut self, enabled: bool) -> Result<(), String> {
         if !self.value.sharing.input {
@@ -260,31 +318,14 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn set_wol_settings(
-        &mut self,
-        settings: crate::wake_manager::WolSettings,
-    ) -> Result<crate::wake_manager::WolSettings, String> {
-        let normalized = settings.normalized();
-        let previous = std::mem::replace(&mut self.value.wol, normalized.clone());
+    #[cfg(windows)]
+    pub(crate) fn set_wol_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        let previous = std::mem::replace(&mut self.value.wol_enabled, enabled);
         if let Err(error) = self.save() {
-            self.value.wol = previous;
+            self.value.wol_enabled = previous;
             return Err(format!("{error:#}"));
         }
-        Ok(normalized)
-    }
-
-    pub(crate) fn set_peer_wol_enabled(&mut self, enabled: bool) -> Result<bool, String> {
-        let Some(binding) = self.value.peer_binding.as_mut() else {
-            return Err("switchUnbound".into());
-        };
-        let previous = std::mem::replace(&mut binding.wol_enabled, enabled);
-        if let Err(error) = self.save() {
-            if let Some(binding) = self.value.peer_binding.as_mut() {
-                binding.wol_enabled = previous;
-            }
-            return Err(format!("{error:#}"));
-        }
-        Ok(enabled)
+        Ok(())
     }
 
     pub(crate) fn set_sharing(
@@ -361,6 +402,7 @@ impl Store {
             self.value.peer_binding = None;
             self.value.last_switch = None;
             self.value.cached_peer_input = None;
+            self.value.cached_peer_wake = None;
             self.value.sharing_revisions = SharingRevisions::default();
         }
         self.value.revoked_bindings.push(RevokedBinding {
@@ -452,7 +494,6 @@ mod tests {
             name: "peer".into(),
             platform: "macos".into(),
             public_key: "a".repeat(64),
-            wake_profile: None,
         });
         binding.pairing_id = Some(session);
         binding
@@ -668,43 +709,47 @@ mod tests {
     }
 
     #[test]
-    fn wol_settings_and_peer_switch_preserve_legacy_defaults() {
-        let legacy: Stored = serde_json::from_str(
-            r#"{
-                "version": 1,
-                "peerBinding": {
-                    "peer": {
-                        "id": "00000000-0000-0000-0000-000000000002",
-                        "name": "win-pc",
-                        "platform": "windows",
-                        "publicKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                    }
-                }
-            }"#,
-        )
-        .unwrap();
-        assert_eq!(legacy.wol.retry_count, 3);
-        assert!(!legacy.wol.allow_wifi_wowlan);
-        assert!(legacy.peer_binding.as_ref().unwrap().wol_enabled);
-
+    fn peer_wake_state_defaults_disabled_and_tracks_updates_and_unpair() {
         let disk = TestStore::new();
         let mut store = disk.load();
-        store.value.peer_binding = Some(binding(Uuid::from_u128(3), Uuid::from_u128(4)));
-        let saved_wol = store
-            .set_wol_settings(crate::wake_manager::WolSettings {
-                allow_wifi_wowlan: true,
-                custom_broadcast: Some("192.168.1.255".into()),
-                retry_count: 10,
-                retry_interval_ms: 200,
-            })
-            .unwrap();
-        assert_eq!(saved_wol.retry_count, 6);
-        assert_eq!(saved_wol.retry_interval_ms, 500);
-        assert!(!store.set_peer_wol_enabled(false).unwrap());
+        let pair_a = binding(Uuid::from_u128(1), Uuid::from_u128(10));
+        store.value.peer_binding = Some(pair_a.clone());
+        assert!(!store.peer_wake(&pair_a).enabled);
 
-        let reloaded = disk.load();
-        assert!(reloaded.value.wol.allow_wifi_wowlan);
-        assert_eq!(reloaded.value.wol.retry_count, 6);
-        assert!(!reloaded.value.peer_binding.unwrap().wol_enabled);
+        let enabled = crate::wake_manager::PeerWakeState {
+            enabled: true,
+            adapters: vec![crate::wake_manager::WakeTargetNic {
+                mac: "02:AA:BB:CC:DD:EE".into(),
+                broadcast_v4: Some(std::net::Ipv4Addr::new(192, 168, 1, 255)),
+            }],
+        };
+        assert!(store.cache_verified_peer_wake(&pair_a, enabled).unwrap());
+        assert!(disk.load().peer_wake(&pair_a).enabled);
+
+        let disabled = crate::wake_manager::PeerWakeState {
+            enabled: false,
+            adapters: Vec::new(),
+        };
+        assert!(store.cache_verified_peer_wake(&pair_a, disabled).unwrap());
+        let cached = disk.load().peer_wake(&pair_a);
+        assert!(!cached.enabled);
+        assert_eq!(cached.adapters[0].mac, "02:AA:BB:CC:DD:EE");
+
+        store.save_revocation(pair_a.clone(), true).unwrap();
+        let pair_b = binding(Uuid::from_u128(1), Uuid::from_u128(20));
+        store.value.peer_binding = Some(pair_b.clone());
+        assert!(!store.peer_wake(&pair_b).enabled);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_wol_defaults_enabled_on_legacy_store() {
+        let legacy: Stored = serde_json::from_str("{}").unwrap();
+        assert!(legacy.wol_enabled);
+        let disk = TestStore::new();
+        let mut store = disk.load();
+        assert!(store.value.wol_enabled);
+        store.set_wol_enabled(false).unwrap();
+        assert!(!disk.load().value.wol_enabled);
     }
 }

@@ -40,55 +40,17 @@ export interface Reading {
   error: string | null;
 }
 
-export type NicKind = "ethernet" | "wifi" | "other";
-export type WolSupport = "supported" | "conditional" | "unsupported" | "unknown";
-export type PeerPowerState =
-  "online" | "sleeping" | "hibernating" | "poweredOff" | "disconnected" | "unknown";
-export type WolCheckStatus = "ok" | "warn" | "manual";
-
-export interface WakeTargetNic {
-  mac: string;
-  kind: NicKind;
-  broadcastV4?: string | null;
-  active: boolean;
-}
-
-export interface PeerWakeProfile {
-  platform: string;
-  support: WolSupport;
-  adapters: WakeTargetNic[];
-  updatedMs: number;
-}
-
-export interface WolSettings {
-  allowWifiWowlan: boolean;
-  customBroadcast: string | null;
-  retryCount: number;
-  retryIntervalMs: number;
-}
-
-export interface WolCheckItem {
-  id: string;
-  status: WolCheckStatus;
-}
-
-export interface LocalWolCapability {
-  platform: string;
-  support: WolSupport;
-  adapters: WakeTargetNic[];
-  checks: WolCheckItem[];
-}
-
-export interface WolStatusSnapshot {
-  settings: WolSettings;
-  local: LocalWolCapability;
+export interface WindowsWolStatus {
+  enabled: boolean;
+  ethernetReady: boolean;
+  nicWakeDisabled: boolean;
+  fastStartupOn: boolean;
 }
 
 export interface LanDevice {
   id: string;
   name: string;
   platform?: string;
-  wakeProfile?: PeerWakeProfile | null;
 }
 
 export interface LanPending {
@@ -104,7 +66,6 @@ export interface LanPanel {
     peerId: string;
     pairingId: string | null;
     online: boolean;
-    powerState: PeerPowerState;
   } | null;
   devices: LanDevice[];
   pending: LanPending | null;
@@ -114,16 +75,12 @@ export interface LanPanel {
 export interface PeerBinding {
   pairingId: string | null;
   peer: LanDevice;
-  wolEnabled?: boolean;
-  wakeProfile?: PeerWakeProfile | null;
-  peerPowerState?: PeerPowerState | null;
 }
 
 export interface PairingSnapshot {
   local: LanDevice;
   binding: PeerBinding | null;
   localPort: { protocol: InputProtocol; value: number; label: string | null } | null;
-  peerEffectivePowerState?: PeerPowerState;
 }
 
 interface OverlaySource {
@@ -143,7 +100,7 @@ export interface InputAlertOverlayEvent {
 }
 
 export type SwitchOverlayEvent =
-  | { id: string; phase: "waiting" | "waking"; device: string }
+  | { id: string; phase: "waiting" | "waking" | "wol"; device: string }
   | {
       id: string;
       phase: "preview" | "applied";

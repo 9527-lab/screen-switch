@@ -47,8 +47,6 @@ pub struct LanDevice {
     #[serde(default)]
     pub platform: String,
     pub public_key: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wake_profile: Option<crate::wake_manager::PeerWakeProfile>,
 }
 
 impl LanDevice {
@@ -63,10 +61,6 @@ impl LanDevice {
             && !self.name.chars().any(char::is_control)
             && self.public_key.len() == 64
             && self.public_key.bytes().all(|byte| byte.is_ascii_hexdigit())
-            && self
-                .wake_profile
-                .as_ref()
-                .map_or(true, crate::wake_manager::PeerWakeProfile::valid)
     }
 }
 
@@ -101,10 +95,6 @@ impl Port {
     }
 }
 
-fn default_wol_enabled() -> bool {
-    true
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerBinding {
@@ -116,14 +106,6 @@ pub struct PeerBinding {
     // Inputs are not stored here: the live peer reports its own input source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_address: Option<SocketAddr>,
-    #[serde(default = "default_wol_enabled")]
-    pub wol_enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wake_profile: Option<crate::wake_manager::PeerWakeProfile>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub peer_power_state: Option<crate::wake_manager::PeerPowerState>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub peer_power_updated_ms: Option<u64>,
 }
 
 impl PeerBinding {
@@ -142,16 +124,11 @@ impl PeerBinding {
     }
 
     pub fn new(peer: LanDevice) -> Self {
-        let wake_profile = peer.wake_profile.clone();
         Self {
             peer,
             pairing_id: None,
             initiator: None,
             last_address: None,
-            wol_enabled: true,
-            wake_profile,
-            peer_power_state: None,
-            peer_power_updated_ms: None,
         }
     }
 }
@@ -256,9 +233,7 @@ pub struct Notice {
     #[serde(default, skip_serializing_if = "is_false")]
     pub display_asleep: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub power_state: Option<crate::wake_manager::PeerPowerState>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wake_profile: Option<crate::wake_manager::PeerWakeProfile>,
+    pub wake: Option<crate::wake_manager::PeerWakeState>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -289,10 +264,10 @@ impl Notice {
             "invalid input label"
         );
         ensure!(
-            self.wake_profile
+            self.wake
                 .as_ref()
-                .map_or(true, crate::wake_manager::PeerWakeProfile::valid),
-            "invalid wake profile"
+                .map_or(true, crate::wake_manager::PeerWakeState::valid),
+            "invalid wake state"
         );
         DeviceIdentity::verify(
             &self.from.to_string(),
@@ -401,7 +376,6 @@ impl Lan {
             },
             platform: crate::model::platform().to_owned(),
             public_key: identity.public_key_hex(),
-            wake_profile: None,
         };
         Ok(Self {
             identity,
@@ -420,30 +394,11 @@ impl Lan {
         &self.device
     }
 
-    pub(crate) fn local_with_wake(&self, allow_wifi_wowlan: bool) -> LanDevice {
-        let mut device = self.device.clone();
-        device.wake_profile = Some(crate::wake_manager::cached_local_wake_profile(
-            allow_wifi_wowlan,
-        ));
-        device
-    }
-
-    pub fn effective_peer_power_state(
-        &self,
-        binding: &PeerBinding,
-    ) -> crate::wake_manager::PeerPowerState {
-        let now = Instant::now();
-        let presence = self.presence.lock().unwrap();
-        let online = presence.online(binding, now);
-        let recent_link_loss = presence.expired_without_release(binding, now);
-        drop(presence);
-        crate::wake_manager::classify_peer_state(
-            online,
-            binding.peer_power_state,
-            binding.peer_power_updated_ms,
-            recent_link_loss,
-            now_ms(),
-        )
+    #[cfg(windows)]
+    pub async fn sync_link_now(&self, state: &AppState) {
+        if let Some(socket) = self.listener.get() {
+            self.send_link_updates(socket, state, Instant::now()).await;
+        }
     }
 
     pub(crate) fn sign(&self, bytes: &[u8]) -> String {
@@ -502,26 +457,10 @@ impl Lan {
         let mut room = self.room.lock().unwrap();
         room.expire(now);
         Panel {
-            peer_presence: binding.map(|binding| {
-                let online = self.presence.lock().unwrap().online(binding, now);
-                let recent_link_loss = self
-                    .presence
-                    .lock()
-                    .unwrap()
-                    .expired_without_release(binding, now);
-                let power_state = crate::wake_manager::classify_peer_state(
-                    online,
-                    binding.peer_power_state,
-                    binding.peer_power_updated_ms,
-                    recent_link_loss,
-                    now_ms(),
-                );
-                PeerPresence {
-                    peer_id: binding.peer.id,
-                    pairing_id: binding.pairing_id,
-                    online,
-                    power_state,
-                }
+            peer_presence: binding.map(|binding| PeerPresence {
+                peer_id: binding.peer.id,
+                pairing_id: binding.pairing_id,
+                online: self.presence.lock().unwrap().online(binding, now),
             }),
             devices: discovery
                 .peers
@@ -572,13 +511,13 @@ impl Lan {
         settings: crate::store::SharingSettings,
         revisions: Option<crate::store::SharingRevisions>,
         port: Option<Port>,
-        wake_profile: crate::wake_manager::PeerWakeProfile,
+        wake: crate::wake_manager::PeerWakeState,
     ) -> Packet {
         let mut message = LinkMessage::new(self, binding, Action::Pong, nonce);
         message.settings = Some(settings);
         message.revisions = revisions;
         message.input = Some(PeerInput { port });
-        message.wake_profile = Some(wake_profile);
+        message.wake = Some(wake);
         self.sign_link(message)
     }
 
@@ -735,8 +674,7 @@ impl Lan {
             deskflow_firewall,
             input_alert: None,
             display_asleep: phase == Phase::Ready && crate::system_wake::display_asleep(),
-            power_state: None,
-            wake_profile: None,
+            wake: None,
         };
         let signature = self.identity.sign_hex(&notice.signed_bytes()?);
         Ok(packet_bytes(Packet::Notice { notice, signature })?)
@@ -1036,8 +974,7 @@ impl Lan {
             deskflow_firewall: None,
             input_alert: Some(alert),
             display_asleep: false,
-            power_state: None,
-            wake_profile: None,
+            wake: None,
         };
         let Ok(signed) = notice.signed_bytes() else {
             return false;
@@ -1078,12 +1015,11 @@ impl Lan {
         .await;
     }
 
-    pub async fn notify_power_release(
+    pub async fn notify_sleep_release(
         &self,
         binding: &PeerBinding,
         transition: Uuid,
-        power_state: crate::wake_manager::PeerPowerState,
-        wake_profile: Option<crate::wake_manager::PeerWakeProfile>,
+        wake: Option<crate::wake_manager::PeerWakeState>,
     ) {
         let notice = Notice {
             from: self.device.id,
@@ -1097,8 +1033,7 @@ impl Lan {
             deskflow_firewall: None,
             input_alert: None,
             display_asleep: false,
-            power_state: Some(power_state),
-            wake_profile,
+            wake,
         };
         let Ok(signed) = notice.signed_bytes() else {
             return;
@@ -1167,7 +1102,6 @@ struct PeerPresence {
     peer_id: Uuid,
     pairing_id: Option<Uuid>,
     online: bool,
-    power_state: crate::wake_manager::PeerPowerState,
 }
 
 struct Discovered {
@@ -1286,8 +1220,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
         let (size, address) = tokio::select! {
             _ = interval.tick() => {
                 let now = Instant::now();
-                let local_snapshot = lan.local_with_wake(false);
-                let beacon = lan.discovery.lock().unwrap().beacon(&local_snapshot, now);
+                let beacon = lan.discovery.lock().unwrap().beacon(lan.local(), now);
                 if let Some(beacon) = beacon {
                     let addresses = tokio::task::spawn_blocking(broadcast_addresses).await.unwrap_or_default();
                     if let Ok(bytes) = packet_bytes(beacon) {
@@ -1297,7 +1230,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 let (save, frames) = {
                     let mut room = lan.room.lock().unwrap();
                     room.expire(now);
-                    (room.ready_to_save(), room.outgoing(&local_snapshot))
+                    (room.ready_to_save(), room.outgoing(lan.local()))
                 };
                 if save { commands::finish_pairing(&app, &state).await; }
                 for (message, address) in frames { lan.send_pair(&socket, message, address).await; }
@@ -1334,9 +1267,8 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
         };
         match packet {
             discovery @ (Packet::Discover { .. } | Packet::Device { .. }) => {
-                let local_snapshot = lan.local_with_wake(false);
                 let reply = lan.discovery.lock().unwrap().receive(
-                    &local_snapshot,
+                    lan.local(),
                     discovery,
                     address,
                     Instant::now(),
@@ -1375,11 +1307,10 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         now,
                     )
                 };
-                let local_snapshot = lan.local_with_wake(false);
                 if let Some(reply) = reply {
                     lan.send_pair(
                         &socket,
-                        Message::new(id, local_snapshot, peer, reply),
+                        Message::new(id, lan.device.clone(), peer, reply),
                         address,
                     )
                     .await;
@@ -1420,7 +1351,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 }
                 match message.action {
                     Action::Ping => {
-                        let (settings, revisions, port, allow_wifi) = {
+                        let (settings, revisions, port, wake) = {
                             let store = state.store.lock().await;
                             // Do not send configuration to a revoked or superseded pairing.
                             if !store
@@ -1435,11 +1366,9 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                                 store.value.sharing,
                                 store.value.sharing_revisions,
                                 Port::from_config(&store.value.config),
-                                store.value.wol.allow_wifi_wowlan,
+                                crate::wake_manager::local_peer_wake_state(&store.value),
                             )
                         };
-                        let wake_profile =
-                            crate::wake_manager::cached_local_wake_profile(allow_wifi);
                         send_packet(
                             &socket,
                             lan.link_pong(
@@ -1448,7 +1377,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                                 settings,
                                 revisions.authored_by(lan.device.id),
                                 port,
-                                wake_profile,
+                                wake,
                             ),
                             address,
                         )
@@ -1458,7 +1387,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         let Some(input) = message.input else {
                             continue;
                         };
-                        let incoming_wake = message.wake_profile;
+                        let incoming_wake = message.wake;
                         let changed = {
                             let mut store = state.store.lock().await;
                             if !store
@@ -1482,34 +1411,15 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                             if let Err(error) = store.cache_verified_peer_input(&binding, input) {
                                 tracing::warn!(target: "screenswitch", event = "lan_peer_input_cache_save_failed", %error);
                             }
+                            if let Some(wake) = incoming_wake {
+                                if let Err(error) = store.cache_verified_peer_wake(&binding, wake) {
+                                    tracing::warn!(target: "screenswitch", event = "lan_peer_wake_cache_save_failed", %error);
+                                }
+                            }
                             if let Some(stored_binding) = store.value.peer_binding.as_mut() {
-                                let merged_wake = incoming_wake.map(|profile| {
-                                    crate::wake_manager::merge_wake_profile(
-                                        stored_binding.wake_profile.as_ref(),
-                                        profile,
-                                    )
-                                });
-                                let wake_changed = merged_wake.as_ref().is_some_and(|profile| {
-                                    stored_binding.wake_profile.as_ref() != Some(profile)
-                                });
-                                let addr_changed = stored_binding.last_address != Some(address);
-                                let power_changed = stored_binding.peer_power_state
-                                    != Some(crate::wake_manager::PeerPowerState::Online);
-                                if wake_changed {
-                                    stored_binding.wake_profile = merged_wake;
-                                }
-                                if addr_changed {
+                                if stored_binding.last_address != Some(address) {
                                     stored_binding.last_address = Some(address);
-                                }
-                                if power_changed {
-                                    stored_binding.peer_power_state =
-                                        Some(crate::wake_manager::PeerPowerState::Online);
-                                    stored_binding.peer_power_updated_ms = Some(now_ms());
-                                }
-                                if wake_changed || addr_changed || power_changed {
-                                    if let Err(error) = store.save() {
-                                        tracing::warn!(target: "screenswitch", event = "lan_peer_wake_profile_save_failed", %error);
-                                    }
+                                    let _ = store.save();
                                 }
                             }
                             changed
@@ -1982,8 +1892,7 @@ mod tests {
             deskflow_firewall: None,
             input_alert: None,
             display_asleep: false,
-            power_state: None,
-            wake_profile: None,
+            wake: None,
             side: Side::Local,
             port: None,
         };

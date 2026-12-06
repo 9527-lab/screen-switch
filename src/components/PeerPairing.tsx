@@ -7,11 +7,9 @@ import {
   type LanPanel,
   type PairingSnapshot,
   type PeerBinding,
-  type PeerPowerState,
   type Side,
-  type WolSupport,
 } from "../types";
-import { GlassButton, GlassCard, GlassSwitch } from "./ui/Glass";
+import { GlassButton, GlassCard } from "./ui/Glass";
 
 const issues = {
   bound: "lanIssueBound",
@@ -104,31 +102,7 @@ export function PeerPairing({
     binding && presence?.peerId === binding.peer.id && presence.pairingId === binding.pairingId
       ? presence.online
       : null;
-  const powerState: PeerPowerState =
-    binding && presence?.peerId === binding.peer.id && presence.pairingId === binding.pairingId
-      ? presence.powerState
-      : (pairing?.peerEffectivePowerState ?? "unknown");
   const connection = online === null ? "unknown" : online ? "online" : "offline";
-  const offlineLabelKey =
-    powerState === "sleeping"
-      ? "powerStateSleeping"
-      : powerState === "hibernating"
-        ? "powerStateHibernating"
-        : powerState === "poweredOff"
-          ? "powerStatePoweredOff"
-          : powerState === "disconnected"
-            ? "powerStateDisconnected"
-            : "lanOffline";
-  const peerWolSupport: WolSupport =
-    binding?.wakeProfile?.support ?? binding?.peer.wakeProfile?.support ?? "unknown";
-  const peerSupportKey =
-    peerWolSupport === "supported"
-      ? "wolSupportSupported"
-      : peerWolSupport === "conditional"
-        ? "wolSupportConditional"
-        : peerWolSupport === "unsupported"
-          ? "wolSupportUnsupported"
-          : "wolSupportUnknown";
   const confirmUnbind =
     !!selected &&
     selected.peer.id === binding?.peer.id &&
@@ -197,7 +171,7 @@ export function PeerPairing({
                 <DeviceIcon device={peer} />
                 {binding && online !== null && (
                   <span className={`lan-status lan-status--${connection}`}>
-                    {t(online ? "lanOnline" : offlineLabelKey)}
+                    {t(online ? "lanOnline" : "lanOffline")}
                   </span>
                 )}
               </button>
@@ -211,42 +185,19 @@ export function PeerPairing({
         </p>
       )}
       {binding && (
-        <>
-          <div className="keymap-card peer-wol-box">
-            <div className="keymap-row peer-wol-head">
-              <GlassSwitch
-                checked={binding.wolEnabled ?? true}
-                disabled={busy || switching}
-                onChange={(next) => void run(() => api.setPeerWolEnabled(next))}
-                label={t("peerWolToggleLabel")}
-              />
-              <span
-                className={
-                  peerWolSupport === "supported"
-                    ? "permission-tag permission-tag--granted"
-                    : peerWolSupport === "unsupported"
-                      ? "permission-tag permission-tag--missing"
-                      : "permission-tag"
-                }
-              >
-                {t(peerSupportKey)}
-              </span>
-            </div>
-          </div>
-          <div className="settings-actions">
-            <GlassButton
-              size="sm"
-              disabled={busy || switching}
-              aria-haspopup="dialog"
-              onClick={() => {
-                setActionError(null);
-                setSelected(binding);
-              }}
-            >
-              {t("lanUnbind")}
-            </GlassButton>
-          </div>
-        </>
+        <div className="settings-actions">
+          <GlassButton
+            size="sm"
+            disabled={busy || switching}
+            aria-haspopup="dialog"
+            onClick={() => {
+              setActionError(null);
+              setSelected(binding);
+            }}
+          >
+            {t("lanUnbind")}
+          </GlassButton>
+        </div>
       )}
       {pending && (
         <div className="lan-pending__details" aria-live="polite">

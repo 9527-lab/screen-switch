@@ -112,7 +112,11 @@ const zhCN: Record<string, string> = {
   switchOffline:
     "未切换：绑定设备未响应。如果对端已休眠，请先唤醒；否则请确认两端在同一局域网并运行相同版本的 ScreenSwitch。",
   switchWolFailed:
-    "未切换：已向对端发送 Wake-on-LAN 唤醒包但对端未恢复响应，已保持当前画面与键鼠路由。",
+    "未切换：已发送 Wake-on-LAN 唤醒包，但 Windows 设备未恢复上线。请检查主板 BIOS、网卡唤醒或电源设置后重试。",
+  switchOfflineNoWol:
+    "未切换：Windows 设备离线且当前未同步可用的 Wake-on-LAN 网卡状态，无法远程唤醒。",
+  switchOfflineMacNoWake:
+    "未切换：macOS 设备处于彻底休眠或离线状态（仅 Windows 支持 Wake-on-LAN 远程唤醒）。请先手动唤醒后重试。",
   switchOfflineMissingLocal: "未切换：本机尚未设置信号源，且绑定设备未响应，无法检查对端配置。",
   switchLocalWakeFailed: "未切换：系统未能唤醒本机的显示输出。请先唤醒本机显示器，再重试。",
   switchBusy: "两台电脑正在同步画面，请稍后再切换。",
@@ -290,45 +294,14 @@ const zhCN: Record<string, string> = {
   lanUnbindHint: "将结束两端的键鼠共享。对端离线时，解除操作会在它重新上线后同步。",
   lanOnline: "在线",
   lanOffline: "离线",
-  powerStateSleeping: "睡眠中",
-  powerStateHibernating: "休眠中",
-  powerStatePoweredOff: "已关机",
-  powerStateDisconnected: "网络已断开",
-  peerWolToggleLabel: "切向离线设备时自动远程唤醒 (Wake-on-LAN)",
   wolCardTitle: "远程唤醒 (Wake-on-LAN)",
-  wolRefresh: "重新检测",
-  wolApply: "应用",
+  wolEnableSwitch: "允许通过 Wake-on-LAN 远程唤醒本机",
   wolWindowsBrief:
-    "支持 Wake-on-LAN 远程唤醒：切屏目标处于睡眠或离线状态时自动发送 Magic Packet，优先走有线网卡。能否成功受主板 BIOS/UEFI、网卡驱动与系统电源设置限制，不支持唤醒所有关机或深度休眠设备。",
-  wolMacBrief:
-    "支持 Wake-on-LAN 远程唤醒：切屏目标处于睡眠或离线状态时自动发送 Magic Packet，优先使用有线网卡。硬件、外接扩展坞与系统电源设置均可能限制唤醒能力。",
-  wolLocalCapabilityLabel: "本机被唤醒能力",
-  wolSupportSupported: "支持（有线就绪）",
-  wolSupportConditional: "需满足条件",
-  wolSupportUnsupported: "当前不可用",
-  wolSupportUnknown: "状态未知",
-  wolNicEthernet: "有线网卡",
-  wolNicWifi: "Wi-Fi",
-  wolNicOther: "其他网卡",
-  wolCheckOk: "已就绪",
-  wolCheckWarn: "需要注意",
-  wolCheckManual: "需手动确认",
-  wolCheckEthernetLabel: "有线网卡与 MAC 地址",
-  wolCheckEthernetDesc: "优先通过有线网卡接收和发送 Wake-on-LAN 魔术包。",
-  wolCheckWifiLabel: "Wi-Fi 无线网卡",
-  wolCheckWifiDesc: "大多数无线网卡与路由器在深度休眠或关机下不支持 WoWLAN，仅作可选项。",
-  wolCheckOsLabel: "macOS 系统网络唤醒 (womp)",
-  wolCheckOsDesc: "系统睡眠下通常需要接入电源并启用「唤醒以供网络访问」。",
-  wolCheckNicDriverLabel: "Windows 网卡驱动 WoL 设置",
-  wolCheckNicDriverDesc: "请在设备管理器确认「魔术封包唤醒」与「允许此设备唤醒计算机」已开启。",
-  wolCheckFastStartupLabel: "Windows 快速启动",
-  wolCheckFastStartupDesc: "关闭「启用快速启动」有助于从关机状态响应 Wake-on-LAN。",
-  wolCheckBiosLabel: "主板 BIOS / UEFI 固件设置",
-  wolCheckBiosDesc: "固件层（如 Wake on PCI-E / PME / 关闭 ErP 节能）无法自动读取，请人工核对。",
-  wolAllowWifiLabel: "将 Wi-Fi (WoWLAN) 作为可选唤醒方式",
-  wolBroadcastLabel: "局域网广播地址",
-  wolBroadcastHint: "留空时自动检测子网广播与 255.255.255.255；跨子网或特定网卡可填定向广播 IP。",
-  wolRetryLabel: "唤醒重试次数与间隔",
+    "支持仅基于有线网卡的 Wake-on-LAN：开启后会在连接与睡眠前将本机网卡与开启状态同步并缓存在对端，macOS 切向已彻底休眠或离线的本机时将先唤醒再切换（需主板、网卡驱动与系统电源设置允许）。",
+  wolHintNoEthernet: "当前未检测到可用有线以太网卡 MAC，无法被远程唤醒。",
+  wolHintNicDriver: "检测到网卡「魔术封包唤醒」或电源唤醒选项未开启，请在设备管理器中检查。",
+  wolHintFastStartup: "Windows「快速启动」处于开启状态，关机或深度休眠后可能无法响应唤醒。",
+  wolHintBios: "若唤醒无效，请确认主板 BIOS / UEFI 已开启 PCIe / PME 唤醒并关闭 ErP 深度节能。",
   lanKeepPairing: "保留绑定",
   lanPairIncoming: "对方请求绑定。确认是你认识的设备后再接受。",
   lanPairSaving: "正在保存绑定…",
@@ -343,7 +316,8 @@ const zhCN: Record<string, string> = {
   overlayArriving: "已切入",
   overlaySwitching: "切换中…",
   overlayWaking: "正在唤醒显示器…",
-  overlayWaiting: "等待对端响应…",
+  overlayWolWaking: "正在远程唤醒设备…",
+  overlayWaiting: "正在连接对端设备…",
 };
 
 const enUS: Record<string, string> = {
@@ -453,7 +427,11 @@ const enUS: Record<string, string> = {
   switchOffline:
     "Switch cancelled: the paired computer did not respond. Wake it if asleep; otherwise, make sure both computers are on the same LAN and running the same ScreenSwitch version.",
   switchWolFailed:
-    "Switch cancelled: Wake-on-LAN packets were sent, but the paired computer did not come back online. Current display and input routing were kept.",
+    "Switch cancelled: Wake-on-LAN packets were sent, but the Windows computer did not come back online. Check BIOS/UEFI, NIC wake, and power settings.",
+  switchOfflineNoWol:
+    "Switch cancelled: the Windows computer is offline and Wake-on-LAN is disabled or has no cached Ethernet MAC.",
+  switchOfflineMacNoWake:
+    "Switch cancelled: the Mac is asleep or offline. Wake-on-LAN remote wake is supported only for Windows.",
   switchOfflineMissingLocal:
     "Switch cancelled: this computer has no input configured and the paired computer did not respond, so its input could not be checked.",
   switchLocalWakeFailed:
@@ -650,52 +628,15 @@ const enUS: Record<string, string> = {
     "Keyboard and mouse sharing will stop. If the other device is offline, it will unpair when it reconnects.",
   lanOnline: "Online",
   lanOffline: "Offline",
-  powerStateSleeping: "Sleeping",
-  powerStateHibernating: "Hibernating",
-  powerStatePoweredOff: "Powered off",
-  powerStateDisconnected: "Disconnected",
-  peerWolToggleLabel: "Auto wake with Wake-on-LAN when offline",
   wolCardTitle: "Wake-on-LAN",
-  wolRefresh: "Recheck",
-  wolApply: "Apply",
+  wolEnableSwitch: "Allow remote wake via Wake-on-LAN",
   wolWindowsBrief:
-    "Supports Wake-on-LAN: sends Magic Packets automatically when switching to a sleeping or offline paired computer (prioritizing wired Ethernet). Reliability depends on BIOS/UEFI, NIC drivers, and Windows power settings; not all sleep, hibernate, or shutdown states can be woken.",
-  wolMacBrief:
-    "Supports Wake-on-LAN: sends Magic Packets automatically when switching to a sleeping or offline paired computer (prioritizing wired Ethernet). Hardware, docks, and macOS power settings limit remote wake.",
-  wolLocalCapabilityLabel: "This computer's WoL readiness",
-  wolSupportSupported: "Supported (Ethernet ready)",
-  wolSupportConditional: "Conditional",
-  wolSupportUnsupported: "Unavailable",
-  wolSupportUnknown: "Unknown",
-  wolNicEthernet: "Ethernet",
-  wolNicWifi: "Wi-Fi",
-  wolNicOther: "Other NIC",
-  wolCheckOk: "Ready",
-  wolCheckWarn: "Check needed",
-  wolCheckManual: "Manual check",
-  wolCheckEthernetLabel: "Wired Ethernet & MAC address",
-  wolCheckEthernetDesc:
-    "Prioritized over Wi-Fi for sending and receiving Wake-on-LAN Magic Packets.",
-  wolCheckWifiLabel: "Wi-Fi adapter",
-  wolCheckWifiDesc:
-    "Most Wi-Fi hardware and APs do not stay reachable in sleep or off states; optional only.",
-  wolCheckOsLabel: "macOS Wake for Network Access (womp)",
-  wolCheckOsDesc:
-    "Usually requires AC power and Wake for network access enabled in System Settings.",
-  wolCheckNicDriverLabel: "Windows NIC driver WoL & power settings",
-  wolCheckNicDriverDesc:
-    "Verify Wake on Magic Packet and Allow this device to wake the computer in Device Manager.",
-  wolCheckFastStartupLabel: "Windows Fast Startup",
-  wolCheckFastStartupDesc:
-    "Turning off Fast Startup helps many boards accept Wake-on-LAN after shutdown.",
-  wolCheckBiosLabel: "Motherboard BIOS / UEFI wake settings",
-  wolCheckBiosDesc:
-    "Firmware flags (Wake on PCI-E / PME / disable ErP) cannot be auto-read and must be checked manually.",
-  wolAllowWifiLabel: "Allow optional Wi-Fi WoWLAN fallback",
-  wolBroadcastLabel: "LAN broadcast address",
-  wolBroadcastHint:
-    "Auto-detects subnet broadcasts and 255.255.255.255 when empty; enter a subnet broadcast IP if needed.",
-  wolRetryLabel: "Wake retries and interval",
+    "Supports Wake-on-LAN over wired Ethernet: syncs and caches this switch and NIC MAC on the paired computer so macOS can wake Windows from deep sleep before switching (requires BIOS, NIC driver, and power support).",
+  wolHintNoEthernet: "No usable wired Ethernet MAC address was found for Wake-on-LAN.",
+  wolHintNicDriver: "Wake on Magic Packet or device wake appears disabled in the NIC driver.",
+  wolHintFastStartup: "Windows Fast Startup is enabled and may block Wake-on-LAN after shutdown.",
+  wolHintBios:
+    "Ensure PCIe/PME wake is enabled and ErP deep power saving is disabled in BIOS/UEFI.",
   lanKeepPairing: "Keep pairing",
   lanPairIncoming: "This device requested pairing. Accept only if you recognize it.",
   lanPairSaving: "Saving pairing…",
@@ -710,7 +651,8 @@ const enUS: Record<string, string> = {
   overlayArriving: "Switched",
   overlaySwitching: "Switching…",
   overlayWaking: "Waking display…",
-  overlayWaiting: "Waiting for the other computer…",
+  overlayWolWaking: "Waking computer via Wake-on-LAN…",
+  overlayWaiting: "Connecting to computer…",
 };
 
 const STRINGS: Record<Locale, Record<string, string>> = {

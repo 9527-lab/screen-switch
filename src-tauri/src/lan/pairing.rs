@@ -49,8 +49,8 @@ impl Message {
     }
 
     fn bytes(&self) -> Vec<u8> {
-        // Only pair with versions that persist the shared session ID. Existing
-        // legacy bindings can still use their stored identity on both sides.
+        // The domain tag binds the signature to pairing messages that carry a
+        // shared session ID.
         serde_json::to_vec(&(SERVICE, "pair-with-acceptance", self))
             .expect("serializable pairing message")
     }

@@ -184,9 +184,13 @@ impl Clipboard {
                     return Ok(None);
                 }
                 let hash = hash_paths(&paths);
-                files::inspect(paths)
-                    .ok()
-                    .map(|source| (Changed::Files(source.manifest.clone()), Some(source), Some(hash)))
+                files::inspect(paths).ok().map(|source| {
+                    (
+                        Changed::Files(source.manifest.clone()),
+                        Some(source),
+                        Some(hash),
+                    )
+                })
             }
             Ok(_) | Err(arboard::Error::ContentNotAvailable) => None,
             Err(error) => return Err(error.into()),
@@ -210,9 +214,13 @@ impl Clipboard {
                 Some((Changed::Image(png), None, Some(pixel_hash)))
             } else if let Some(html_img) = image_clipboard::read_html_image_path() {
                 let hash = hash_paths(std::slice::from_ref(&html_img));
-                files::inspect(vec![html_img])
-                    .ok()
-                    .map(|source| (Changed::Files(source.manifest.clone()), Some(source), Some(hash)))
+                files::inspect(vec![html_img]).ok().map(|source| {
+                    (
+                        Changed::Files(source.manifest.clone()),
+                        Some(source),
+                        Some(hash),
+                    )
+                })
             } else if let Some(text) = text_opt {
                 let trimmed = text.trim_matches('\u{fffc}');
                 if !trimmed.is_empty() && text.len() <= MAX_CLIPBOARD {
@@ -272,7 +280,11 @@ impl Clipboard {
         Ok(())
     }
 
-    fn accept(&self, binding: &PeerBinding, manifest: files::Manifest) -> Result<Option<(PairId, u64, files::Manifest)>> {
+    fn accept(
+        &self,
+        binding: &PeerBinding,
+        manifest: files::Manifest,
+    ) -> Result<Option<(PairId, u64, files::Manifest)>> {
         let mut contents = self.contents.lock().unwrap();
         let pair = pair_id(binding);
         if manifest.is_empty() {
@@ -296,12 +308,7 @@ impl Clipboard {
         Ok(eager)
     }
 
-    fn is_pending_offer(
-        &self,
-        pair: PairId,
-        stamp: u64,
-        manifest: &files::Manifest,
-    ) -> bool {
+    fn is_pending_offer(&self, pair: PairId, stamp: u64, manifest: &files::Manifest) -> bool {
         let contents = self.contents.lock().unwrap();
         native_paste::stamp() == Some(stamp)
             && contents.seen == Some((pair, stamp))
@@ -631,7 +638,12 @@ async fn send_image(
         let _ = stream.set_nodelay(true);
         let mut channel = Channel::open(stream, &state.lan, binding, true).await?;
         let store = state.store.lock().await;
-        ensure!(authorized(&state.lan, &store.value, binding, IMAGE_CLIPBOARD));
+        ensure!(authorized(
+            &state.lan,
+            &store.value,
+            binding,
+            IMAGE_CLIPBOARD
+        ));
         let mut header = vec![IMAGE_CLIPBOARD];
         header.extend_from_slice(&(png.len() as u32).to_be_bytes());
         channel.write(&header).await?;
@@ -642,7 +654,12 @@ async fn send_image(
     for chunk in png.chunks(IMAGE_CHUNK) {
         {
             let store = state.store.lock().await;
-            ensure!(authorized(&state.lan, &store.value, binding, IMAGE_CLIPBOARD));
+            ensure!(authorized(
+                &state.lan,
+                &store.value,
+                binding,
+                IMAGE_CLIPBOARD
+            ));
         }
         timeout(IMAGE_IDLE, channel.write(chunk)).await??;
     }
@@ -666,7 +683,12 @@ async fn serve_image(
     );
     {
         let store = state.store.lock().await;
-        ensure!(authorized(&state.lan, &store.value, binding, IMAGE_CLIPBOARD));
+        ensure!(authorized(
+            &state.lan,
+            &store.value,
+            binding,
+            IMAGE_CLIPBOARD
+        ));
     }
     let mut png = Vec::with_capacity(total);
     while png.len() < total {
@@ -677,7 +699,12 @@ async fn serve_image(
     }
     {
         let store = state.store.lock().await;
-        ensure!(authorized(&state.lan, &store.value, binding, IMAGE_CLIPBOARD));
+        ensure!(authorized(
+            &state.lan,
+            &store.value,
+            binding,
+            IMAGE_CLIPBOARD
+        ));
     }
     let binding_copy = binding.clone();
     let handle = app.clone();
@@ -740,26 +767,16 @@ async fn serve_diagnostics(
     state: &AppState,
     binding: &PeerBinding,
     channel: &mut Channel,
-    legacy: bool,
 ) -> Result<()> {
     ensure!(diagnostics_authorized(
         &state.lan,
         &state.store.lock().await.value,
         binding
     ));
-    let limit = if legacy {
-        crate::diagnostics::LEGACY_TAIL
-    } else {
-        crate::diagnostics::EXPORT_LIMIT
-    };
-    let log = tokio::task::spawn_blocking(move || crate::diagnostics::snapshot(limit)).await??;
-    if legacy {
-        let store = state.store.lock().await;
-        ensure!(diagnostics_authorized(&state.lan, &store.value, binding));
-        let mut response = vec![1];
-        response.extend_from_slice(&log);
-        return channel.write(&response).await;
-    }
+    let log = tokio::task::spawn_blocking(|| {
+        crate::diagnostics::snapshot(crate::diagnostics::EXPORT_LIMIT)
+    })
+    .await??;
     for chunk in log.chunks(EXPORT_CHUNK) {
         let store = state.store.lock().await;
         ensure!(diagnostics_authorized(&state.lan, &store.value, binding));
@@ -924,8 +941,8 @@ async fn serve_short(
     payload: &[u8],
 ) -> Result<()> {
     match service {
-        DIAGNOSTICS if payload.is_empty() || payload == EXPORT_REQUEST => {
-            serve_diagnostics(state, binding, channel, payload.is_empty()).await
+        DIAGNOSTICS if payload == EXPORT_REQUEST => {
+            serve_diagnostics(state, binding, channel).await
         }
         CLIPBOARD => {
             let text = std::str::from_utf8(payload)?.to_owned();

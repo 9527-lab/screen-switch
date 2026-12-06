@@ -103,8 +103,7 @@ pub struct PeerBinding {
     pub pairing_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     initiator: Option<Uuid>,
-    // Old installations can keep their mutually verified device identity. The
-    // old input fields are ignored; the live v2 peer supplies its own input.
+    // Inputs are not stored here: the live peer reports its own input source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_address: Option<SocketAddr>,
 }
@@ -118,8 +117,8 @@ impl PeerBinding {
         match self.initiator {
             Some(id) if id == local => true,
             Some(id) if id == self.peer.id => false,
-            // Older pairings never recorded the initiator. Both devices can
-            // still agree on an order without changing the stored pairing.
+            // Without a recorded initiator both devices still agree on an
+            // order derived from their IDs, without rewriting the pairing.
             _ => local < self.peer.id,
         }
     }
@@ -469,7 +468,10 @@ impl Lan {
     }
 
     pub(crate) fn is_peer_online(&self, binding: &PeerBinding) -> bool {
-        self.presence.lock().unwrap().online(binding, Instant::now())
+        self.presence
+            .lock()
+            .unwrap()
+            .online(binding, Instant::now())
     }
 
     fn link_packet(&self, binding: &PeerBinding, action: Action, nonce: Uuid) -> Packet {
@@ -1372,9 +1374,9 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                     // No DDC lock here: both machines may be waiting for a reply.
                     Phase::Probe => {
                         tracing::info!(target: "screenswitch", event = "signed_probe_received", transition = %notice.transition, configured = port.is_some());
-                        // Old peers omit share_input on Probe. Do not add a
-                        // signed extension they cannot verify. On Side::Local
-                        // the responder is the one that will host Deskflow.
+                        // Only check the firewall when both sides share input.
+                        // On Side::Local the responder is the one that will
+                        // host Deskflow.
                         #[cfg(windows)]
                         let deskflow_firewall = if notice.share_input
                             && share_input
@@ -1754,7 +1756,7 @@ mod tests {
                 Side::Local,
                 None,
                 true,
-                Some(Firewall::PrivateNetworkRequired),
+                Some(Firewall::AuthorizationRequired),
             )
             .unwrap();
         let Packet::Notice {
@@ -1766,7 +1768,7 @@ mod tests {
         };
         assert_eq!(
             notice.deskflow_firewall,
-            Some(Firewall::PrivateNetworkRequired)
+            Some(Firewall::AuthorizationRequired)
         );
         notice
             .verify(a.local().id, &a_binding, &signature, now_ms())

@@ -53,8 +53,6 @@ pub enum FirewallAuthorization {
 #[serde(rename_all = "camelCase")]
 pub(crate) enum DeskflowFirewallIssue {
     AuthorizationRequired,
-    // Retained in the signed LAN protocol for peers running an older build.
-    PrivateNetworkRequired,
     NotEffective,
     Unverified,
 }

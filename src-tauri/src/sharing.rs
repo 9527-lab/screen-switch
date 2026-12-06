@@ -558,7 +558,7 @@ impl Sharing {
         };
         fs::write(
             &settings,
-            crate::deskflow::render_qsettings(&[
+            render_qsettings(&[
                 ("core/computerName", &own),
                 ("core/port", &PORT.to_string()),
                 // Never prevent idle display or system sleep on either machine;
@@ -983,9 +983,41 @@ async fn observe(
     }
 }
 
+/// Render a QSettings INI file (the format Deskflow reads with `--settings`).
+/// Keys use Deskflow's `section/key` form, such as `core/port`.
+fn render_qsettings(pairs: &[(&str, &str)]) -> String {
+    let mut sections: std::collections::BTreeMap<&str, Vec<(&str, &str)>> = Default::default();
+    for (key, value) in pairs {
+        match key.split_once('/') {
+            Some((section, key)) => sections.entry(section).or_default().push((key, value)),
+            None => sections.entry("").or_default().push((key, value)),
+        }
+    }
+    let mut out = String::new();
+    for (section, entries) in sections {
+        out.push_str(&format!("[{section}]\n"));
+        for (key, value) in entries {
+            out.push_str(&format!("{key}={value}\n"));
+        }
+        out.push('\n');
+    }
+    out.trim_end().to_string() + "\n"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qsettings_are_grouped_by_section() {
+        let rendered = render_qsettings(&[
+            ("core/port", "24800"),
+            ("core/computerName", "Mac"),
+            ("client/remoteHost", "a,b"),
+        ]);
+        assert!(rendered.contains("[core]\nport=24800\ncomputerName=Mac\n"));
+        assert!(rendered.contains("[client]\nremoteHost=a,b\n"));
+    }
 
     #[test]
     fn reverses_scroll_for_macos_windows_sharing_in_both_directions() {

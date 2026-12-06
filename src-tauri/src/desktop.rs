@@ -324,6 +324,7 @@ pub(crate) fn open_main(app: &AppHandle) {
     show_window(app);
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn open_settings(app: &AppHandle) {
     let _ = app.emit_to("main", "open-settings", ());
     show_window(app);

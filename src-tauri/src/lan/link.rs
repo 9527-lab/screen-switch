@@ -140,10 +140,9 @@ impl Presence {
         }
         self.pending
             .retain(|&(_, sent_at)| now.duration_since(sent_at) < REPLY_FOR);
-        let pos = self
-            .pending
-            .iter()
-            .position(|&(sent, sent_at)| sent == nonce && now.duration_since(sent_at) < REPLY_FOR)?;
+        let pos = self.pending.iter().position(|&(sent, sent_at)| {
+            sent == nonce && now.duration_since(sent_at) < REPLY_FOR
+        })?;
         self.pending.remove(pos);
         let changed = !self.online(binding, now) || self.input.as_ref() != Some(&input);
         self.last = Some((address, now, settings));

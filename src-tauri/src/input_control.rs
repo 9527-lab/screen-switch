@@ -61,8 +61,8 @@ pub(crate) fn failure_stage(error: &anyhow::Error) -> Option<Stage> {
     error.downcast_ref::<Stage>().copied()
 }
 
-// Re-check immediately before starting a listener, including when the
-// initiating peer is an older version that cannot preflight before DDC.
+// Re-check immediately before starting a listener: the firewall state may
+// have changed since the readiness probe.
 #[cfg(windows)]
 async fn check_host_firewall(state: &AppState, local_host: bool) -> Result<()> {
     if local_host {
@@ -377,14 +377,7 @@ impl Control {
         crate::shortcut::set_host_yielded(app, state, role.host_shortcut().is_some()).await;
         state
             .sharing
-            .prepare(
-                local,
-                peer_id,
-                address.ip(),
-                peer.clone(),
-                role,
-                transition,
-            )
+            .prepare(local, peer_id, address.ip(), peer.clone(), role, transition)
             .await
             .context(Stage::EngineStart)?;
         // Listen for authenticated peer failure even before the TLS session is up.
@@ -536,14 +529,7 @@ async fn serve(
         crate::shortcut::set_host_yielded(app, state, role.host_shortcut().is_some()).await;
         state
             .sharing
-            .prepare(
-                local,
-                peer,
-                address.ip(),
-                offer.clone(),
-                role,
-                transition,
-            )
+            .prepare(local, peer, address.ip(), offer.clone(), role, transition)
             .await
             .context(Stage::EngineStart)?;
         state

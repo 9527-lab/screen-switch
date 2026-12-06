@@ -104,11 +104,7 @@ fn center_overlay(window: &WebviewWindow) {
     }
 }
 
-pub(crate) async fn show_input_alert_overlay(
-    app: &AppHandle,
-    state: &AppState,
-    alert: InputAlert,
-) {
+pub(crate) async fn show_input_alert_overlay(app: &AppHandle, state: &AppState, alert: InputAlert) {
     let warning_key = match alert {
         InputAlert::MacPermission => Some("shareVideoOnlyMacPermission"),
         InputAlert::Handshake => Some("shareVideoOnlyHandshake"),
@@ -132,7 +128,11 @@ pub(crate) async fn show_input_alert_overlay(
     center_overlay(&window);
     if window.show().is_err()
         || app
-            .emit_to("overlay", "input-alert-overlay", InputAlertPayload { id, alert })
+            .emit_to(
+                "overlay",
+                "input-alert-overlay",
+                InputAlertPayload { id, alert },
+            )
             .is_err()
     {
         return;
@@ -183,7 +183,11 @@ async fn show_switch_overlay(
     };
     let mut active = state.overlay_transition.lock().await;
     center_overlay(&window);
-    let _ = app.emit_to("overlay", "input-alert-overlay", Option::<InputAlertPayload>::None);
+    let _ = app.emit_to(
+        "overlay",
+        "input-alert-overlay",
+        Option::<InputAlertPayload>::None,
+    );
     if window.show().is_err() || app.emit_to("overlay", "switch-overlay", payload).is_err() {
         let _ = window.hide();
         *active = None;
@@ -302,8 +306,7 @@ pub(crate) async fn handle_display_wake(app: &AppHandle, source: &'static str, w
     };
     let should_check = {
         let targets = state.targets.lock().await;
-        targets.paired == Some(Side::Peer)
-            && targets.updated_at.is_none_or(|at| at < wake_at)
+        targets.paired == Some(Side::Peer) && targets.updated_at.is_none_or(|at| at < wake_at)
     };
     if !should_check {
         return;
@@ -586,8 +589,8 @@ pub async fn receive_lan_notice(
         if !valid_binding || !state.lan.accept_ui_notice(&notice) {
             return;
         }
-        let Ok(_access) = tokio::time::timeout(Duration::from_secs(3), state.ddc_access.lock())
-            .await
+        let Ok(_access) =
+            tokio::time::timeout(Duration::from_secs(3), state.ddc_access.lock()).await
         else {
             return;
         };
@@ -1041,7 +1044,6 @@ async fn apply_side_locked(
                 tracing::warn!(target: "screenswitch", event = "switch_blocked_by_deskflow_firewall", %transition, ?issue, peer = false);
                 return Err(match issue {
                     Firewall::AuthorizationRequired => "switchDeskflowFirewallRequired",
-                    Firewall::PrivateNetworkRequired => "switchDeskflowFirewallRequired",
                     Firewall::NotEffective | Firewall::Unverified => "switchDeskflowFirewallCheck",
                 }
                 .into());
@@ -1052,7 +1054,6 @@ async fn apply_side_locked(
                 tracing::warn!(target: "screenswitch", event = "switch_blocked_by_deskflow_firewall", %transition, ?issue, peer = true);
                 return Err(match issue {
                     Firewall::AuthorizationRequired => "switchPeerDeskflowFirewallRequired",
-                    Firewall::PrivateNetworkRequired => "switchPeerDeskflowFirewallRequired",
                     Firewall::NotEffective | Firewall::Unverified => {
                         "switchPeerDeskflowFirewallCheck"
                     }
@@ -1207,19 +1208,20 @@ async fn apply_side_locked(
                 let reason = error.downcast_ref::<crate::sharing::RouteFailure>();
                 tracing::warn!(target: "screenswitch", event = "input_route_unavailable_after_ddc", %transition, ?stage, ?reason);
                 let (warning, alert) = match reason {
-                    Some(crate::sharing::RouteFailure::MacAccessibility) => (
-                        "shareVideoOnlyMacPermission",
-                        InputAlert::MacPermission,
-                    ),
-                    None if stage == Some(crate::input_control::Stage::PeerAcceptance) => (
-                        "shareVideoOnlyHandshake",
-                        InputAlert::Handshake,
-                    ),
+                    Some(crate::sharing::RouteFailure::MacAccessibility) => {
+                        ("shareVideoOnlyMacPermission", InputAlert::MacPermission)
+                    }
+                    None if stage == Some(crate::input_control::Stage::PeerAcceptance) => {
+                        ("shareVideoOnlyHandshake", InputAlert::Handshake)
+                    }
                     None => ("shareVideoOnly", InputAlert::Failed),
                 };
                 if side == Side::Peer {
                     let peer_addr = state.lan.peer_address(&binding).unwrap_or(address);
-                    let _ = state.lan.notify_input_alert(&binding, peer_addr, alert).await;
+                    let _ = state
+                        .lan
+                        .notify_input_alert(&binding, peer_addr, alert)
+                        .await;
                     if alert != InputAlert::MacPermission {
                         state.targets.lock().await.desired_input = Some(DesiredInputSession {
                             binding,
@@ -1492,7 +1494,11 @@ pub(crate) async fn supervise_input_sharing(app: AppHandle) {
                                 }
                                 let _ = state
                                     .lan
-                                    .notify_session_release(&session.binding, peer_addr, Side::Local)
+                                    .notify_session_release(
+                                        &session.binding,
+                                        peer_addr,
+                                        Side::Local,
+                                    )
                                     .await;
                                 publish_pairing(&app, &state).await;
                                 tracing::info!(

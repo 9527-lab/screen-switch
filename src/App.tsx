@@ -98,12 +98,19 @@ export default function App() {
   }, []);
   useEffect(() => {
     let active = true;
-    const subscription = listen("open-settings", () => {
-      if (active) setView("settings");
-    }, { target: "main" });
+    const subscriptions = [
+      listen("open-main", () => {
+        if (active) setView("main");
+      }, { target: "main" }),
+      listen("open-settings", () => {
+        if (active) setView("settings");
+      }, { target: "main" }),
+    ];
     return () => {
       active = false;
-      void subscription.then((unlisten) => unlisten()).catch(() => undefined);
+      for (const subscription of subscriptions) {
+        void subscription.then((unlisten) => unlisten()).catch(() => undefined);
+      }
     };
   }, []);
   const [displayId, setDisplayId] = useState("");

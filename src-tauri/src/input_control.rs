@@ -171,23 +171,32 @@ async fn engine_role(
     peer_offer: &Offer,
 ) -> EngineRole {
     // Only the persisted, authenticated peer identity determines its platform.
-    #[cfg(target_os = "macos")]
-    let local_reverse = {
+    let local_platform = &state.lan.local().platform;
+    let (local_reverse, host_shortcut) = {
         let store = state.store.lock().await;
-        store.value.sharing.input && store.value.reverse_mouse_scroll
+        #[cfg(target_os = "macos")]
+        let reverse = store.value.sharing.input && store.value.reverse_mouse_scroll;
+        #[cfg(not(target_os = "macos"))]
+        let reverse = false;
+        let shortcut = if local_is_host && store.value.shortcut_enabled {
+            crate::sharing::deskflow_keystroke(&store.value.config.shortcut, local_platform)
+        } else {
+            None
+        };
+        (reverse, shortcut)
     };
-    #[cfg(not(target_os = "macos"))]
-    let local_reverse = false;
     EngineRole::for_sharing(
         local_is_host,
-        &state.lan.local().platform,
+        local_platform,
         &binding.peer.platform,
         local_reverse,
         peer_offer.reverse_mouse_scroll,
+        host_shortcut,
     )
 }
 
 pub(crate) async fn negotiate_with_retry(
+    app: &AppHandle,
     state: &AppState,
     binding: PeerBinding,
     address: SocketAddr,
@@ -206,6 +215,7 @@ pub(crate) async fn negotiate_with_retry(
         let peer_addr = state.lan.peer_address(&binding).unwrap_or(address);
         let result = async {
             let control = Control::prepare(
+                app,
                 state,
                 binding.clone(),
                 peer_addr,
@@ -232,6 +242,7 @@ pub(crate) async fn negotiate_with_retry(
             }
             Err(error) => {
                 state.sharing.stop().await;
+                crate::shortcut::set_host_yielded(app, state, false).await;
                 if error.downcast_ref::<RouteFailure>() == Some(&RouteFailure::MacAccessibility) {
                     return Err(error);
                 }
@@ -302,6 +313,7 @@ impl Control {
     }
 
     pub async fn prepare(
+        app: &AppHandle,
         state: &AppState,
         binding: PeerBinding,
         address: SocketAddr,
@@ -361,6 +373,8 @@ impl Control {
         #[cfg(windows)]
         check_host_firewall(state, local_host).await?;
         tracing::info!(target: "screenswitch", event = "input_peer_accepted", %transition, host = local_host);
+        let role = engine_role(state, &control.binding, local_host, &peer).await;
+        crate::shortcut::set_host_yielded(app, state, role.host_shortcut().is_some()).await;
         state
             .sharing
             .prepare(
@@ -368,7 +382,7 @@ impl Control {
                 peer_id,
                 address.ip(),
                 peer.clone(),
-                engine_role(state, &control.binding, local_host, &peer).await,
+                role,
                 transition,
             )
             .await
@@ -518,6 +532,8 @@ async fn serve(
             .send(&state.lan, Message::Accepted { offer: own, host })
             .await
             .context(Stage::PeerAcceptance)?;
+        let role = engine_role(state, &control.binding, local_host, &offer).await;
+        crate::shortcut::set_host_yielded(app, state, role.host_shortcut().is_some()).await;
         state
             .sharing
             .prepare(
@@ -525,7 +541,7 @@ async fn serve(
                 peer,
                 address.ip(),
                 offer.clone(),
-                engine_role(state, &control.binding, local_host, &offer).await,
+                role,
                 transition,
             )
             .await
@@ -584,6 +600,7 @@ async fn serve(
             None => InputAlert::Failed,
         };
         state.sharing.stop().await;
+        crate::shortcut::set_host_yielded(app, state, false).await;
         if !local_host {
             let app = app.clone();
             tokio::spawn(async move {

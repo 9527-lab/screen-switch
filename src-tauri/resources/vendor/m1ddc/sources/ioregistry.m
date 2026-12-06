@@ -36,16 +36,28 @@ static Boolean isMCDP29XXProxy(io_service_t proxy) {
 }
 
 CGDisplayCount getOnlineDisplayInfos(DisplayInfos* displayInfos) {
-    // Getting online display list and count
-    CGDisplayCount screenCount;
-    CGDirectDisplayID screenList[MAX_DISPLAYS];
-    CGGetOnlineDisplayList(MAX_DISPLAYS, screenList, &screenCount);
+    memset(displayInfos, 0, sizeof(DisplayInfos) * MAX_DISPLAYS);
+
+    // Getting online display list and count (allocate extra slots so built-in
+    // or virtual displays never push external monitors past MAX_DISPLAYS).
+    CGDisplayCount screenCount = 0;
+    CGDirectDisplayID screenList[MAX_DISPLAYS * 2] = {0};
+    if (CGGetOnlineDisplayList(MAX_DISPLAYS * 2, screenList, &screenCount) != kCGErrorSuccess) {
+        return 0;
+    }
 
     int validDisplayCount = 0;
-    // Fetching each display infos from IOKit
+    // Fetching each external display info from IOKit
     for (int i = 0; i < (int)screenCount && validDisplayCount < MAX_DISPLAYS; i++) {
+        CGDirectDisplayID displayID = screenList[i];
+        if (CGDisplayIsBuiltin(displayID)) {
+            continue;
+        }
+
         DisplayInfos *currDisplay = displayInfos + validDisplayCount;
-        currDisplay->id = screenList[i];
+        memset(currDisplay, 0, sizeof(*currDisplay));
+        currDisplay->id = displayID;
+        currDisplay->productName = @"Unknown Display";
 
         // This is a private API, but it's a shortcut to get the system UUID
         CFDictionaryRef displayInfoDict = CoreDisplay_DisplayCreateInfoDictionary(currDisplay->id);
@@ -79,7 +91,10 @@ CGDisplayCount getOnlineDisplayInfos(DisplayInfos* displayInfos) {
             NSDictionary* displayAttrsNS = (NSDictionary*)displayAttrs;
             NSDictionary* productAttrs = [displayAttrsNS objectForKey:@"ProductAttributes"];
             if (productAttrs) {
-                currDisplay->productName = [productAttrs objectForKey:@"ProductName"] ?: @"Unknown Display";
+                NSString *name = [productAttrs objectForKey:@"ProductName"];
+                if ([name isKindOfClass:[NSString class]] && name.length > 0) {
+                    currDisplay->productName = name;
+                }
                 currDisplay->manufacturer = [productAttrs objectForKey:@"ManufacturerID"];
                 currDisplay->alphNumSerial = [productAttrs objectForKey:@"AlphanumericSerialNumber"];
             }

@@ -1,5 +1,9 @@
 //! Wake an idle display without sending synthetic keyboard or mouse events.
-use std::time::Duration;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    OnceLock,
+};
+use std::time::{Duration, Instant};
 
 /// Allow the target's graphics output to resume before changing monitor input.
 pub(crate) const SETTLE: Duration = Duration::from_millis(900);
@@ -7,8 +11,31 @@ pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(any(target_os = "macos", windows))]
 const HOLD: Duration = Duration::from_secs(15);
 
+static EPOCH: OnceLock<Instant> = OnceLock::new();
+static LAST_SELF_WAKE_MS: AtomicU64 = AtomicU64::new(0);
+
+fn mark_self_wake() {
+    let epoch = *EPOCH.get_or_init(Instant::now);
+    let now_ms = epoch.elapsed().as_millis() as u64;
+    LAST_SELF_WAKE_MS.store(now_ms.max(1), Ordering::Release);
+}
+
+pub(crate) fn is_recent_self_wake(within: Duration) -> bool {
+    let Some(epoch) = EPOCH.get() else {
+        return false;
+    };
+    let last_ms = LAST_SELF_WAKE_MS.load(Ordering::Acquire);
+    if last_ms == 0 {
+        return false;
+    }
+    let now_ms = epoch.elapsed().as_millis() as u64;
+    now_ms.saturating_sub(last_ms) <= within.as_millis() as u64
+}
+
 pub(crate) async fn prepare(remote: bool) -> anyhow::Result<()> {
+    mark_self_wake();
     tokio::time::timeout(REQUEST_TIMEOUT, request(remote)).await??;
+    mark_self_wake();
     Ok(())
 }
 

@@ -165,7 +165,6 @@ impl Store {
     }
 
     /// For display only; never use this snapshot to decide whether a peer is online or ready.
-    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn cached_peer_input(&self, binding: &PeerBinding) -> Option<&PeerInput> {
         self.value
             .cached_peer_input

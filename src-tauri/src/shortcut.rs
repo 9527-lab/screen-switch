@@ -3,17 +3,23 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
-/// The persisted preference lives in Store; recording is only a temporary
-/// suspension. Serialize OS changes so startup, saving and recording cannot
-/// install duplicate handlers or undo a change made from the tray.
+/// The persisted preference lives in Store; recording and Host Deskflow handoff
+/// are temporary OS-level suspensions. Serialize OS changes so startup, saving,
+/// recording, and Host sessions never conflict on Win32 RegisterHotKey.
 #[derive(Default)]
 pub(crate) struct Listener {
     paused: bool,
+    host_yielded: bool,
     registered: Option<Shortcut>,
 }
 
-fn desired(enabled: bool, paused: bool, shortcut: &str) -> Result<Option<Shortcut>, String> {
-    if enabled && !paused {
+fn desired(
+    enabled: bool,
+    paused: bool,
+    host_yielded: bool,
+    shortcut: &str,
+) -> Result<Option<Shortcut>, String> {
+    if enabled && !paused && !host_yielded {
         shortcut.parse().map(Some).map_err(registration_error)
     } else {
         Ok(None)
@@ -36,7 +42,8 @@ impl Listener {
     pub(crate) fn status(&self, enabled: bool) -> Status {
         Status {
             shortcut_enabled: enabled,
-            shortcut_registered: self.registered.is_some(),
+            shortcut_registered: self.registered.is_some()
+                || (enabled && !self.paused && self.host_yielded),
         }
     }
 
@@ -78,10 +85,19 @@ fn publish(app: &AppHandle, status: &Status) {
 }
 
 pub(crate) async fn refresh(app: &AppHandle, state: &AppState) -> Result<(), String> {
-    update(app, state, None).await.map(|_| ())
+    update(app, state, None, None).await.map(|_| ())
 }
 
-async fn update(app: &AppHandle, state: &AppState, paused: Option<bool>) -> Result<bool, String> {
+pub(crate) async fn set_host_yielded(app: &AppHandle, state: &AppState, yielded: bool) {
+    let _ = update(app, state, None, Some(yielded)).await;
+}
+
+async fn update(
+    app: &AppHandle,
+    state: &AppState,
+    paused: Option<bool>,
+    host_yielded: Option<bool>,
+) -> Result<bool, String> {
     let mut listener = state.shortcut.lock().await;
     let (enabled, shortcut) = {
         let store = state.store.lock().await;
@@ -93,8 +109,11 @@ async fn update(app: &AppHandle, state: &AppState, paused: Option<bool>) -> Resu
     if let Some(paused) = paused {
         listener.paused = paused;
     }
-    let result =
-        desired(enabled, listener.paused, &shortcut).and_then(|target| listener.apply(app, target));
+    if let Some(yielded) = host_yielded {
+        listener.host_yielded = yielded;
+    }
+    let result = desired(enabled, listener.paused, listener.host_yielded, &shortcut)
+        .and_then(|target| listener.apply(app, target));
     let status = listener.status(enabled);
     publish(app, &status);
     result.map(|_| status.shortcut_registered)
@@ -106,7 +125,7 @@ pub(crate) async fn set_shortcut_paused(
     state: State<'_, AppState>,
     paused: bool,
 ) -> Result<bool, String> {
-    update(&app, &state, Some(paused)).await
+    update(&app, &state, Some(paused), None).await
 }
 
 #[cfg(target_os = "macos")]
@@ -119,7 +138,12 @@ pub(crate) async fn set_enabled(
     let result = {
         let mut store = state.store.lock().await;
         let previous = store.value.shortcut_enabled;
-        let target = desired(enabled, listener.paused, &store.value.config.shortcut)?;
+        let target = desired(
+            enabled,
+            listener.paused,
+            listener.host_yielded,
+            &store.value.config.shortcut,
+        )?;
         let previous_registration = listener.registered;
         listener.apply(app, target)?;
         store.value.shortcut_enabled = enabled;
@@ -138,14 +162,26 @@ pub(crate) async fn set_enabled(
 
 #[cfg(test)]
 mod tests {
-    use super::desired;
+    use super::{desired, Listener};
 
     #[test]
     fn resuming_recording_does_not_enable_an_explicitly_disabled_shortcut() {
         let shortcut = "Ctrl+Shift+ArrowRight";
-        assert!(desired(false, true, shortcut).unwrap().is_none());
-        assert!(desired(false, false, shortcut).unwrap().is_none());
-        assert!(desired(true, true, shortcut).unwrap().is_none());
-        assert!(desired(true, false, shortcut).unwrap().is_some());
+        assert!(desired(false, true, false, shortcut).unwrap().is_none());
+        assert!(desired(false, false, false, shortcut).unwrap().is_none());
+        assert!(desired(true, true, false, shortcut).unwrap().is_none());
+        assert!(desired(true, false, true, shortcut).unwrap().is_none());
+        assert!(desired(true, false, false, shortcut).unwrap().is_some());
+    }
+
+    #[test]
+    fn host_yield_preserves_registered_status_in_ui_snapshot() {
+        let listener = Listener {
+            paused: false,
+            host_yielded: true,
+            registered: None,
+        };
+        assert!(listener.status(true).shortcut_registered);
+        assert!(!listener.status(false).shortcut_registered);
     }
 }

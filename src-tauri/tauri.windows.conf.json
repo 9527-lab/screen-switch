@@ -3,6 +3,7 @@
     "windows": [
       {
         "label": "main",
+        "url": "index.html",
         "title": "ScreenSwitch",
         "visible": false,
         "width": 820,

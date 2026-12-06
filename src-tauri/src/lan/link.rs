@@ -151,7 +151,6 @@ impl Presence {
         Some(changed)
     }
 
-    #[cfg(any(target_os = "macos", test))]
     pub(super) fn input(&self, binding: &PeerBinding) -> Option<PeerInput> {
         // Keep the last verified mapping while a paired machine is offline.
         // Switching always uses a fresh readiness reply instead of this cache.

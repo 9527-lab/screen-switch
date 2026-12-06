@@ -16,7 +16,7 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
     process::{Child, Command},
-    sync::{Mutex, OnceCell},
+    sync::{Mutex, Notify, OnceCell},
 };
 use uuid::Uuid;
 
@@ -67,10 +67,149 @@ pub fn host_for_target(
     Ok(local_host)
 }
 
-fn render_server(primary: &str) -> String {
+const EMERGENCY_RECLAIM_KEYSTROKE: &str = "Control+Alt+Shift+F12";
+
+/// Translate a ScreenSwitch shortcut string into Deskflow `server.conf`
+/// `keystroke(...)` syntax for the given Host platform.
+pub(crate) fn deskflow_keystroke(shortcut: &str, host_platform: &str) -> Option<String> {
+    let mut ctrl = false;
+    let mut shift = false;
+    let mut alt = false;
+    let mut cmd = false;
+    let mut main_key: Option<String> = None;
+
+    for raw in shortcut.split('+') {
+        let token = raw.trim();
+        if token.is_empty() {
+            return None;
+        }
+        match token.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => ctrl = true,
+            "shift" => shift = true,
+            "alt" | "option" => alt = true,
+            "cmd" | "command" | "super" | "meta" | "win" => cmd = true,
+            _ => {
+                if main_key.is_some() {
+                    return None;
+                }
+                main_key = Some(map_deskflow_key(token)?);
+            }
+        }
+    }
+
+    let key = main_key?;
+    let mut parts: Vec<&str> = Vec::new();
+    if ctrl {
+        parts.push("Control");
+    }
+    if shift {
+        parts.push("Shift");
+    }
+    // Deskflow's OSXKeyState maps KeyModifierAlt -> cmdKey (⌘) and
+    // KeyModifierSuper -> optionKey (⌥), whereas MSWindowsComputer maps
+    // KeyModifierAlt -> MOD_ALT and KeyModifierSuper -> MOD_WIN.
+    if host_platform == "darwin" {
+        if cmd {
+            parts.push("Alt");
+        }
+        if alt {
+            parts.push("Super");
+        }
+    } else {
+        if alt {
+            parts.push("Alt");
+        }
+        if cmd {
+            parts.push("Super");
+        }
+    }
+    if parts.is_empty() && !key.starts_with('F') {
+        return None;
+    }
+    parts.push(&key);
+    Some(parts.join("+"))
+}
+
+fn map_deskflow_key(token: &str) -> Option<String> {
+    let upper = token.to_ascii_uppercase();
+    if let Some(letter) = upper.strip_prefix("KEY") {
+        if letter.len() == 1 && letter.bytes().all(|b| b.is_ascii_uppercase()) {
+            return Some(letter.to_ascii_lowercase());
+        }
+    }
+    if let Some(digit) = upper.strip_prefix("DIGIT") {
+        if digit.len() == 1 && digit.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(digit.to_owned());
+        }
+    }
+    if token.len() == 1 {
+        let ch = token.chars().next()?;
+        if ch.is_ascii_alphabetic() {
+            return Some(ch.to_ascii_lowercase().to_string());
+        }
+        if ch.is_ascii_digit() {
+            return Some(ch.to_string());
+        }
+    }
+    if let Some(num) = upper.strip_prefix('F') {
+        if let Ok(n) = num.parse::<u8>() {
+            if (1..=35).contains(&n) {
+                return Some(format!("F{n}"));
+            }
+        }
+    }
+    let mapped = match upper.as_str() {
+        "ARROWUP" | "UP" => "Up",
+        "ARROWDOWN" | "DOWN" => "Down",
+        "ARROWLEFT" | "LEFT" => "Left",
+        "ARROWRIGHT" | "RIGHT" => "Right",
+        "SPACE" => "Space",
+        "ENTER" | "RETURN" => "Return",
+        "TAB" => "Tab",
+        "BACKSPACE" => "BackSpace",
+        "DELETE" => "Delete",
+        "ESCAPE" | "ESC" => "Escape",
+        "HOME" => "Home",
+        "END" => "End",
+        "PAGEUP" => "PageUp",
+        "PAGEDOWN" => "PageDown",
+        "MINUS" | "-" => "Minus",
+        "EQUAL" | "=" => "Equal",
+        "BRACKETLEFT" | "[" => "BracketL",
+        "BRACKETRIGHT" | "]" => "BracketR",
+        "BACKSLASH" | "\\" => "Backslash",
+        "SEMICOLON" | ";" => "Semicolon",
+        "QUOTE" | "'" => "Apostrophe",
+        "COMMA" | "," => "Comma",
+        "PERIOD" | "." => "Period",
+        "SLASH" | "/" => "Slash",
+        "BACKQUOTE" | "`" => "Grave",
+        _ => return None,
+    };
+    Some(mapped.to_owned())
+}
+
+fn render_server(primary: &str, host_shortcut: Option<&str>) -> String {
     // Deskflow 1.27 takes screen names from QSettings. Leave out edge links;
     // only ScreenSwitch selects the visible endpoint after a DDC write.
-    format!("section: options\n    clipboardSharing = false\n    keystroke(Control+Alt+Shift+F12) = switchToScreen({primary})\nend\n")
+    // Bind both the emergency escape and the user's configured switch shortcut
+    // so pressing the shortcut on the Host hardware always reclaims local input
+    // even if the remote peer is asleep, locked, or unreachable.
+    let mut config = format!(
+        "section: options\n    clipboardSharing = false\n    keystroke({EMERGENCY_RECLAIM_KEYSTROKE}) = switchToScreen({primary})\n"
+    );
+    if let Some(shortcut) = host_shortcut.filter(|ks| {
+        !ks.eq_ignore_ascii_case(EMERGENCY_RECLAIM_KEYSTROKE)
+            && ks
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'_')
+    }) {
+        config.push_str(&format!(
+            "    keystroke({shortcut}) = switchToScreen({primary})\n"
+        ));
+    }
+    config.push_str("end\n");
+    config
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,9 +250,9 @@ struct Peer {
     offer: Offer,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EngineRole {
-    Host,
+    Host { shortcut: Option<String> },
     Receiver { reverse_scroll: bool },
 }
 
@@ -124,9 +263,12 @@ impl EngineRole {
         peer_platform: &str,
         local_reverse_mouse_scroll: bool,
         peer_reverse_mouse_scroll: bool,
+        host_shortcut: Option<String>,
     ) -> Self {
         if local_is_host {
-            Self::Host
+            Self::Host {
+                shortcut: host_shortcut,
+            }
         } else {
             let reverse_scroll = (local_platform == "darwin"
                 && peer_platform == "win32"
@@ -138,7 +280,18 @@ impl EngineRole {
         }
     }
 
-    fn reverse_scroll(self) -> bool {
+    pub(crate) fn is_host(&self) -> bool {
+        matches!(self, Self::Host { .. })
+    }
+
+    pub(crate) fn host_shortcut(&self) -> Option<&str> {
+        match self {
+            Self::Host { shortcut } => shortcut.as_deref(),
+            Self::Receiver { .. } => None,
+        }
+    }
+
+    fn reverse_scroll(&self) -> bool {
         matches!(
             self,
             Self::Receiver {
@@ -178,6 +331,7 @@ pub struct Sharing {
     identity: OnceCell<Identity>,
     engine: Mutex<Option<Engine>>,
     runtime_lock: Mutex<()>,
+    reclaim_notify: Arc<Notify>,
 }
 
 impl Sharing {
@@ -188,7 +342,12 @@ impl Sharing {
             identity: OnceCell::new(),
             engine: Mutex::new(None),
             runtime_lock: Mutex::new(()),
+            reclaim_notify: Arc::new(Notify::new()),
         }
+    }
+
+    pub(crate) async fn wait_reclaim(&self) {
+        self.reclaim_notify.notified().await;
     }
 
     fn manifest(&self) -> Result<Manifest> {
@@ -303,7 +462,7 @@ impl Sharing {
             };
         }
         if engine.connected.load(Ordering::Acquire) {
-            if engine.role == EngineRole::Host {
+            if engine.role.is_host() {
                 let current_epoch = engine.connect_epoch.load(Ordering::Acquire);
                 if let Some((target, routed_epoch)) = engine.routed {
                     if routed_epoch != current_epoch {
@@ -329,7 +488,7 @@ impl Sharing {
         role: EngineRole,
         transition: Uuid,
     ) -> Result<()> {
-        let local_is_host = role == EngineRole::Host;
+        let local_is_host = role.is_host();
         ensure!(
             matches!(address, IpAddr::V4(ip) if !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast()),
             "invalid address"
@@ -386,7 +545,7 @@ impl Sharing {
         let own = screen(local);
         let remote = screen(peer_id);
         if local_is_host {
-            fs::write(&server, render_server(&own))?;
+            fs::write(&server, render_server(&own, role.host_shortcut()))?;
         }
         let _ = fs::remove_file(base.join("route"));
         let _ = fs::remove_file(base.join("route-result"));
@@ -402,7 +561,10 @@ impl Sharing {
             crate::deskflow::render_qsettings(&[
                 ("core/computerName", &own),
                 ("core/port", &PORT.to_string()),
-                ("core/preventSleep", if local_is_host { "true" } else { "false" }),
+                // Never prevent idle display or system sleep on either machine;
+                // keeping the Host awake while the Receiver sleeps causes
+                // shared monitors to auto-switch back to Host with detached input.
+                ("core/preventSleep", "false"),
                 ("client/remoteHost", &address.to_string()),
                 ("client/languageSync", "false"),
                 ("client/invertXScroll", invert),
@@ -466,11 +628,14 @@ impl Sharing {
                 Arc::clone(&disconnected_at_ms),
                 started_at,
                 Arc::clone(&accessibility_denied),
+                Arc::clone(&self.reclaim_notify),
                 transition,
                 local_is_host,
+                own.clone(),
                 remote.clone(),
             ));
         }
+        let reverse_shared_scroll = role.reverse_scroll();
         *running = Some(Engine {
             peer,
             child,
@@ -485,7 +650,7 @@ impl Sharing {
             role,
             routed: None,
         });
-        tracing::info!(target: "screenswitch", event = "input_engine_started", %transition, host = local_is_host, reverse_shared_scroll = role.reverse_scroll());
+        tracing::info!(target: "screenswitch", event = "input_engine_started", %transition, host = local_is_host, reverse_shared_scroll);
         Ok(())
     }
 
@@ -520,7 +685,7 @@ impl Sharing {
         let mut running = self.engine.lock().await;
         let engine = running.as_mut().context("engine missing")?;
         ensure!(
-            engine.role == EngineRole::Host && engine.connected.load(Ordering::Acquire),
+            engine.role.is_host() && engine.connected.load(Ordering::Acquire),
             "not a connected host"
         );
         // Use a different request identifier even on retry; an earlier ACK
@@ -779,17 +944,23 @@ async fn observe(
     disconnected_at_ms: Arc<AtomicU64>,
     started_at: Instant,
     accessibility_denied: Arc<AtomicBool>,
+    reclaim_notify: Arc<Notify>,
     transition: Uuid,
     host: bool,
+    own: String,
     peer: String,
 ) {
     let mut lines = BufReader::new(stream).lines();
+    let reclaim_pattern = format!("\" to \"{own}\" at ");
     while let Ok(Some(line)) = lines.next_line().await {
         let line = line.trim_end();
         // Strict allowlist. The upstream debug stream is deliberately not saved.
         if line.ends_with(MAC_ACCESSIBILITY_DENIED) {
             accessibility_denied.store(true, Ordering::Release);
             tracing::warn!(target: "screenswitch", event = "input_engine_accessibility_denied", %transition);
+        } else if host && line.contains("switch from \"") && line.contains(&reclaim_pattern) {
+            tracing::info!(target: "screenswitch", event = "input_host_hotkey_reclaimed", %transition);
+            reclaim_notify.notify_one();
         } else if (!host && line.ends_with("DEBUG: connected to server"))
             || (host && line.ends_with(&format!("DEBUG: client \"{peer}\" has connected")))
         {
@@ -798,11 +969,14 @@ async fn observe(
             connected.store(true, Ordering::Release);
         } else if (!host && line.ends_with("DEBUG: disconnected from server"))
             || (host
-                && (line.ends_with(&format!("disconnecting client \"{peer}\""))
+                && (line.ends_with(&format!("client \"{peer}\" has disconnected"))
+                    || line.ends_with(&format!("client \"{peer}\" is dead"))
+                    || line.ends_with(&format!("disconnecting client \"{peer}\""))
                     || line.ends_with(&format!("forced disconnection of client \"{peer}\""))))
         {
             if connected.swap(false, Ordering::AcqRel) {
-                disconnected_at_ms.store(started_at.elapsed().as_millis() as u64, Ordering::Release);
+                disconnected_at_ms
+                    .store(started_at.elapsed().as_millis() as u64, Ordering::Release);
                 tracing::info!(target: "screenswitch", event = "input_engine_disconnected", %transition, host);
             }
         }
@@ -826,6 +1000,7 @@ mod tests {
                                 peer,
                                 local_enabled,
                                 peer_enabled,
+                                None,
                             );
                             let expected = !host
                                 && ((local == "darwin" && peer == "win32" && local_enabled)
@@ -939,8 +1114,10 @@ mod tests {
             Arc::new(AtomicU64::new(0)),
             Instant::now(),
             denied.clone(),
+            Arc::new(Notify::new()),
             Uuid::new_v4(),
             true,
+            "own".into(),
             "peer".into(),
         )
         .await;
@@ -980,8 +1157,10 @@ mod tests {
             Arc::new(AtomicU64::new(0)),
             Instant::now(),
             Arc::new(AtomicBool::new(false)),
+            Arc::new(Notify::new()),
             Uuid::new_v4(),
             false,
+            "own".into(),
             "peer".into(),
         ));
         writer
@@ -1030,7 +1209,7 @@ mod tests {
                 remote,
                 std::net::Ipv4Addr::LOCALHOST.into(),
                 peer,
-                EngineRole::Host,
+                EngineRole::Host { shortcut: None },
                 Uuid::new_v4(),
             )
             .await
@@ -1074,7 +1253,7 @@ mod tests {
                     client_id,
                     address,
                     client.offer().await?,
-                    EngineRole::Host,
+                    EngineRole::Host { shortcut: None },
                     transition,
                 )
                 .await?;
@@ -1153,5 +1332,89 @@ mod tests {
             .connected
             .load(Ordering::Acquire));
         sharing.stop().await;
+    }
+
+    #[test]
+    fn maps_shortcuts_to_platform_deskflow_keystrokes() {
+        assert_eq!(
+            deskflow_keystroke("Ctrl+Shift+ArrowRight", "win32").as_deref(),
+            Some("Control+Shift+Right")
+        );
+        assert_eq!(
+            deskflow_keystroke("Ctrl+Shift+ArrowRight", "darwin").as_deref(),
+            Some("Control+Shift+Right")
+        );
+        assert_eq!(
+            deskflow_keystroke("Cmd+Alt+KeyS", "darwin").as_deref(),
+            Some("Alt+Super+s")
+        );
+        assert_eq!(
+            deskflow_keystroke("Cmd+Alt+KeyS", "win32").as_deref(),
+            Some("Alt+Super+s")
+        );
+        assert_eq!(
+            deskflow_keystroke("Cmd+Shift+A", "darwin").as_deref(),
+            Some("Shift+Alt+a")
+        );
+        assert_eq!(
+            deskflow_keystroke("Cmd+Shift+A", "win32").as_deref(),
+            Some("Shift+Super+a")
+        );
+        assert_eq!(deskflow_keystroke("F12", "win32").as_deref(), Some("F12"));
+        assert_eq!(deskflow_keystroke("A", "win32"), None);
+        assert_eq!(deskflow_keystroke("", "win32"), None);
+
+        let server = render_server("ss-local", Some("Control+Shift+Right"));
+        assert!(server.contains("keystroke(Control+Alt+Shift+F12) = switchToScreen(ss-local)"));
+        assert!(server.contains("keystroke(Control+Shift+Right) = switchToScreen(ss-local)"));
+    }
+
+    #[tokio::test]
+    async fn host_observer_detects_passive_disconnects_and_hotkey_reclaim() {
+        use tokio::io::AsyncWriteExt;
+        let (reader, mut writer) = tokio::io::duplex(4096);
+        let connected = Arc::new(AtomicBool::new(false));
+        let reclaim = Arc::new(Notify::new());
+        let watch = tokio::spawn(observe(
+            reader,
+            connected.clone(),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(AtomicU64::new(0)),
+            Instant::now(),
+            Arc::new(AtomicBool::new(false)),
+            reclaim.clone(),
+            Uuid::new_v4(),
+            true,
+            "ss-local".into(),
+            "ss-peer".into(),
+        ));
+        writer
+            .write_all(b"[now] DEBUG: client \"ss-peer\" has connected\n")
+            .await
+            .unwrap();
+        for _ in 0..20 {
+            if connected.load(Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(connected.load(Ordering::Acquire));
+
+        let reclaimed = reclaim.notified();
+        writer
+            .write_all(b"[now] INFO: switch from \"ss-peer\" to \"ss-local\" at 960,540\n")
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), reclaimed)
+            .await
+            .expect("host hotkey reclaim must notify");
+
+        writer
+            .write_all(b"[now] DEBUG: client \"ss-peer\" has disconnected\n")
+            .await
+            .unwrap();
+        drop(writer);
+        watch.await.unwrap();
+        assert!(!connected.load(Ordering::Acquire));
     }
 }

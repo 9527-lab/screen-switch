@@ -15,9 +15,9 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             // A second launch (for example double-clicking in Finder) should
-            // surface the settings window, unless it is an autostart relaunch.
+            // surface the main switch view, unless it is an autostart relaunch.
             if !args.iter().skip(1).any(|argument| argument == AUTOSTART_ARG) {
-                open_settings(app);
+                open_main(app);
             }
         }))
         .plugin(
@@ -149,6 +149,9 @@ pub fn run() {
             tauri::async_runtime::spawn(crate::commands::supervise_input_sharing(
                 app.handle().clone(),
             ));
+            tauri::async_runtime::spawn(crate::commands::supervise_host_hotkey_reclaim(
+                app.handle().clone(),
+            ));
             if listen_for_peers {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -210,7 +213,7 @@ pub fn run() {
 
     app.run(|_app, event| match event {
         #[cfg(target_os = "macos")]
-        tauri::RunEvent::Reopen { .. } => open_settings(_app),
+        tauri::RunEvent::Reopen { .. } => open_main(_app),
         _ => {}
     });
 }
@@ -268,14 +271,57 @@ pub(crate) fn show_switch_feedback(app: &AppHandle, result: Result<String, Strin
     }
 }
 
+fn ensure_window_on_screen(window: &tauri::WebviewWindow) {
+    let (Ok(pos), Ok(size), Ok(monitors)) = (
+        window.outer_position(),
+        window.outer_size(),
+        window.available_monitors(),
+    ) else {
+        let _ = window.center();
+        return;
+    };
+    if size.width == 0 || size.height == 0 || pos.x <= -16_000 || pos.y <= -16_000 {
+        let _ = window.center();
+        return;
+    }
+    if monitors.is_empty() {
+        return;
+    }
+    let right = pos.x.saturating_add(size.width as i32);
+    let bottom = pos.y.saturating_add(size.height as i32);
+    let visible = monitors.iter().any(|monitor| {
+        let area = monitor.work_area();
+        let area_right = area.position.x.saturating_add(area.size.width as i32);
+        let area_bottom = area.position.y.saturating_add(area.size.height as i32);
+        let overlap_w = right.min(area_right) - pos.x.max(area.position.x);
+        let overlap_h = bottom.min(area_bottom) - pos.y.max(area.position.y);
+        overlap_w >= 120 && overlap_h >= 80
+    });
+    if !visible {
+        let _ = window.center();
+    }
+}
+
 pub(crate) fn show_window(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
         let _ = window.unminimize();
+        ensure_window_on_screen(&window);
+        let _ = window.show();
         let _ = window.set_focus();
+        #[cfg(windows)]
+        if !window.is_focused().unwrap_or(false) {
+            let _ = window.set_always_on_top(true);
+            let _ = window.set_always_on_top(false);
+            let _ = window.set_focus();
+        }
     }
+}
+
+pub(crate) fn open_main(app: &AppHandle) {
+    let _ = app.emit_to("main", "open-main", ());
+    show_window(app);
 }
 
 pub(crate) fn open_settings(app: &AppHandle) {

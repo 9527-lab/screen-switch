@@ -206,6 +206,7 @@ pub enum Phase {
     WakeReady,
     WakeFailed,
     InputStatus,
+    Release,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -463,9 +464,12 @@ impl Lan {
         self.room.lock().unwrap().matching_binding(peer, pairing_id)
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn peer_input(&self, binding: &PeerBinding) -> Option<PeerInput> {
         self.presence.lock().unwrap().input(binding)
+    }
+
+    pub(crate) fn is_peer_online(&self, binding: &PeerBinding) -> bool {
+        self.presence.lock().unwrap().online(binding, Instant::now())
     }
 
     fn link_packet(&self, binding: &PeerBinding, action: Action, nonce: Uuid) -> Packet {
@@ -884,6 +888,46 @@ impl Lan {
             share_input: false,
             deskflow_firewall: None,
             input_alert: Some(alert),
+        };
+        let Ok(signed) = notice.signed_bytes() else {
+            return false;
+        };
+        let signature = self.identity.sign_hex(&signed);
+        let Ok(bytes) = packet_bytes(Packet::Notice { notice, signature }) else {
+            return false;
+        };
+        let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await else {
+            return false;
+        };
+        if socket.send_to(&bytes, destination).await.is_err() {
+            return false;
+        }
+        tauri::async_runtime::spawn(async move {
+            for _ in 0..2 {
+                tokio::time::sleep(Duration::from_millis(75)).await;
+                let _ = socket.send_to(&bytes, destination).await;
+            }
+        });
+        true
+    }
+
+    pub async fn notify_session_release(
+        &self,
+        binding: &PeerBinding,
+        destination: SocketAddr,
+        sender_side: Side,
+    ) -> bool {
+        let notice = Notice {
+            from: self.device.id,
+            to: binding.peer.id,
+            transition: Uuid::new_v4(),
+            sent_ms: now_ms(),
+            phase: Phase::Release,
+            side: sender_side,
+            port: None,
+            share_input: false,
+            deskflow_firewall: None,
+            input_alert: None,
         };
         let Ok(signed) = notice.signed_bytes() else {
             return false;
@@ -1396,7 +1440,11 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                     }
                     // Replies go to the requesting socket instead.
                     Phase::Ready | Phase::Wake | Phase::WakeReady | Phase::WakeFailed => {}
-                    Phase::Preview | Phase::Cancel | Phase::Applied | Phase::InputStatus => {
+                    Phase::Preview
+                    | Phase::Cancel
+                    | Phase::Applied
+                    | Phase::InputStatus
+                    | Phase::Release => {
                         let app = app.clone();
                         tauri::async_runtime::spawn(async move {
                             commands::receive_lan_notice(

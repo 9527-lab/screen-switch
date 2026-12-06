@@ -84,18 +84,20 @@ static void printUsage() {
 
 static void printDisplayInfos(DisplayInfos *display, int nbDisplays, bool detailed) {
     for (int i = 0; i < nbDisplays; i++) {
-        writeToStdOut([NSString stringWithFormat:@"[%i] %@ (%@)\n", (i + 1), (display + i)->productName, (display + i)->uuid]);
+        NSString *productName = (display + i)->productName ?: @"Unknown Display";
+        NSString *uuid = (display + i)->uuid ?: @"";
+        writeToStdOut([NSString stringWithFormat:@"[%i] %@ (%@)\n", (i + 1), productName, uuid]);
         if (detailed) {
-            writeToStdOut([NSString stringWithFormat:@" - Product name:  %@\n", (display + i)->productName]);
-            writeToStdOut([NSString stringWithFormat:@" - Manufacturer:  %@\n", (display + i)->manufacturer]);
-            writeToStdOut([NSString stringWithFormat:@" - AN Serial:     %@\n", (display + i)->alphNumSerial]);
+            writeToStdOut([NSString stringWithFormat:@" - Product name:  %@\n", productName]);
+            writeToStdOut([NSString stringWithFormat:@" - Manufacturer:  %@\n", (display + i)->manufacturer ?: @""]);
+            writeToStdOut([NSString stringWithFormat:@" - AN Serial:     %@\n", (display + i)->alphNumSerial ?: @""]);
             writeToStdOut([NSString stringWithFormat:@" - Vendor:        %u (0x%04x)\n", (display + i)->vendor, (display + i)->vendor]);
             writeToStdOut([NSString stringWithFormat:@" - Model:         %u (0x%04x)\n", (display + i)->model, (display + i)->model]);
             writeToStdOut([NSString stringWithFormat:@" - Serial:        %u (0x%04x)\n", (display + i)->serial, (display + i)->serial]);
             writeToStdOut([NSString stringWithFormat:@" - Display ID:    %i\n", (display + i)->id]);
-            writeToStdOut([NSString stringWithFormat:@" - System UUID:   %@\n", (display + i)->uuid]);
-            writeToStdOut([NSString stringWithFormat:@" - EDID UUID:     %@\n", (display + i)->edid]);
-            writeToStdOut([NSString stringWithFormat:@" - IO Location:   %@\n", (display + i)->ioLocation]);
+            writeToStdOut([NSString stringWithFormat:@" - System UUID:   %@\n", uuid]);
+            writeToStdOut([NSString stringWithFormat:@" - EDID UUID:     %@\n", (display + i)->edid ?: @""]);
+            writeToStdOut([NSString stringWithFormat:@" - IO Location:   %@\n", (display + i)->ioLocation ?: @""]);
             writeToStdOut([NSString stringWithFormat:@" - Adapter:       %u\n", (display + i)->adapter]);
         }
     }
@@ -196,7 +198,7 @@ int main(int argc, char** argv) {
         verbose = true;
     }
 
-    DisplayInfos displayInfos[MAX_DISPLAYS];
+    DisplayInfos displayInfos[MAX_DISPLAYS] = {0};
     DisplayInfos *selectedDisplay = NULL;
 
     // Display lister and selection
@@ -270,8 +272,8 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    if (verbose) {
-        writeToStdOut([NSString stringWithFormat:@"Using display: %@ [%@]\n", selectedDisplay->productName, selectedDisplay->uuid]);
+    if (verbose && selectedDisplay != NULL) {
+        writeToStdOut([NSString stringWithFormat:@"Using display: %@ [%@]\n", selectedDisplay->productName ?: @"Unknown Display", selectedDisplay->uuid ?: @""]);
     }
 
     DDCValue displayAttr = {-1, -1};

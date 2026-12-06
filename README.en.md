@@ -83,42 +83,25 @@ On Windows, before switching displays, select **Authorize** under **Permissions 
 
 ## Build from source
 
-Install [Rust](https://rustup.rs/) stable, [Node.js](https://nodejs.org/) 22.13 or later, and [pnpm](https://pnpm.io/) 11.8 or later (the repository pins the package manager). Run `pnpm install --frozen-lockfile` in the project root.
-
-On macOS and Windows, engine preparation downloads and verifies a pinned Deskflow source revision, applies [`scripts/patch-engine.mjs`](scripts/patch-engine.mjs) to a build copy, and compiles the engine bundled with ScreenSwitch. There is no need to install Deskflow, apply patches manually, or modify any other apps.
-
-### macOS
-
-Install Xcode with Swift 6.2 or later, CMake, Ninja, and Qt **6.8.3** for macOS. Put the Qt SDK's `bin` directory on `PATH` so `qmake -query QT_VERSION` returns `6.8.3`.
+You need Rust stable, Node.js 22.13+, pnpm 11.8+ (`corepack enable` is recommended), and the platform toolchain (macOS: Xcode with Swift 6.2+, CMake, Ninja, Qt 6.8.3; Windows: Visual Studio 2022 C++, CMake, Ninja, Strawberry Perl, Qt 6.8.3 MSVC 2022 x64). See the [development guide](docs/DEVELOPMENT.md) (Simplified Chinese) for full setup, code signing, and troubleshooting.
 
 ```sh
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-pnpm prepare:engine:universal  # Deskflow and DDC helpers for both architectures
-pnpm pack:mac:universal
+pnpm install --frozen-lockfile
+
+# macOS (universal)
+pnpm prepare:engine:universal   # first build, or after engine-related changes
+pnpm pack:mac:universal         # output: src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app
+
+# Windows x64 (in an x64 Visual Studio Developer PowerShell)
+pnpm prepare:engine
+pnpm pack:win                   # output: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
 ```
 
-Output: `src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app`. Run `pnpm prepare:engine:universal` on a fresh checkout and after pulling changes to engine sources, patches, dependencies, or architectures. `pnpm pack:mac:universal` alone does not rebuild the engine. For an Apple Silicon-only build, use `pnpm prepare:engine -- --arch arm64` followed by `pnpm pack:mac --target aarch64-apple-darwin`. Use `x64` and `x86_64-apple-darwin` respectively for Intel-only builds.
+Engine preparation downloads and verifies a pinned Deskflow revision, applies [`scripts/engine/patch.mjs`](scripts/engine/patch.mjs), and compiles the engine bundled with the app. There is no need to install Deskflow separately.
 
-macOS packaging requires a stable code-signing identity: set `APPLE_SIGNING_IDENTITY` outside the repository or configure `git config --local screenswitch.macos-signing-identity <certificate-fingerprint>` with an existing Keychain certificate. The script signs both ScreenSwitch and bundled Deskflow with that identity and stops if no stable identity is available. Always replace the app at the same installed path; in-app updates then keep Accessibility, Input Monitoring, and firewall grants across ordinary upgrades. The first migration from an older ad-hoc build may still require one final reauthorization. Without Apple notarization, the first download from the internet may also require manual approval; this does not affect the app's independent verification of GitHub Releases update signatures.
-
-### Windows x64
-
-Open an x64 Visual Studio Developer PowerShell with MSVC, CMake, Ninja, and Strawberry Perl. Install the Qt **6.8.3 MSVC 2022 x64** SDK and set `SCREENSWITCH_QT_WIN` to the SDK directory.
-
-```powershell
-rustup target add x86_64-pc-windows-msvc
-pnpm pack:win
-```
-
-`pnpm pack:win` already prepares the engine, so no separate command is needed.
-
-Output: `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe`. The installer includes the native engine and frontend; no development server is needed.
-
-### Development
-
-- `pnpm tauri dev` runs the desktop app for local development after the native resources are prepared. `pnpm typecheck`, `pnpm test:input`, and `cargo test --manifest-path src-tauri/Cargo.toml --locked` run the checks.
-- Keep installers, build output, signing keys, and local configuration out of Git. See the [bundled source notices](src-tauri/resources/SOURCES.txt) for bundled dependencies and their corresponding sources.
-- `src/` contains the React/TypeScript interface, `src-tauri/` the Rust backend and engine patches, and `native/` and `scripts/` the platform helpers and build tooling.
+- Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Releasing: [docs/RELEASING.md](docs/RELEASING.md)
+- Contributor rules (for people and AI agents): [AGENTS.md](AGENTS.md)
 
 ## Acknowledgments
 

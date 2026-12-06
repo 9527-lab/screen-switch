@@ -25,5 +25,5 @@
 *.key
 *.key.password
 
-# Local release and updater notes
-/docs/UPDATER.md
+# Machine-specific notes (local paths, credentials locations)
+/docs/local/

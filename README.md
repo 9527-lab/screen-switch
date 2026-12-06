@@ -65,7 +65,7 @@ macOS：解压后把 `ScreenSwitch.app` 移到「应用程序」。首次打开�
 - **键鼠共享**：画面切到哪台电脑，就用手头的键盘和鼠标操作哪台。
 - **剪切板共享**：在一台电脑上复制文字、网页/聊天框图片或本地文件，到另一台电脑按 **⌘V** 或 **Ctrl+V** 即可粘贴到聊天框、文档或文件夹。大文件只在粘贴时传输，接收端会显示进度并在完成后自动粘贴。
 - 两项功能都可以在 **设置 → 设备间共享** 独立打开或关闭，设置会同步给已绑定的设备。
-- **Mac 鼠标滚轮：**开启键鼠共享后，可在「设置 → 设备间共享」修改默认开启的滚轮反向。它会在 Mac 与 Windows 双向共享键鼠时同步反转接收端滚轮，兼容 macOS 自然滚动与 Scroll Reverser 等工具。
+- **Mac 鼠标滚轮**：开启键鼠共享后，可在「设置 → 设备间共享」修改默认开启的滚轮反向。它会在 Mac 与 Windows 双向共享键鼠时同步反转接收端滚轮，兼容 macOS 自然滚动与 Scroll Reverser 等工具。
 
 ## 软件更新
 
@@ -83,42 +83,25 @@ Windows 上，切屏前在 **权限与安全 → Deskflow 防火墙** 点击 **�
 
 ## 从源码构建
 
-安装稳定版 [Rust](https://rustup.rs/)、[Node.js](https://nodejs.org/) 22.13 或以上、[pnpm](https://pnpm.io/) 11.8 或以上（仓库锁定了包管理器版本）。在项目根目录运行 `pnpm install --frozen-lockfile`。
-
-在 macOS 和 Windows 上，引擎准备步骤会下载并校验固定版本的 Deskflow 源码，对构建目录中的副本自动应用 [`scripts/patch-engine.mjs`](scripts/patch-engine.mjs)，再编译随 ScreenSwitch 打包的引擎。无需安装 Deskflow、手动应用补丁或修改其他应用。
-
-### macOS
-
-安装带 Swift 6.2 或以上版本的 Xcode、CMake、Ninja 和 Qt **6.8.3** macOS SDK。将 Qt SDK 的 `bin` 目录加入 `PATH`，确保 `qmake -query QT_VERSION` 返回 `6.8.3`。
+需要 Rust stable、Node.js 22.13+、pnpm 11.8+（推荐 `corepack enable`），以及对应平台的原生工具链（macOS：Xcode（Swift 6.2+）、CMake、Ninja、Qt 6.8.3；Windows：Visual Studio 2022 C++、CMake、Ninja、Strawberry Perl、Qt 6.8.3 MSVC 2022 x64）。完整的环境准备、签名配置与常见问题见 [开发指南](docs/DEVELOPMENT.md)。
 
 ```sh
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-pnpm prepare:engine:universal  # 准备双架构的 Deskflow 和 DDC 辅助程序
-pnpm pack:mac:universal
+pnpm install --frozen-lockfile
+
+# macOS（通用版）
+pnpm prepare:engine:universal   # 首次或引擎相关文件变更后执行
+pnpm pack:mac:universal         # 产物：src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app
+
+# Windows x64（在 x64 Visual Studio 开发者 PowerShell 中）
+pnpm prepare:engine
+pnpm pack:win                   # 产物：src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
 ```
 
-产物位于 `src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app`。仅修改应用代码时可复用已准备好的运行时。首次构建，或拉取含有引擎源码、补丁、依赖或架构变更的分支后，请先运行 `pnpm prepare:engine:universal`；仅运行 `pnpm pack:mac:universal` 不会重编引擎。仅构建 Apple Silicon 版可运行 `pnpm prepare:engine -- --arch arm64`，再运行 `pnpm pack:mac --target aarch64-apple-darwin`。仅构建 Intel 版时分别使用 `x64` 和 `x86_64-apple-darwin`。
+引擎准备会下载并校验固定版本的 Deskflow 源码，自动应用 [`scripts/engine/patch.mjs`](scripts/engine/patch.mjs) 后编译随 App 打包的引擎，无需另行安装 Deskflow。
 
-本地打包必须使用稳定的 macOS 代码签名身份：在仓库外设置 `APPLE_SIGNING_IDENTITY`，或通过 `git config --local screenswitch.macos-signing-identity <证书指纹>` 指定 Keychain 中已有的证书。脚本会让 ScreenSwitch 和内置 Deskflow 使用同一身份；缺少稳定身份时会停止打包。请始终覆盖同一安装位置的 App，后续应用内更新会沿用签名，辅助功能、输入监控和防火墙授权不会因普通升级再次丢失。若从旧的临时签名版本首次迁移，系统仍会要求最后一次重新授权；从稳定签名版本开始，后续更新会保留授权。发布包不做 Apple 公证时，首次从网络下载仍可能需要手动放行；这不影响应用独立验证 GitHub Releases 的更新包签名。
-
-### Windows x64
-
-打开装有 MSVC、CMake、Ninja 和 Strawberry Perl 的 x64 Visual Studio 开发者 PowerShell。安装 Qt **6.8.3 MSVC 2022 x64** SDK，将 `SCREENSWITCH_QT_WIN` 设为该 SDK 目录。
-
-```powershell
-rustup target add x86_64-pc-windows-msvc
-pnpm pack:win
-```
-
-`pnpm pack:win` 已包含引擎准备步骤，无需单独运行。
-
-安装包位于 `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe`，已内置原生引擎和前端，无需启动开发服务器。
-
-### 开发
-
-- 准备好原生运行时后，使用 `pnpm tauri dev` 启动开发版。可运行 `pnpm typecheck`、`pnpm test:input` 和 `cargo test --manifest-path src-tauri/Cargo.toml --locked` 执行检查。
-- 不要将安装包、构建产物、签名密钥和本机配置提交到 Git。打包的依赖及对应源码见[随包源码声明](src-tauri/resources/SOURCES.txt)。
-- `src/` 为 React／TypeScript 界面，`src-tauri/` 为 Rust 后端及引擎补丁，`native/` 和 `scripts/` 包含平台辅助程序与构建脚本。
+- 架构说明：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 发布流程：[docs/RELEASING.md](docs/RELEASING.md)
+- 贡献约定（人与 AI 共用）：[AGENTS.md](AGENTS.md)
 
 ## 致谢
 

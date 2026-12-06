@@ -33,7 +33,7 @@ if (!existsSync(manifestPath) || !existsSync(archivePath)) {
 const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
 const serviceExeSha256 = sha256(exePath);
 const deskflowArchiveSha256 = sha256(archivePath);
-if (deskflowArchiveSha256 !== manifest.archive_sha256) {
+if (deskflowArchiveSha256 !== manifest.archiveSha256) {
   throw new Error("Deskflow archive checksum does not match manifest.json.");
 }
 

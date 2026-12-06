@@ -46,6 +46,8 @@ pub fn run() {
             commands::set_sharing_setting,
             #[cfg(target_os = "macos")]
             commands::set_reverse_mouse_scroll,
+            #[cfg(target_os = "macos")]
+            commands::set_macos_key_map,
             crate::permissions::permission_status,
             crate::permissions::open_permission_settings,
             crate::permissions::guide_mac_permission,
@@ -61,7 +63,6 @@ pub fn run() {
             crate::shortcut::set_shortcut_paused,
             #[cfg(target_os = "macos")]
             crate::tray::macos::tray_snapshot,
-            #[cfg(target_os = "macos")]
             #[cfg(target_os = "macos")]
             crate::tray::macos::tray_set_shortcut,
             #[cfg(target_os = "macos")]
@@ -92,20 +93,23 @@ pub fn run() {
             let listen_for_peers = store.value.peer_binding.is_some()
                 || !store.value.revoked_bindings.is_empty();
             let locale = store.value.locale.clone();
+            let last_switch = store.value.last_switch;
             let store = Arc::new(Mutex::new(store));
 
             let state = AppState {
                 platform,
                 store,
                 lan,
-                targets: Mutex::default(),
+                targets: Mutex::new(commands::SwitchTargets { record: last_switch, ..Default::default() }),
                 ddc_access: Mutex::new(()),
                 sharing: crate::sharing::Sharing::new(data_dir.join("input-engine"), resource.join("deskflow")),
                 overlay_transition: Mutex::new(None),
+                wake_sync: Default::default(),
                 clipboard: Default::default(),
                 shortcut: Mutex::default(),
             };
             app.manage(state);
+            commands::start_wake_sync(app.handle());
             crate::system_wake::start(app.handle());
             #[cfg(target_os = "macos")]
             if !autostart {
@@ -324,6 +328,7 @@ pub(crate) fn open_main(app: &AppHandle) {
     show_window(app);
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn open_settings(app: &AppHandle) {
     let _ = app.emit_to("main", "open-settings", ());
     show_window(app);

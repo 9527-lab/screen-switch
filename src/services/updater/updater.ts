@@ -13,13 +13,20 @@ const CHECK_INTERVAL = 6 * 60 * 60 * 1000;
 
 function updateError(stage: UpdateError["stage"], cause: unknown): UpdateError {
   const detail = cause instanceof Error ? cause.message : String(cause);
-  const kind = /signatur|minisign|wrong key|unexpected key|invalid encoding|invalid base64|signed version|signed for|(?:invalid (?:byte|symbol|padding)|invalid last symbol)/i.test(detail)
-    ? "signature"
-    : /platform.*not found|fallback platforms|unsupported (?:os|application architecture)/i.test(detail)
-      ? "platform"
-      : /network|https?|tim(?:e ?out|ed out)|connection|dns|fetch|download request|error decoding response body/i.test(detail)
-        ? "network"
-        : "other";
+  const kind =
+    /signatur|minisign|wrong key|unexpected key|invalid encoding|invalid base64|signed version|signed for|(?:invalid (?:byte|symbol|padding)|invalid last symbol)/i.test(
+      detail,
+    )
+      ? "signature"
+      : /platform.*not found|fallback platforms|unsupported (?:os|application architecture)/i.test(
+            detail,
+          )
+        ? "platform"
+        : /network|https?|tim(?:e ?out|ed out)|connection|dns|fetch|download request|error decoding response body/i.test(
+              detail,
+            )
+          ? "network"
+          : "other";
   return { stage, kind, detail };
 }
 
@@ -43,12 +50,21 @@ export function createUpdater(backend: UpdaterBackend) {
   }
 
   function fail(stage: UpdateError["stage"], cause: unknown) {
-    publish({ phase: "error", latest: state.latest, lastCheckedAt: state.lastCheckedAt, error: updateError(stage, cause) });
+    publish({
+      phase: "error",
+      latest: state.latest,
+      lastCheckedAt: state.lastCheckedAt,
+      error: updateError(stage, cause),
+    });
   }
 
   function run(operation: () => Promise<void>): Promise<void> {
     if (active) return active;
-    active = Promise.resolve().then(operation).finally(() => { active = null; });
+    active = Promise.resolve()
+      .then(operation)
+      .finally(() => {
+        active = null;
+      });
     return active;
   }
 
@@ -69,11 +85,18 @@ export function createUpdater(backend: UpdaterBackend) {
         pending = await backend.check();
         publish({
           phase: pending ? "available" : "not-available",
-          latest: pending ? { version: pending.version, notes: pending.body, publishedAt: pending.date } : null,
+          latest: pending
+            ? { version: pending.version, notes: pending.body, publishedAt: pending.date }
+            : null,
           lastCheckedAt: backend.now(),
         });
       } catch (error) {
-        publish({ phase: "error", latest: null, lastCheckedAt: backend.now(), error: updateError("check", error) });
+        publish({
+          phase: "error",
+          latest: null,
+          lastCheckedAt: backend.now(),
+          error: updateError("check", error),
+        });
       }
     });
   }
@@ -88,27 +111,40 @@ export function createUpdater(backend: UpdaterBackend) {
   function downloadUpdate(): Promise<void> {
     if (active) return active;
     const update = pending;
-    if (!update || (state.phase !== "available" && !(state.phase === "error" && state.error.stage === "download"))) {
+    if (
+      !update ||
+      (state.phase !== "available" &&
+        !(state.phase === "error" && state.error.stage === "download"))
+    ) {
       return Promise.resolve();
     }
     return run(async () => {
       let progress: UpdateProgress = { downloaded: 0 };
       let receiving = true;
-      const report = () => publish({ phase: "downloading", latest: state.latest, lastCheckedAt: state.lastCheckedAt, progress });
+      const report = () =>
+        publish({
+          phase: "downloading",
+          latest: state.latest,
+          lastCheckedAt: state.lastCheckedAt,
+          progress,
+        });
       report();
       try {
-        await update.download((event: DownloadEvent) => {
-          if (!receiving) return;
-          if (event.event === "Started") {
-            progress = { downloaded: 0, total: event.data.contentLength || undefined };
-          } else if (event.event === "Progress") {
-            progress = { ...progress, downloaded: progress.downloaded + event.data.chunkLength };
-          } else {
-            // Finished means bytes arrived, NOT that Rust verified the signature.
-            return;
-          }
-          report();
-        }, { timeout: 5 * 60 * 1000 });
+        await update.download(
+          (event: DownloadEvent) => {
+            if (!receiving) return;
+            if (event.event === "Started") {
+              progress = { downloaded: 0, total: event.data.contentLength || undefined };
+            } else if (event.event === "Progress") {
+              progress = { ...progress, downloaded: progress.downloaded + event.data.chunkLength };
+            } else {
+              // Finished means bytes arrived, NOT that Rust verified the signature.
+              return;
+            }
+            report();
+          },
+          { timeout: 5 * 60 * 1000 },
+        );
         receiving = false;
         setPhase("downloaded");
       } catch (error) {
@@ -122,7 +158,8 @@ export function createUpdater(backend: UpdaterBackend) {
   function downloadAndInstallUpdate(): Promise<void> {
     if (active) return active;
     const update = pending;
-    const canInstall = state.phase === "downloaded" || (state.phase === "error" && state.error.stage === "install");
+    const canInstall =
+      state.phase === "downloaded" || (state.phase === "error" && state.error.stage === "install");
     const canRestart = installed && state.phase === "error" && state.error.stage === "restart";
     if (!(canInstall && update) && !canRestart) return Promise.resolve();
     return run(async () => {
@@ -157,7 +194,9 @@ export function createUpdater(backend: UpdaterBackend) {
     getUpdateStatus: () => state,
     onUpdateProgress: (listener: () => void) => {
       listeners.add(listener);
-      return () => { listeners.delete(listener); };
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }

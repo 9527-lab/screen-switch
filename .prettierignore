@@ -1,0 +1,9 @@
+# Generated, vendored, and lock files
+/dist/
+/release/
+/.engine-cache/
+/.native-cache/
+/src-tauri/target/
+/src-tauri/gen/
+/src-tauri/resources/
+pnpm-lock.yaml

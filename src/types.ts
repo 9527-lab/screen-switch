@@ -81,26 +81,23 @@ interface OverlaySource {
 }
 
 export type InputAlertKind =
-  | "reconnecting"
-  | "recovered"
-  | "disconnected"
-  | "failed"
-  | "macPermission"
-  | "handshake";
+  "reconnecting" | "recovered" | "disconnected" | "failed" | "macPermission" | "handshake";
 
 export interface InputAlertOverlayEvent {
   id: string;
   alert: InputAlertKind;
 }
 
-export interface SwitchOverlayEvent {
-  id: string;
-  phase: "preview" | "applied";
-  side: Side;
-  left: Side;
-  local: OverlaySource;
-  peer: OverlaySource;
-}
+export type SwitchOverlayEvent =
+  | { id: string; phase: "waiting" | "waking"; device: string }
+  | {
+      id: string;
+      phase: "preview" | "applied";
+      side: Side;
+      left: Side;
+      local: OverlaySource;
+      peer: OverlaySource;
+    };
 
 export interface Profile {
   identity: string;
@@ -146,11 +143,7 @@ export const PLATFORM_LABELS: Record<string, string> = {
   unsupported: "暂不支持",
 };
 
-export function sourceLabel(
-  sources: Source[],
-  value: number | null,
-  notSet = "未设置",
-): string {
+export function sourceLabel(sources: Source[], value: number | null, notSet = "未设置"): string {
   if (value == null) return notSet;
   const preset = sources.find((s) => s.value === value);
   return preset ? preset.label : String(value);
@@ -158,17 +151,40 @@ export function sourceLabel(
 
 export type SharingSetting = "input" | "clipboard" | "diagnostics";
 export type SharingPreferences = Record<SharingSetting, boolean>;
+export type MacosModifierTarget = "ctrl" | "win" | "alt" | "shift" | "none";
+export type MacosDeleteTarget = "backspace" | "delete";
+
+export interface MacosKeyMap {
+  command: MacosModifierTarget;
+  control: MacosModifierTarget;
+  option: MacosModifierTarget;
+  delete: MacosDeleteTarget;
+}
+
 export interface SharingSnapshot {
   reverseMouseScroll?: boolean;
+  macosKeyMapEnabled?: boolean;
+  macosKeyMap?: MacosKeyMap;
   local: SharingPreferences;
   logsAvailable: boolean;
   peerName: string | null;
 }
 
-export type PermissionId = "localNetwork" | "deskflowAccessibility" | "clipboardAccessibility"
-  | "inputMonitoring" | "appFirewall" | "deskflowFirewall";
+export type PermissionId =
+  | "localNetwork"
+  | "deskflowAccessibility"
+  | "clipboardAccessibility"
+  | "inputMonitoring"
+  | "appFirewall"
+  | "deskflowFirewall";
 export type PermissionStatus = "granted" | "missing" | "unknown" | "ineffective" | "restricted";
-export type FirewallAuthorization = "cancelled" | "ready" | "promptNotConfirmed" | "notEffective" | "addFailed" | "verificationFailed";
+export type FirewallAuthorization =
+  | "cancelled"
+  | "ready"
+  | "promptNotConfirmed"
+  | "notEffective"
+  | "addFailed"
+  | "verificationFailed";
 export interface PermissionCheck {
   id: PermissionId;
   status: PermissionStatus;

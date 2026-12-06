@@ -1,14 +1,12 @@
-//! 稳定设备身份：UUID 作为设备 ID，Ed25519 作为密码学身份。
+//! Stable device identity: a persisted UUID plus an Ed25519 signing key.
 //!
-//! - `device_id` 持久化，不随 IP 变化，不能把 IP 当身份。
-//! - Ed25519 密钥对用于局域网内的挑战-签名认证，首次配对后自动信任。
-//! - `fingerprint` 是公钥的 SHA256（hex），用于用户在首次配对时肉眼核对。
+//! - `device_id` never changes with the network address; IPs are not identities.
+//! - The Ed25519 key signs LAN challenges and notices; peers trust it after pairing.
 
 use anyhow::{bail, Context, Result};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{fs::OpenOptions, io::Write, path::Path};
 
 const SEED_LEN: usize = 32;
@@ -16,18 +14,18 @@ const SEED_LEN: usize = 32;
 #[derive(Serialize, Deserialize)]
 struct IdentityFile {
     device_id: String,
-    /// hex 编码的 32 字节签名种子。
+    /// Hex-encoded 32-byte signing seed.
     seed: String,
 }
 
-/// 本机设备身份。
+/// Identity of this device.
 pub struct DeviceIdentity {
     pub device_id: String,
     signing_key: SigningKey,
 }
 
 impl DeviceIdentity {
-    /// 从磁盘加载，若不存在则生成并持久化。
+    /// Load the identity from disk, or create and persist a new one.
     pub fn load_or_create(path: &Path) -> Result<Self> {
         if path.is_file() {
             let bytes = std::fs::read(path).with_context(|| "读取设备身份文件失败")?;
@@ -76,24 +74,17 @@ impl DeviceIdentity {
         self.signing_key.verifying_key()
     }
 
-    /// 公钥 hex（用于 mDNS TXT 记录 / 配对请求）。
+    /// Hex-encoded public key advertised to peers.
     pub fn public_key_hex(&self) -> String {
         hex::encode(self.verifying_key().to_bytes())
     }
 
-    /// 公钥 SHA256 指纹 hex（用于首次配对肉眼核对）。
-    pub fn fingerprint(&self) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(self.verifying_key().to_bytes());
-        hex::encode(hasher.finalize())
-    }
-
-    /// 对消息签名，返回 hex 编码签名。
+    /// Sign `message` and return the hex-encoded signature.
     pub fn sign_hex(&self, message: &[u8]) -> String {
         hex::encode(self.signing_key.sign(message).to_bytes())
     }
 
-    /// 验证 `device_id` 对应的公钥对 `message` 的签名。
+    /// Verify a signature made by `device_id`'s public key over `message`.
     pub fn verify(
         device_id: &str,
         public_key_hex: &str,
@@ -144,7 +135,6 @@ mod tests {
         let b = DeviceIdentity::load_or_create(&path).unwrap();
         assert_eq!(a.device_id, b.device_id);
         assert_eq!(a.public_key_hex(), b.public_key_hex());
-        assert_eq!(a.fingerprint(), b.fingerprint());
 
         let _ = std::fs::remove_file(&path);
     }
@@ -162,15 +152,6 @@ mod tests {
             DeviceIdentity::verify(&id.device_id, &id.public_key_hex(), b"other", &sig).is_err()
         );
 
-        let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn fingerprint_is_64_hex_chars() {
-        let path = temp_path();
-        let _ = std::fs::remove_file(&path);
-        let id = DeviceIdentity::load_or_create(&path).unwrap();
-        assert_eq!(id.fingerprint().len(), 64);
         let _ = std::fs::remove_file(&path);
     }
 }

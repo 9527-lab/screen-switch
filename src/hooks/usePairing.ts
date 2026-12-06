@@ -8,14 +8,21 @@ export function usePairing() {
   useEffect(() => {
     let disposed = false;
     let updated = false;
-    const subscription = listen<PairingSnapshot>("pairing-changed", ({ payload }) => {
-      if (disposed) return;
-      updated = true;
-      setPairing(payload);
-    }, { target: "main" }).catch(() => undefined);
-    void subscription.then(() => api.pairingState()).then((initial) => {
-      if (!disposed && !updated) setPairing(initial);
-    }).catch(() => undefined);
+    const subscription = listen<PairingSnapshot>(
+      "pairing-changed",
+      ({ payload }) => {
+        if (disposed) return;
+        updated = true;
+        setPairing(payload);
+      },
+      { target: "main" },
+    ).catch(() => undefined);
+    void subscription
+      .then(() => api.pairingState())
+      .then((initial) => {
+        if (!disposed && !updated) setPairing(initial);
+      })
+      .catch(() => undefined);
     return () => {
       disposed = true;
       void subscription.then((off) => off?.());

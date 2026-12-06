@@ -211,8 +211,8 @@ public static class ScreenBridgeNative {
           } else if(String.IsNullOrEmpty(selected) || id==selected) {
             uint type,current,max; bool readable=GetVCPFeatureAndVCPFeatureReply(physical[i].handle,0x60,out type,out current,out max);
             string identity=null;
-            // Cache profiles only for one unambiguous physical target. Keep the
-            // existing DDC selector unchanged for old saved configurations.
+            // Cache profiles only for one unambiguous physical target. The DDC
+            // selector (`id`) remains the key stored in saved configurations.
             if(count==1) { try { var paths=new List<string>(MonitorInterfaces(info.device)); if(paths.Count==1) identity=StableScreenId(paths); } catch { } }
             result.Add(new Item { identity=identity,id=id,name=physical[i].description,currentInput=readable?(uint?)current:null,readable=readable });
           }

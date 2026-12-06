@@ -1,4 +1,5 @@
 use crate::{
+    commands::Side,
     ddc::Profile,
     lan::{PeerBinding, PeerInput, RevokedBinding},
     model::Config,
@@ -9,6 +10,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -96,6 +98,12 @@ struct CachedPeerInput {
     input: PeerInput,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SwitchRecord {
+    pub(crate) side: Side,
+    pub(crate) transition: Uuid,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Stored {
@@ -105,8 +113,14 @@ pub struct Stored {
     pub shortcut_enabled: bool,
     #[cfg(target_os = "macos")]
     pub reverse_mouse_scroll: bool,
+    #[cfg(target_os = "macos")]
+    pub macos_key_map_enabled: bool,
+    #[cfg(target_os = "macos")]
+    pub macos_key_map: crate::sharing::MacosKeyMap,
     pub profiles: Vec<Profile>,
     pub peer_binding: Option<PeerBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_switch: Option<SwitchRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cached_peer_input: Option<CachedPeerInput>,
     pub sharing: SharingSettings,
@@ -129,8 +143,13 @@ impl Default for Stored {
             shortcut_enabled: true,
             #[cfg(target_os = "macos")]
             reverse_mouse_scroll: true,
+            #[cfg(target_os = "macos")]
+            macos_key_map_enabled: true,
+            #[cfg(target_os = "macos")]
+            macos_key_map: crate::sharing::MacosKeyMap::default(),
             profiles: vec![],
             peer_binding: None,
+            last_switch: None,
             cached_peer_input: None,
             sharing: SharingSettings::default(),
             sharing_revisions: SharingRevisions::default(),
@@ -165,6 +184,7 @@ impl Store {
     }
 
     /// For display only; never use this snapshot to decide whether a peer is online or ready.
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn cached_peer_input(&self, binding: &PeerBinding) -> Option<&PeerInput> {
         self.value
             .cached_peer_input
@@ -211,6 +231,25 @@ impl Store {
         let previous = std::mem::replace(&mut self.value.reverse_mouse_scroll, enabled);
         if let Err(error) = self.save() {
             self.value.reverse_mouse_scroll = previous;
+            return Err(format!("{error:#}"));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_macos_key_map(
+        &mut self,
+        enabled: bool,
+        key_map: crate::sharing::MacosKeyMap,
+    ) -> Result<(), String> {
+        if !self.value.sharing.input {
+            return Err("macosKeyMapNeedsSharing".into());
+        }
+        let previous = (self.value.macos_key_map_enabled, self.value.macos_key_map);
+        self.value.macos_key_map_enabled = enabled;
+        self.value.macos_key_map = key_map;
+        if let Err(error) = self.save() {
+            (self.value.macos_key_map_enabled, self.value.macos_key_map) = previous;
             return Err(format!("{error:#}"));
         }
         Ok(())
@@ -288,6 +327,7 @@ impl Store {
         let previous = self.value.clone();
         if was_active {
             self.value.peer_binding = None;
+            self.value.last_switch = None;
             self.value.cached_peer_input = None;
             self.value.sharing_revisions = SharingRevisions::default();
         }
@@ -402,6 +442,60 @@ mod tests {
         store.value.sharing.input = true;
         store.set_reverse_mouse_scroll(false).unwrap();
         assert!(!disk.load().value.reverse_mouse_scroll);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_key_map_defaults_on_with_windows_mapping_and_persists_edits() {
+        use crate::sharing::{MacosDeleteTarget, MacosKeyMap, MacosModifierTarget};
+
+        let existing: Stored =
+            serde_json::from_str(r#"{"version":1,"displayName":"My Mac"}"#).unwrap();
+        assert!(existing.macos_key_map_enabled);
+        assert_eq!(existing.macos_key_map, MacosKeyMap::default());
+        assert_eq!(existing.display_name, "My Mac");
+
+        let disk = TestStore::new();
+        let mut store = disk.load();
+        store.value.sharing.input = false;
+        let updated = MacosKeyMap {
+            command: MacosModifierTarget::Alt,
+            control: MacosModifierTarget::Ctrl,
+            option: MacosModifierTarget::Win,
+            delete: MacosDeleteTarget::Delete,
+        };
+        assert_eq!(
+            store.set_macos_key_map(false, updated),
+            Err("macosKeyMapNeedsSharing".into())
+        );
+        assert!(store.value.macos_key_map_enabled);
+        assert_eq!(store.value.macos_key_map, MacosKeyMap::default());
+
+        store.value.sharing.input = true;
+        store.set_macos_key_map(false, updated).unwrap();
+        let reloaded = disk.load();
+        assert!(!reloaded.value.macos_key_map_enabled);
+        assert_eq!(reloaded.value.macos_key_map, updated);
+    }
+
+    #[test]
+    fn switch_record_is_optional_and_scoped_to_the_pairing() {
+        let old: Stored = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.last_switch, None);
+        let disk = TestStore::new();
+        let mut store = disk.load();
+        let peer = binding(Uuid::new_v4(), Uuid::new_v4());
+        let record = SwitchRecord {
+            side: Side::Peer,
+            transition: Uuid::new_v4(),
+        };
+        store.value.peer_binding = Some(peer.clone());
+        store.value.last_switch = Some(record);
+        store.save().unwrap();
+        let mut store = disk.load();
+        assert_eq!(store.value.last_switch, Some(record));
+        store.save_revocation(peer, true).unwrap();
+        assert_eq!(disk.load().value.last_switch, None);
     }
 
     #[test]

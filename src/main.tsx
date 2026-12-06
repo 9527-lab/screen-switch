@@ -40,12 +40,25 @@ const isTray = view === "tray";
 const isPasteOverlay = view === "paste-overlay";
 const windowsMain = !isOverlay && !isPasteOverlay && !isTray && isWindows;
 if (isTray) document.documentElement.dataset.surface = "tray";
-if (isWindows) document.documentElement.dataset.windowChrome = isOverlay || isPasteOverlay ? "windows-overlay" : "windows";
+if (isWindows)
+  document.documentElement.dataset.windowChrome =
+    isOverlay || isPasteOverlay ? "windows-overlay" : "windows";
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <I18nProvider>
-      {isPasteOverlay ? <PasteOverlay /> : isOverlay ? <Overlay /> : isTray ? <MacTray /> : <>{windowsMain && <WindowsTitleBar />}<App /></>}
+      {isPasteOverlay ? (
+        <PasteOverlay />
+      ) : isOverlay ? (
+        <Overlay />
+      ) : isTray ? (
+        <MacTray />
+      ) : (
+        <>
+          {windowsMain && <WindowsTitleBar />}
+          <App />
+        </>
+      )}
     </I18nProvider>
   </React.StrictMode>,
 );

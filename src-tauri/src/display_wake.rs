@@ -36,6 +36,7 @@ pub(crate) async fn prepare(remote: bool) -> anyhow::Result<()> {
     mark_self_wake();
     tokio::time::timeout(REQUEST_TIMEOUT, request(remote)).await??;
     mark_self_wake();
+    crate::system_wake::mark_display_awake();
     Ok(())
 }
 

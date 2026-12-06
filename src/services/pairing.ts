@@ -5,6 +5,9 @@ export function inputProtocol(config: Config): InputProtocol {
 }
 
 export function sameInputMapping(left: Config, right: Config): boolean {
-  return left.displayId === right.displayId && inputProtocol(left) === inputProtocol(right)
-    && left.localInput === right.localInput;
+  return (
+    left.displayId === right.displayId &&
+    inputProtocol(left) === inputProtocol(right) &&
+    left.localInput === right.localInput
+  );
 }

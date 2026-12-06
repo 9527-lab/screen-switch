@@ -156,42 +156,6 @@ impl Platform {
         Ok(parse_mac_displays(&text).into())
     }
 
-    /// List displays and read current input using the configured protocol.
-    pub async fn list_for(&self, config: &crate::model::Config) -> Result<Value> {
-        if platform() == "win32" {
-            let v = self.win("list", serde_json::json!({})).await?;
-            return Ok(v);
-        }
-        let text = self
-            .run(self.mac_ddc_helper(), &["display".into(), "list".into()])
-            .await?;
-        let mut monitors = parse_mac_displays(&text);
-        for monitor in &mut monitors {
-            let id = monitor["id"].as_str().unwrap().to_owned();
-            let protocol = config.input_protocol();
-            if let Ok(Ok(value)) = tokio::time::timeout(
-                Duration::from_millis(2500),
-                self.run(
-                    self.mac_ddc_helper(),
-                    &[
-                        "display".into(),
-                        id,
-                        "get".into(),
-                        protocol.command().into(),
-                    ],
-                ),
-            )
-            .await
-            {
-                if let Some(value) = parse_input(&value) {
-                    monitor["currentInput"] = value.into();
-                    monitor["readable"] = true.into();
-                }
-            }
-        }
-        Ok(monitors.into())
-    }
-
     pub async fn input_with_protocol(
         &self,
         id: &str,
@@ -260,12 +224,6 @@ impl Platform {
         .await
         .context("读取显示器输入源超时")??;
         Ok(parse_input(&output))
-    }
-
-    pub async fn close(&self) {
-        if let Some(mut h) = self.windows.lock().await.take() {
-            let _ = h.child.kill().await;
-        }
     }
 }
 

@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "pnpm build:native && pnpm dev:web",
     "devUrl": "http://127.0.0.1:5173",
-    "beforeBuildCommand": "pnpm build:web",
+    "beforeBuildCommand": "pnpm build:native && pnpm build:web",
     "frontendDist": "../dist"
   },
   "app": {
@@ -42,7 +42,7 @@
       "icons/icon.png"
     ],
     "resources": {
-      "resources/LICENSE": "resources/LICENSE",
+      "../LICENSE": "resources/LICENSE",
       "resources/native/": "resources/native/",
       "resources/vendor/m1ddc/": "resources/vendor/m1ddc/",
       "resources/vendor/intel-ddc/": "resources/vendor/intel-ddc/",
@@ -59,7 +59,9 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY5QTdENUMzQzI4NTFGNzEKUldSeEg0WEN3OVduYWJ5Sk5qTGhHWHd6SFkxYW45Rkxvd04wWFRJZVpvc29XMjc0TyttWE9FL2IK",
-      "endpoints": ["https://github.com/9527-lab/screen-switch/releases/latest/download/latest.json"],
+      "endpoints": [
+        "https://github.com/9527-lab/screen-switch/releases/latest/download/latest.json"
+      ],
       "requireSignedVersion": true,
       "windows": { "installMode": "passive" }
     }

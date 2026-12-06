@@ -149,8 +149,8 @@ pub(crate) async fn tray_snapshot(
         let listener = state.shortcut.lock().await;
         let store = state.store.lock().await;
         let stored = &store.value;
-        // Earlier versions stored the Mac display UUID as the profile identity.
-        // Reuse its name without a monitor query or a settings migration.
+        // Fall back to the saved display profile's name; the tray never
+        // queries the monitor.
         let display_name = if stored.display_name.is_empty() {
             store
                 .profile_for(&stored.config.display_id)
@@ -173,7 +173,7 @@ pub(crate) async fn tray_snapshot(
             }),
         )
     };
-    let last_target = state.targets.lock().await.paired;
+    let last_target = state.targets.lock().await.side();
     Ok(Snapshot {
         display_name,
         local_name: state.lan.local().name.clone(),

@@ -58,6 +58,12 @@ After pairing, both computers are visible at a glance.
 
 <img src="assets/readme/en/lan-overview.webp" width="100%" alt="ScreenSwitch after pairing: DP 1 selected as the local input, with a green link and online indicator for the bound Windows PC">
 
+## Startup and wake
+
+- **The display follows your input on wake:** After pairing and setting up both inputs, move the mouse or press a key within 30 seconds of ScreenSwitch starting or the system waking. The computer that receives local keyboard or mouse activity tries to switch the monitor to its own input once. If you move a Bluetooth device or USB switch to the other computer, what matters is which system receives the input, not its previous sharing role. On macOS, grant ScreenSwitch **Input Monitoring** under **Permissions & Security**.
+- **No following during normal use:** This sync ends the existing keyboard and mouse sharing session. After that, switch using the shortcut or by selecting a device. Ordinary activity and input forwarded by Deskflow do not cause a switch. The shortcut uses the saved switch record, not the input reported by the monitor.
+- **Switching to a sleeping device:** If the other computer replies and its OS reports that the display output is asleep, ScreenSwitch shows “Waking display…” before the switch animation. If the other computer does not reply, ScreenSwitch shows “Waiting for the other computer…” and briefly retries so you can wake it manually. If there is still no reply, the monitor stays on its current input. This feature does not wake a fully sleeping computer over the network.
+
 ## Device sharing
 
 <img src="assets/readme/en/sharing.webp" width="100%" alt="Device sharing settings: keyboard and mouse sharing, reverse mouse wheel on macOS and clipboard sharing enabled, with file transfer guidance and diagnostics off">
@@ -66,6 +72,7 @@ After pairing, both computers are visible at a glance.
 - **Clipboard:** Copy text, web/chat images, or files on one computer and press **⌘V** or **Ctrl+V** on the other to paste into chat boxes, documents, or folders. Large files transfer on demand when pasted, with progress shown on the receiving computer.
 - Toggle either feature under **Settings → Device sharing**. Changes sync to the paired computer.
 - **Mac mouse wheel:** Reversal is on by default and can be changed under **Settings → Device sharing** when keyboard and mouse sharing is enabled. It reverses shared wheel input in both directions between Mac and Windows, staying compatible with macOS Natural Scrolling and Scroll Reverser.
+- **Mac key mapping for Windows:** Key mapping is on by default on macOS and can be changed under **Settings → Device sharing** when keyboard and mouse sharing is enabled. When a Mac sends input to a Windows computer, it maps `Command (⌘)` → `Ctrl`, `Control (⌃)` → `Win`, and `Option (⌥)` → `Alt` by default, with customizable targets in the mapping table for each modifier and `Delete (⌫)` (`Backspace` / `Delete`). Local typing on the Mac is unchanged.
 
 ## Software updates
 
@@ -83,42 +90,25 @@ On Windows, before switching displays, select **Authorize** under **Permissions 
 
 ## Build from source
 
-Install [Rust](https://rustup.rs/) stable, [Node.js](https://nodejs.org/) 22.13 or later, and [pnpm](https://pnpm.io/) 11.8 or later (the repository pins the package manager). Run `pnpm install --frozen-lockfile` in the project root.
-
-On macOS and Windows, engine preparation downloads and verifies a pinned Deskflow source revision, applies [`scripts/patch-engine.mjs`](scripts/patch-engine.mjs) to a build copy, and compiles the engine bundled with ScreenSwitch. There is no need to install Deskflow, apply patches manually, or modify any other apps.
-
-### macOS
-
-Install Xcode with Swift 6.2 or later, CMake, Ninja, and Qt **6.8.3** for macOS. Put the Qt SDK's `bin` directory on `PATH` so `qmake -query QT_VERSION` returns `6.8.3`.
+You need Rust stable, Node.js 22.13+, pnpm 11.8+ (`corepack enable` is recommended), and the platform toolchain (macOS: Xcode with Swift 6.2+, CMake, Ninja, Qt 6.8.3; Windows: Visual Studio 2022 C++, CMake, Ninja, Strawberry Perl, Qt 6.8.3 MSVC 2022 x64). See the [development guide](docs/DEVELOPMENT.md) (Simplified Chinese) for full setup, code signing, and troubleshooting.
 
 ```sh
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-pnpm prepare:engine:universal  # Deskflow and DDC helpers for both architectures
-pnpm pack:mac:universal
+pnpm install --frozen-lockfile
+
+# macOS (universal)
+pnpm prepare:engine:universal   # first build, or after engine-related changes
+pnpm pack:mac:universal         # output: src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app
+
+# Windows x64 (in an x64 Visual Studio Developer PowerShell)
+pnpm prepare:engine
+pnpm pack:win                   # output: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
 ```
 
-Output: `src-tauri/target/universal-apple-darwin/release/bundle/macos/ScreenSwitch.app`. Run `pnpm prepare:engine:universal` on a fresh checkout and after pulling changes to engine sources, patches, dependencies, or architectures. `pnpm pack:mac:universal` alone does not rebuild the engine. For an Apple Silicon-only build, use `pnpm prepare:engine -- --arch arm64` followed by `pnpm pack:mac --target aarch64-apple-darwin`. Use `x64` and `x86_64-apple-darwin` respectively for Intel-only builds.
+Engine preparation downloads and verifies a pinned Deskflow revision, applies [`scripts/engine/patch.mjs`](scripts/engine/patch.mjs), and compiles the engine bundled with the app. There is no need to install Deskflow separately.
 
-macOS packaging requires a stable code-signing identity: set `APPLE_SIGNING_IDENTITY` outside the repository or configure `git config --local screenswitch.macos-signing-identity <certificate-fingerprint>` with an existing Keychain certificate. The script signs both ScreenSwitch and bundled Deskflow with that identity and stops if no stable identity is available. Always replace the app at the same installed path; in-app updates then keep Accessibility, Input Monitoring, and firewall grants across ordinary upgrades. The first migration from an older ad-hoc build may still require one final reauthorization. Without Apple notarization, the first download from the internet may also require manual approval; this does not affect the app's independent verification of GitHub Releases update signatures.
-
-### Windows x64
-
-Open an x64 Visual Studio Developer PowerShell with MSVC, CMake, Ninja, and Strawberry Perl. Install the Qt **6.8.3 MSVC 2022 x64** SDK and set `SCREENSWITCH_QT_WIN` to the SDK directory.
-
-```powershell
-rustup target add x86_64-pc-windows-msvc
-pnpm pack:win
-```
-
-`pnpm pack:win` already prepares the engine, so no separate command is needed.
-
-Output: `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe`. The installer includes the native engine and frontend; no development server is needed.
-
-### Development
-
-- `pnpm tauri dev` runs the desktop app for local development after the native resources are prepared. `pnpm typecheck`, `pnpm test:input`, and `cargo test --manifest-path src-tauri/Cargo.toml --locked` run the checks.
-- Keep installers, build output, signing keys, and local configuration out of Git. See the [bundled source notices](src-tauri/resources/SOURCES.txt) for bundled dependencies and their corresponding sources.
-- `src/` contains the React/TypeScript interface, `src-tauri/` the Rust backend and engine patches, and `native/` and `scripts/` the platform helpers and build tooling.
+- Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Releasing: [docs/RELEASING.md](docs/RELEASING.md)
+- Contributor rules (for people and AI agents): [AGENTS.md](AGENTS.md)
 
 ## Acknowledgments
 

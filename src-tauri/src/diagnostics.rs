@@ -19,7 +19,6 @@ const ACTIVE: &str = "screenswitch.jsonl";
 const PREVIOUS: &str = "screenswitch.jsonl.previous";
 const FILE_LIMIT: u64 = 512 * 1024;
 pub(crate) const EXPORT_LIMIT: usize = 1024 * 1024;
-pub(crate) const LEGACY_TAIL: usize = 24 * 1024;
 static LOG: OnceLock<Arc<Log>> = OnceLock::new();
 static SESSION: AtomicU64 = AtomicU64::new(0);
 
@@ -162,7 +161,7 @@ impl Log {
         options.open(path)?.write_all(event)
     }
 
-    // Newest first, including the former daily files so upgrades can export/clear them.
+    // Newest first.
     fn files(&self) -> io::Result<Vec<PathBuf>> {
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
@@ -177,7 +176,6 @@ impl Log {
             let rank = match name.as_ref() {
                 ACTIVE => 2,
                 PREVIOUS => 1,
-                name if legacy_file(name) => 0,
                 _ => continue,
             };
             if entry.file_type()?.is_file() {
@@ -238,20 +236,6 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
-fn legacy_file(name: &str) -> bool {
-    name.strip_prefix("screenswitch.jsonl.")
-        .is_some_and(|date| {
-            date.len() == 10
-                && date.bytes().enumerate().all(|(i, ch)| {
-                    if i == 4 || i == 7 {
-                        ch == b'-'
-                    } else {
-                        ch.is_ascii_digit()
-                    }
-                })
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,9 +254,8 @@ mod tests {
         log.append(b"enabled\n").unwrap();
         log.enabled.store(false, Ordering::Release);
         log.append(b"not logged\n").unwrap();
-        fs::write(dir.join("screenswitch.jsonl.2026-12-04"), b"old\n").unwrap();
         fs::write(dir.join("other.txt"), b"keep").unwrap();
-        assert_eq!(log.read_recent(EXPORT_LIMIT).unwrap(), b"old\nenabled\n");
+        assert_eq!(log.read_recent(EXPORT_LIMIT).unwrap(), b"enabled\n");
         assert_eq!(log.read_recent(8).unwrap(), b"enabled\n");
         assert!(log.read_recent(7).unwrap().is_empty());
         log.clear_files().unwrap();

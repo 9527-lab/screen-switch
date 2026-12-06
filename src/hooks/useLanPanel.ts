@@ -5,11 +5,12 @@ import type { LanPanel } from "../types";
 // Keep existing devices in place when a newly discovered ID sorts ahead of them.
 function orderDevices(previous: LanPanel | null, next: LanPanel): LanPanel {
   const unseen = new Map(next.devices.map((device) => [device.id, device]));
-  const retained = previous?.devices.flatMap(({ id }) => {
-    const device = unseen.get(id);
-    unseen.delete(id);
-    return device ? [device] : [];
-  }) ?? [];
+  const retained =
+    previous?.devices.flatMap(({ id }) => {
+      const device = unseen.get(id);
+      unseen.delete(id);
+      return device ? [device] : [];
+    }) ?? [];
   return { ...next, devices: [...retained, ...unseen.values()] };
 }
 
@@ -39,7 +40,10 @@ export function useLanPanel(active: boolean) {
       }
     }
     void poll();
-    return () => { live = false; clearTimeout(timer); };
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
   }, [active]);
 
   return { panel, scanError };

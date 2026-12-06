@@ -391,7 +391,12 @@ mod os {
             if header_size >= size_of::<BITMAPV5HEADER>() {
                 let v5: BITMAPV5HEADER =
                     unsafe { std::ptr::read_unaligned(dib.as_ptr() as *const BITMAPV5HEADER) };
-                (v5.bV5RedMask, v5.bV5GreenMask, v5.bV5BlueMask, v5.bV5AlphaMask)
+                (
+                    v5.bV5RedMask,
+                    v5.bV5GreenMask,
+                    v5.bV5BlueMask,
+                    v5.bV5AlphaMask,
+                )
             } else {
                 ensure!(dib.len() >= header_size + 12, "DIB bitfields missing");
                 let r = u32::from_le_bytes(dib[header_size..header_size + 4].try_into()?);

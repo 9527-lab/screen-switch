@@ -2,17 +2,18 @@
 //! Only the initiating app writes DDC. Deskflow separately authenticates both
 //! endpoints using the certificate fingerprints carried in these signed frames.
 use crate::{
-    commands::{AppState, DesiredInputSession, Side},
+    commands::{record_switch, AppState, DesiredInputSession, Side},
     device::DeviceIdentity,
     lan::{InputAlert, Lan, PeerBinding, Port},
     sharing::{host_for_target, EngineHealth, EngineRole, Offer, RouteFailure},
+    store::SwitchRecord,
 };
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     net::{Ipv4Addr, SocketAddr},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
 use tokio::{
@@ -61,8 +62,8 @@ pub(crate) fn failure_stage(error: &anyhow::Error) -> Option<Stage> {
     error.downcast_ref::<Stage>().copied()
 }
 
-// Re-check immediately before starting a listener, including when the
-// initiating peer is an older version that cannot preflight before DDC.
+// Re-check immediately before starting a listener: the firewall state may
+// have changed since the readiness probe.
 #[cfg(windows)]
 async fn check_host_firewall(state: &AppState, local_host: bool) -> Result<()> {
     if local_host {
@@ -172,18 +173,22 @@ async fn engine_role(
 ) -> EngineRole {
     // Only the persisted, authenticated peer identity determines its platform.
     let local_platform = &state.lan.local().platform;
-    let (local_reverse, host_shortcut) = {
+    let (local_reverse, local_key_map, host_shortcut) = {
         let store = state.store.lock().await;
         #[cfg(target_os = "macos")]
-        let reverse = store.value.sharing.input && store.value.reverse_mouse_scroll;
+        let (reverse, key_map) = (
+            store.value.sharing.input && store.value.reverse_mouse_scroll,
+            (store.value.sharing.input && store.value.macos_key_map_enabled)
+                .then_some(store.value.macos_key_map),
+        );
         #[cfg(not(target_os = "macos"))]
-        let reverse = false;
+        let (reverse, key_map) = (false, None);
         let shortcut = if local_is_host && store.value.shortcut_enabled {
             crate::sharing::deskflow_keystroke(&store.value.config.shortcut, local_platform)
         } else {
             None
         };
-        (reverse, shortcut)
+        (reverse, key_map, shortcut)
     };
     EngineRole::for_sharing(
         local_is_host,
@@ -192,7 +197,56 @@ async fn engine_role(
         local_reverse,
         peer_offer.reverse_mouse_scroll,
         host_shortcut,
+        local_key_map,
     )
+}
+
+async fn sequence_shortcut_handoff<T, SetYield, SetYieldFut, PrepareFut>(
+    yield_shortcut: bool,
+    mut set_yield: SetYield,
+    prepare: PrepareFut,
+) -> T
+where
+    SetYield: FnMut(bool) -> SetYieldFut,
+    SetYieldFut: std::future::Future<Output = ()>,
+    PrepareFut: std::future::Future<Output = T>,
+{
+    if yield_shortcut {
+        // Release the OS hotkey before Deskflow Server starts and calls RegisterHotKey.
+        set_yield(true).await;
+    }
+    let result = prepare.await;
+    if !yield_shortcut {
+        // Reclaim the OS hotkey only after `sharing.prepare` has terminated any
+        // previous Deskflow Server process that was still holding RegisterHotKey.
+        set_yield(false).await;
+    }
+    result
+}
+
+async fn prepare_engine(
+    app: &AppHandle,
+    state: &AppState,
+    local: Uuid,
+    peer_id: Uuid,
+    address: std::net::IpAddr,
+    offer: Offer,
+    role: EngineRole,
+    transition: Uuid,
+) -> Result<()> {
+    let yield_shortcut = role.host_shortcut().is_some();
+    sequence_shortcut_handoff(
+        yield_shortcut,
+        |yielded| crate::shortcut::set_host_yielded(app, state, yielded),
+        async {
+            state
+                .sharing
+                .prepare(local, peer_id, address, offer, role, transition)
+                .await
+                .context(Stage::EngineStart)
+        },
+    )
+    .await
 }
 
 pub(crate) async fn negotiate_with_retry(
@@ -207,11 +261,6 @@ pub(crate) async fn negotiate_with_retry(
 ) -> Result<()> {
     let mut last_error = None;
     for attempt in 1..=MAX_NEGOTIATE_ATTEMPTS {
-        let attempt_transition = if attempt == 1 {
-            transition
-        } else {
-            Uuid::new_v4()
-        };
         let peer_addr = state.lan.peer_address(&binding).unwrap_or(address);
         let result = async {
             let control = Control::prepare(
@@ -219,7 +268,7 @@ pub(crate) async fn negotiate_with_retry(
                 state,
                 binding.clone(),
                 peer_addr,
-                attempt_transition,
+                transition,
                 target,
                 own_port.clone(),
                 expected_port.clone(),
@@ -243,7 +292,10 @@ pub(crate) async fn negotiate_with_retry(
             Err(error) => {
                 state.sharing.stop().await;
                 crate::shortcut::set_host_yielded(app, state, false).await;
-                if error.downcast_ref::<RouteFailure>() == Some(&RouteFailure::MacAccessibility) {
+                if matches!(
+                    error.downcast_ref::<RouteFailure>(),
+                    Some(RouteFailure::MacAccessibility | RouteFailure::SessionSuperseded)
+                ) {
                     return Err(error);
                 }
                 tracing::warn!(
@@ -374,19 +426,17 @@ impl Control {
         check_host_firewall(state, local_host).await?;
         tracing::info!(target: "screenswitch", event = "input_peer_accepted", %transition, host = local_host);
         let role = engine_role(state, &control.binding, local_host, &peer).await;
-        crate::shortcut::set_host_yielded(app, state, role.host_shortcut().is_some()).await;
-        state
-            .sharing
-            .prepare(
-                local,
-                peer_id,
-                address.ip(),
-                peer.clone(),
-                role,
-                transition,
-            )
-            .await
-            .context(Stage::EngineStart)?;
+        prepare_engine(
+            app,
+            state,
+            local,
+            peer_id,
+            address.ip(),
+            peer.clone(),
+            role,
+            transition,
+        )
+        .await?;
         // Listen for authenticated peer failure even before the TLS session is up.
         tokio::try_join!(state.sharing.wait_connected(transition), async {
             ensure!(
@@ -509,21 +559,50 @@ async fn serve(
             anyhow::anyhow!("invalid target or sources changed").context(Stage::PairingState)
         );
     }
-    let own = local_offer(state).await.context(Stage::LocalOffer)?;
-    let peer = binding.peer.id;
-    let local_host = host_for_target(&own, &offer, target == local)
-        .map_err(anyhow::Error::msg)
-        .context(Stage::RoleAgreement)?;
-    let host = if local_host { local } else { peer };
-    let saved_binding = binding.clone();
-    let saved_local_port = local_port.clone();
-    let saved_peer_port = own_port.clone();
     let mut control = Control {
         stream,
         transition,
         binding,
         nonce,
     };
+    let side = if target == local {
+        Side::Local
+    } else {
+        Side::Peer
+    };
+    let expected = SwitchRecord { side, transition };
+    let already_applied = {
+        let targets = state.targets.lock().await;
+        let matches = targets.record == Some(expected);
+        if (matches && targets.route_released) || crate::system_wake::system_asleep() {
+            let _ = control
+                .send(&state.lan, Message::Failed(RouteFailure::SessionSuperseded))
+                .await;
+            return Err(anyhow::anyhow!("input route released").context(Stage::PairingState));
+        }
+        matches
+    };
+    if !already_applied {
+        if !state.wake_sync.has_peer(transition, Instant::now()) {
+            let _ = control
+                .send(&state.lan, Message::Failed(RouteFailure::SessionSuperseded))
+                .await;
+            return Err(anyhow::anyhow!("no matching display handoff").context(Stage::PairingState));
+        }
+        // A signed Prepare is sent only after a successful DDC write. It can
+        // arrive before the UDP Applied, so settle the same reserved switch.
+        state.wake_sync.cancel_peer(transition);
+        record_switch(app, state, transition, side).await;
+    }
+    let own = local_offer(state).await.context(Stage::LocalOffer)?;
+    let peer = control.binding.peer.id;
+    let local_host = host_for_target(&own, &offer, target == local)
+        .map_err(anyhow::Error::msg)
+        .context(Stage::RoleAgreement)?;
+    let host = if local_host { local } else { peer };
+    let saved_binding = control.binding.clone();
+    let saved_local_port = local_port.clone();
+    let saved_peer_port = own_port.clone();
     tracing::info!(target: "screenswitch", event = "input_prepare_verified", %transition, host = local_host);
     let result: Result<()> = async {
         #[cfg(windows)]
@@ -533,19 +612,17 @@ async fn serve(
             .await
             .context(Stage::PeerAcceptance)?;
         let role = engine_role(state, &control.binding, local_host, &offer).await;
-        crate::shortcut::set_host_yielded(app, state, role.host_shortcut().is_some()).await;
-        state
-            .sharing
-            .prepare(
-                local,
-                peer,
-                address.ip(),
-                offer.clone(),
-                role,
-                transition,
-            )
-            .await
-            .context(Stage::EngineStart)?;
+        prepare_engine(
+            app,
+            state,
+            local,
+            peer,
+            address.ip(),
+            offer.clone(),
+            role,
+            transition,
+        )
+        .await?;
         state
             .sharing
             .wait_connected(transition)
@@ -577,6 +654,7 @@ async fn serve(
         tracing::info!(target: "screenswitch", event = "input_switch_committed", %transition);
         if local_host {
             state.targets.lock().await.desired_input = Some(DesiredInputSession {
+                transition,
                 binding: saved_binding.clone(),
                 peer_address: address,
                 target_id: target,
@@ -593,9 +671,15 @@ async fn serve(
         tracing::warn!(target: "screenswitch", event = "input_switch_aborted", %transition,
             stage = ?failure_stage(error));
         let alert = match error.downcast_ref::<RouteFailure>() {
+            Some(&RouteFailure::MacAccessibility) => {
+                let _ = control
+                    .send(&state.lan, Message::Failed(RouteFailure::MacAccessibility))
+                    .await;
+                InputAlert::MacPermission
+            }
             Some(&reason) => {
                 let _ = control.send(&state.lan, Message::Failed(reason)).await;
-                InputAlert::MacPermission
+                InputAlert::Failed
             }
             None => InputAlert::Failed,
         };
@@ -606,7 +690,7 @@ async fn serve(
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(2400)).await;
                 let state = app.state::<AppState>();
-                let still_local = state.targets.lock().await.paired == Some(Side::Local);
+                let still_local = state.targets.lock().await.record == Some(expected);
                 if still_local && state.sharing.health().await != EngineHealth::Healthy {
                     crate::commands::show_input_alert_overlay(&app, &state, alert).await;
                 }
@@ -684,5 +768,37 @@ mod tests {
         assert!(frame
             .verify(receiver.local().id, &binding, nonce, Some(transition))
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn handoff_releases_before_host_start_and_reclaims_after_receiver_start() {
+        let log = std::sync::Mutex::new(Vec::new());
+        sequence_shortcut_handoff(
+            true,
+            |yielded| {
+                let log = &log;
+                async move { log.lock().unwrap().push(format!("yield:{yielded}")) }
+            },
+            async { log.lock().unwrap().push("prepare:host".into()) },
+        )
+        .await;
+        sequence_shortcut_handoff(
+            false,
+            |yielded| {
+                let log = &log;
+                async move { log.lock().unwrap().push(format!("yield:{yielded}")) }
+            },
+            async { log.lock().unwrap().push("prepare:receiver".into()) },
+        )
+        .await;
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec![
+                "yield:true",
+                "prepare:host",
+                "prepare:receiver",
+                "yield:false"
+            ]
+        );
     }
 }

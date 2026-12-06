@@ -28,12 +28,12 @@ export default function Overlay() {
       },
       { target: "overlay" },
     );
-    const alertSub = listen<InputAlertOverlayEvent | null>(
+    const alertSub = listen<InputAlertOverlayEvent>(
       "input-alert-overlay",
       ({ payload }) => {
         if (!disposed) {
           setInputAlert(payload);
-          if (payload) setTransition(null);
+          setTransition(null);
         }
       },
       { target: "overlay" },
@@ -99,6 +99,25 @@ export default function Overlay() {
   }
 
   if (!transition) return null;
+  if ("device" in transition) {
+    return (
+      <div className="overlay-root">
+        <div
+          key={`${transition.id}-${transition.phase}`}
+          className="overlay-bar overlay-alert is-reconnecting"
+          role="status"
+        >
+          <span className="overlay-icon overlay-alert__icon is-reconnecting" aria-hidden="true">
+            <RefreshIcon size={21} className="overlay-spin" />
+          </span>
+          <span className="overlay-alert__copy">
+            <strong>{t(transition.phase === "waking" ? "overlayWaking" : "overlayWaiting")}</strong>
+            <p>{transition.device}</p>
+          </span>
+        </div>
+      </div>
+    );
+  }
   const { id, side, phase, left } = transition;
   const preview = phase === "preview";
   const right = left === "local" ? "peer" : "local";
@@ -119,7 +138,10 @@ export default function Overlay() {
         </span>
         <span className="overlay-copy">
           <strong title={deviceTitle}>{deviceTitle}</strong>
-          <em title={name}>{active ? `${t(preview ? "overlaySwitching" : "overlayArriving")} · ` : ""}{name}</em>
+          <em title={name}>
+            {active ? `${t(preview ? "overlaySwitching" : "overlayArriving")} · ` : ""}
+            {name}
+          </em>
         </span>
         {active && !preview && (
           <span className="overlay-check">

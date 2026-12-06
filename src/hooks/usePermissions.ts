@@ -10,8 +10,11 @@ export function usePermissions(input?: boolean, clipboard?: boolean, diagnostics
   const [checking, setChecking] = useState(false);
   const [failed, setFailed] = useState(false);
   const [networkOptIn, setNetworkOptIn] = useState(() => {
-    try { return localStorage.getItem(NETWORK_OPT_IN) === "true"; }
-    catch { return false; }
+    try {
+      return localStorage.getItem(NETWORK_OPT_IN) === "true";
+    } catch {
+      return false;
+    }
   });
   const allowNetworkCheck = useRef(networkOptIn);
   const requestRefresh = useRef<(interactive?: boolean) => void>(() => {});
@@ -56,9 +59,13 @@ export function usePermissions(input?: boolean, clipboard?: boolean, diagnostics
       }
     }
 
-    const onReturn = () => { void refresh(); };
+    const onReturn = () => {
+      void refresh();
+    };
     requestRefresh.current = refresh;
-    const completed = listen("permission-guide-completed", onReturn, { target: "main" }).catch(() => undefined);
+    const completed = listen("permission-guide-completed", onReturn, { target: "main" }).catch(
+      () => undefined,
+    );
     window.addEventListener("focus", onReturn);
     document.addEventListener("visibilitychange", onReturn);
     return () => {
@@ -72,14 +79,20 @@ export function usePermissions(input?: boolean, clipboard?: boolean, diagnostics
 
   // Refresh when a feature is toggled on either computer. Keep the previous
   // result visible while checks run, including when navigating between pages.
-  useEffect(() => { requestRefresh.current(); }, [input, clipboard, diagnostics]);
+  useEffect(() => {
+    requestRefresh.current();
+  }, [input, clipboard, diagnostics]);
 
   const recheck = useCallback((includeNetwork: boolean) => {
     if (includeNetwork && !allowNetworkCheck.current) {
       allowNetworkCheck.current = true;
       setNetworkOptIn(true);
       // Store consent to check, not the result: actual access may be revoked.
-      try { localStorage.setItem(NETWORK_OPT_IN, "true"); } catch { /* session only */ }
+      try {
+        localStorage.setItem(NETWORK_OPT_IN, "true");
+      } catch {
+        /* session only */
+      }
     }
     requestRefresh.current(true);
   }, []);

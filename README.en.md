@@ -76,7 +76,7 @@ After pairing, both computers are visible at a glance.
 
 ## Software updates
 
-Open **About → Software Update** in the sidebar to see your current version, check for updates, and choose when to install them.
+Opening the ScreenSwitch window automatically checks for updates and shows a red dot on **About** in the sidebar when a new version is available; open **About → Software Update** to view details and install it.
 
 <img src="assets/readme/en/about.webp" width="100%" alt="ScreenSwitch About page with software update details">
 

@@ -10,6 +10,13 @@ export interface UpdaterBackend {
 }
 
 const CHECK_INTERVAL = 6 * 60 * 60 * 1000;
+const PANEL_OPEN_COOLDOWN = 5_000;
+
+export function hasAvailableUpdate(status: UpdateStatus): boolean {
+  if (!status.latest || status.phase === "completed") return false;
+  if (status.phase === "error" && status.error.kind === "signature") return false;
+  return true;
+}
 
 function updateError(stage: UpdateError["stage"], cause: unknown): UpdateError {
   const detail = cause instanceof Error ? cause.message : String(cause);
@@ -108,6 +115,13 @@ export function createUpdater(backend: UpdaterBackend) {
     return checkForUpdates();
   }
 
+  function checkOnPanelOpen(): Promise<void> {
+    if (lastAttempt !== undefined && backend.now() - lastAttempt < PANEL_OPEN_COOLDOWN) {
+      return active ?? Promise.resolve();
+    }
+    return checkForUpdates();
+  }
+
   function downloadUpdate(): Promise<void> {
     if (active) return active;
     const update = pending;
@@ -149,8 +163,18 @@ export function createUpdater(backend: UpdaterBackend) {
         setPhase("downloaded");
       } catch (error) {
         receiving = false;
-        fail("download", error);
-        if (updateError("download", error).kind === "signature") await releasePending();
+        const parsed = updateError("download", error);
+        if (parsed.kind === "signature") {
+          publish({
+            phase: "error",
+            latest: null,
+            lastCheckedAt: state.lastCheckedAt,
+            error: parsed,
+          });
+          await releasePending();
+        } else {
+          fail("download", error);
+        }
       }
     });
   }
@@ -188,6 +212,7 @@ export function createUpdater(backend: UpdaterBackend) {
   return {
     checkForUpdates,
     maybeCheckForUpdates,
+    checkOnPanelOpen,
     downloadUpdate,
     // Downloads are deliberately a separate user action before this confirmation.
     downloadAndInstallUpdate,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createUpdater } from "../src/services/updater/updater.ts";
+import { createUpdater, hasAvailableUpdate } from "../src/services/updater/updater.ts";
 
 function deferred() {
   let resolve, reject;
@@ -160,4 +160,36 @@ test("automatic checks are throttled and manual checks can be forced", async () 
   await updater.checkForUpdates();
   assert.equal(calls.check, 3);
   assert.equal(updater.getUpdateStatus().error.kind, "platform");
+});
+
+test("panel open triggers update check with burst deduplication and drives badge visibility", async () => {
+  const { updater, calls, control, handle } = fixture();
+  assert.equal(hasAvailableUpdate(updater.getUpdateStatus()), false);
+
+  control.check = async () => null;
+  await updater.checkOnPanelOpen();
+  await updater.checkOnPanelOpen();
+  assert.equal(calls.check, 1);
+  assert.equal(hasAvailableUpdate(updater.getUpdateStatus()), false);
+
+  control.now += 5000;
+  control.check = async () => handle;
+  await updater.checkOnPanelOpen();
+  assert.equal(calls.check, 2);
+  assert.equal(hasAvailableUpdate(updater.getUpdateStatus()), true);
+
+  control.download = async () => {
+    throw new Error("Signature verification failed");
+  };
+  await updater.downloadUpdate();
+  assert.equal(hasAvailableUpdate(updater.getUpdateStatus()), false);
+
+  control.now += 5000;
+  control.download = undefined;
+  await updater.checkOnPanelOpen();
+  assert.equal(hasAvailableUpdate(updater.getUpdateStatus()), true);
+  await updater.downloadUpdate();
+  assert.equal(hasAvailableUpdate(updater.getUpdateStatus()), true);
+  await updater.downloadAndInstallUpdate();
+  assert.equal(hasAvailableUpdate(updater.getUpdateStatus()), false);
 });

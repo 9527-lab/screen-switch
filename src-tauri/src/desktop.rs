@@ -329,6 +329,7 @@ pub(crate) fn show_window(app: &AppHandle) {
             let _ = window.set_always_on_top(false);
             let _ = window.set_focus();
         }
+        let _ = app.emit_to("main", "panel-opened", ());
     }
 }
 

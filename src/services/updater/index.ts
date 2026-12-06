@@ -2,7 +2,9 @@ import { getVersion } from "@tauri-apps/api/app";
 import { isTauri } from "@tauri-apps/api/core";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
-import { createUpdater } from "./updater";
+import { createUpdater, hasAvailableUpdate } from "./updater";
+
+export { hasAvailableUpdate };
 
 export const currentPlatform = /\bWindows\b/i.test(navigator.userAgent)
   ? "Windows"
@@ -17,6 +19,7 @@ export const getCurrentVersion = () =>
 export const {
   checkForUpdates,
   maybeCheckForUpdates,
+  checkOnPanelOpen,
   downloadUpdate,
   downloadAndInstallUpdate,
   getUpdateStatus,

@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   DesktopIcon,
   InfoIcon,
@@ -12,7 +12,13 @@ import { PermissionGuide, PermissionReminders } from "./components/PermissionGui
 import { SharingOptions } from "./components/SharingOptions";
 import { SoftwareUpdate } from "./components/SoftwareUpdate";
 import { WakeOnLanCard } from "./components/WakeOnLanCard";
-import { maybeCheckForUpdates, updaterEnabled } from "./services/updater";
+import {
+  checkOnPanelOpen,
+  getUpdateStatus,
+  hasAvailableUpdate,
+  onUpdateProgress,
+  updaterEnabled,
+} from "./services/updater";
 import { PeerPairing } from "./components/PeerPairing";
 import { ShortcutRecorder } from "./components/ShortcutRecorder";
 import {
@@ -59,10 +65,33 @@ export default function App() {
   const { mode, resolved, changeTheme } = useTheme();
   const { locale, setLocale, t } = useI18n();
 
+  const updateStatus = useSyncExternalStore(onUpdateProgress, getUpdateStatus);
+  const hasUpdate = updaterEnabled && hasAvailableUpdate(updateStatus);
+
   useEffect(() => {
     if (!updaterEnabled) return;
-    const timer = window.setTimeout(() => void maybeCheckForUpdates(), 2500);
-    return () => window.clearTimeout(timer);
+    let disposed = false;
+    if (!document.hidden) {
+      void checkOnPanelOpen();
+    }
+    const onVisibility = () => {
+      if (!disposed && !document.hidden) {
+        void checkOnPanelOpen();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    const sub = listen(
+      "panel-opened",
+      () => {
+        if (!disposed) void checkOnPanelOpen();
+      },
+      { target: "main" },
+    );
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      void sub.then((off) => off()).catch(() => undefined);
+    };
   }, []);
 
   const [snapshot, setSnapshot] = useState<StateSnapshot | null>(null);
@@ -376,6 +405,7 @@ export default function App() {
         onOpenPermissions={openPermissions}
         selectedPermission={view === "permissions" ? permissionTarget?.id : undefined}
         pendingPermissions={pendingPermissions}
+        hasUpdate={hasUpdate}
       />
 
       <main className="content">
@@ -582,6 +612,7 @@ function Sidebar(props: {
   onOpenPermissions: (id: PermissionId) => void;
   pendingPermissions: PermissionCheck[];
   selectedPermission?: PermissionId;
+  hasUpdate: boolean;
   mode: "light" | "dark" | "system";
   onChangeTheme: (mode: "light" | "dark" | "system") => void;
 }) {
@@ -627,6 +658,9 @@ function Sidebar(props: {
             <InfoIcon size={18} strokeWidth={1.65} />
           </span>
           <span>{t("navAbout")}</span>
+          {props.hasUpdate && (
+            <span className="sidebar__badge-dot" aria-label={t("updatesState-available")} />
+          )}
         </button>
       </nav>
 

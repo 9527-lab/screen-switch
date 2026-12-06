@@ -2,6 +2,14 @@
 
 这里记录 ScreenSwitch 各版本的用户可见变更。安装包见 [GitHub Releases](https://github.com/9527-lab/screen-switch/releases)。
 
+## v0.1.8
+
+- **跨设备 Wake-on-LAN 远程唤醒**：新增 `WakeManager`，配对与心跳自动保存对端有线/无线网卡 MAC、平台与 WoL 支持状态（休眠或关机前同步保存），切向睡眠或离线设备时按有线优先、可配置次数与间隔发送 Magic Packet，并在验证对端网络、签名身份与 Deskflow 就绪后自动切屏恢复键鼠共享；支持设备级 WoL 开关与详细电源状态（睡眠中/休眠中/已关机/网络已断开/未知），并在 Windows 设置页提供 Wake-on-LAN 支持与前提说明，macOS 与 Windows 分别提供系统、网卡与快速启动检查及 BIOS 手动提示。
+- **Windows 登录/锁屏控制与会话稳定性提升**：Windows 新增 `ScreenSwitchInputService`（需在「权限与安全」授权）以系统 `winlogon.exe` + UIAccess 权限运行内置 Deskflow，解决 macOS 向 Windows 共享键鼠时在用户登录页面、锁屏与高权限窗口无法操控的问题；同时切屏过渡期间保持引擎会话预热并放宽短时断连容忍窗口。
+- **macOS 向 Windows 可配置键位映射**：在 macOS 端「设置 → 设备间共享」新增默认开启的 macOS 键位映射开关与自定义映射表（默认 `Command → Ctrl`、`Control → Win`、`Option → Alt`、`Delete → Backspace/Delete`），仅作用于发往对端的共享键鼠。
+- **唤醒后画面跟随键鼠与休眠切换动画**：启动、亮屏或系统唤醒后 30 秒内实际收到键鼠活动的电脑自动执行一次性切回，不依赖 DDC 输入读回值；切向显示输出休眠的在线设备时先显示「正在唤醒显示器…」。
+- **macOS 权限引导排序优化**：将「权限与安全」列表中的 **ScreenSwitch 辅助功能** 调整到 **Deskflow 辅助功能** 之前。
+
 ## v0.1.7
 
 - **屏幕实际画面与键鼠强一致同步**：启用双端对称睡眠策略（闲置时不再阻止电脑正常熄屏或休眠）；新增双端系统休眠/唤醒与显示器熄屏/亮屏事件联动及会话释放通知，当正在显示的电脑熄屏或休眠时立即归还对端键鼠，并对断线重连设定有限重试上限，杜绝睡眠设备稍后醒来时静默抢占本机鼠标。

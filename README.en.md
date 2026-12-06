@@ -62,7 +62,7 @@ After pairing, both computers are visible at a glance.
 
 - **The display follows your input on wake:** After pairing and setting up both inputs, move the mouse or press a key within 30 seconds of ScreenSwitch starting or the system waking. The computer that receives local keyboard or mouse activity tries to switch the monitor to its own input once. If you move a Bluetooth device or USB switch to the other computer, what matters is which system receives the input, not its previous sharing role. On macOS, grant ScreenSwitch **Input Monitoring** under **Permissions & Security**.
 - **No following during normal use:** This sync ends the existing keyboard and mouse sharing session. After that, switch using the shortcut or by selecting a device. Ordinary activity and input forwarded by Deskflow do not cause a switch. The shortcut uses the saved switch record, not the input reported by the monitor.
-- **Switching to a sleeping device:** If the other computer replies and its OS reports that the display output is asleep, ScreenSwitch shows “Waking display…” before the switch animation. If the other computer does not reply, ScreenSwitch shows “Waiting for the other computer…” and briefly retries so you can wake it manually. If there is still no reply, the monitor stays on its current input. This feature does not wake a fully sleeping computer over the network.
+- **Switching to a sleeping device:** If the paired computer replies and its OS reports that the display output is asleep, ScreenSwitch shows “Waking display…” before the switch animation. When a paired target is sleeping or offline and per-device Wake-on-LAN is enabled, ScreenSwitch sends bounded Magic Packet retries (prioritizing wired Ethernet, with Wi-Fi WoWLAN optional) using the peer’s last valid MAC address and verifies network recovery, signed identity, and Deskflow readiness before switching DDC or routing input. If the peer fails to respond, ScreenSwitch keeps the current screen and routing unchanged. Check **Settings → Wake-on-LAN** for capability checks and BIOS/driver/OS power prerequisites, and toggle per-device auto wake on the paired device card.
 
 ## Device sharing
 
@@ -82,11 +82,14 @@ Open **About → Software Update** in the sidebar to see your current version, c
 
 ## Permissions
 
-Open **Permissions & Security** in the sidebar and follow the prompts. On macOS, the guide closes once permission takes effect and takes you back to the permissions page if the system asks you to reopen the app.
+Open **Permissions & Security** in the sidebar and follow the prompts. On macOS, the guide prompts for ScreenSwitch Accessibility before bundled Deskflow Accessibility, closes automatically once permissions take effect, and returns to the permissions page if the system asks you to reopen the app.
 
 If the macOS firewall is on, open **Permissions & Security** to allow incoming connections for ScreenSwitch and bundled Deskflow. No firewall authorization is needed when it is off. If macOS is set to block all incoming connections, check that setting first.
 
-On Windows, before switching displays, select **Authorize** under **Permissions & Security → Deskflow firewall**. The bundled Deskflow briefly listens so Windows can show **Allow access**, without switching displays or starting an input-sharing session. Windows decides whether to show the prompt and may not show it again after dismissal. If access is not confirmed, choose **Open Windows Firewall settings** and use “Allow an app through Windows Firewall” to allow the bundled Deskflow for the network type you are using. If it is not listed, browse to `%APPDATA%\com.screenswitch.desktop\input-engine\runtime-windows\runtime\deskflow-core.exe`. You do not need to change your network type, and normal upgrades keep the authorized executable path.
+On Windows, authorize two items under **Permissions & Security** before switching displays:
+
+- **Deskflow firewall:** Select **Authorize** so bundled Deskflow briefly listens for the **Allow access** prompt (if Windows suppresses the prompt, open Windows Firewall settings and allow `%APPDATA%\com.screenswitch.desktop\input-engine\runtime-windows\runtime\deskflow-core.exe`).
+- **Sign-in & elevated input service:** Select **Authorize** to install the protected Windows service (`ScreenSwitchInputService`), which launches bundled Deskflow with a UIAccess token so remote keyboard and mouse sharing works on the Windows lock/sign-in screen, UAC prompts, and elevated windows.
 
 ## Build from source
 

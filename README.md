@@ -49,7 +49,7 @@ macOS：解压后把 `ScreenSwitch.app` 移到「应用程序」。首次打开�
 
 1. 两台电脑都打开 ScreenSwitch 的 **切换 → 局域网设备**。
 2. 点击发现的设备，请对方接受绑定。
-3. 两端选择同一台显示器，各自保存**本机接的端口**。例如 Mac 选 DP 1，Windows 选 HDMI 1。也可以选**自定义…**添加自己的输入源和名称。
+3. 两端选择同一台显示器，各自保存**本机接的端口**。例如 Mac 选 DP 1，Windows 选 HDMI 1。也可以选 <strong>自定义…</strong> 添加自己的输入源和名称。
 4. 按 **Ctrl + Shift + →** 或点击设备图标切换。屏幕上的动画会标出要切到哪台电脑。
 
 <img src="assets/readme/zh/lan-discovery.gif" width="100%" alt="局域网发现动图：MacBook 周围的雷达波纹不断扩散，随后出现 Windows PC">

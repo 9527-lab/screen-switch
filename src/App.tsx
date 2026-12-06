@@ -28,7 +28,12 @@ import {
   GlassSwitch,
   SegmentedControl,
 } from "./components/ui/Glass";
-import { inputDraft, inputValue, type InputDraft } from "./services/inputSources";
+import {
+  inputDraft,
+  inputValue,
+  resolveScannedDisplay,
+  type InputDraft,
+} from "./services/inputSources";
 import { api } from "./services/api";
 import { useTheme } from "./hooks/useTheme";
 import { usePairing } from "./hooks/usePairing";
@@ -210,13 +215,18 @@ export default function App() {
       const list = await api.scanDisplays();
       setDisplays(list);
 
-      if (s.config.displayId) {
-        const display = list.find((d) => d.id === s.config.displayId);
-        if (display) {
-          setIdentity(display.identity ?? null);
-          setDisplayName(display.name ?? "");
-          await detectFor(display.id, display.identity ?? null, false);
-        }
+      const resolvedDisplay = resolveScannedDisplay(
+        list,
+        s.config.displayId,
+        s.config.localInput !== null,
+      );
+      if (resolvedDisplay) {
+        const { display, autoSelected, resetLocal, fillLocal } = resolvedDisplay;
+        if (autoSelected) setDisplayId(display.id);
+        if (resetLocal) setLocalSource(inputDraft(null));
+        setIdentity(display.identity ?? null);
+        setDisplayName(display.name ?? "");
+        await detectFor(display.id, display.identity ?? null, fillLocal);
       }
     } catch (e) {
       notify(String(e), "error");
@@ -289,12 +299,18 @@ export default function App() {
       setDisplays(list);
       if (list.length === 0) {
         notify(t("noDisplay"), "error");
-      } else if (displayId) {
-        const display = list.find((d) => d.id === displayId);
-        if (display) {
+      } else {
+        const resolvedDisplay = resolveScannedDisplay(list, displayId, localInput !== null);
+        if (resolvedDisplay) {
+          const { display, autoSelected, resetLocal, fillLocal } = resolvedDisplay;
+          if (autoSelected) setDisplayId(display.id);
+          if (resetLocal) {
+            setLocalSource(inputDraft(null));
+            setDetection(null);
+          }
           setIdentity(display.identity ?? null);
           setDisplayName(display.name ?? "");
-          await detectFor(display.id, display.identity ?? null, false);
+          await detectFor(display.id, display.identity ?? null, fillLocal);
         }
       }
     } catch (e) {
@@ -302,7 +318,7 @@ export default function App() {
     } finally {
       setScanning(false);
     }
-  }, [displayId, detectFor, notify, t]);
+  }, [displayId, localInput, detectFor, notify, t]);
 
   const selectDisplay = useCallback(
     async (id: string) => {

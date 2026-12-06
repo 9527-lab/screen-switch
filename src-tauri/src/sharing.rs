@@ -404,6 +404,7 @@ impl EngineProcess {
 struct Engine {
     peer: Peer,
     process: EngineProcess,
+    observers: Vec<tokio::task::JoinHandle<()>>,
     connected: Arc<AtomicBool>,
     connect_epoch: Arc<AtomicU64>,
     disconnected_at_ms: Arc<AtomicU64>,
@@ -662,56 +663,138 @@ impl Sharing {
         let accessibility_denied = Arc::new(AtomicBool::new(false));
 
         #[cfg(windows)]
-        let use_service = self
+        let mut use_service = self
             .runtime_archive_sha256()
             .is_ok_and(|sha| crate::windows_service::status(&sha));
         #[cfg(not(windows))]
-        let use_service = false;
+        let mut use_service = false;
 
-        let (controls, process, streams, service_exited) = if use_service {
-            #[cfg(windows)]
-            {
-                let cert = crate::windows_service::protected_session_dir().join("certificate.pem");
-                let server = crate::windows_service::protected_session_dir().join("server.conf");
-                let settings_text = build_deskflow_settings(
-                    &own,
-                    &remote,
-                    address,
-                    &qt_path(&cert)?,
-                    &qt_path(&server)?,
-                    &role,
-                );
-                let request = crate::windows_service::ServiceStartRequest {
-                    host: local_is_host,
-                    settings_ini: settings_text,
-                    server_conf: local_is_host.then(|| render_server(&own, role.host_shortcut())),
-                    certificate_pem: identity.pem.clone(),
-                    peer_fingerprint: peer.offer.certificate.clone(),
-                    backspace_to_delete,
-                };
-                let (session, stream) = crate::windows_service::spawn_session(request).await?;
-                let exited = session.exited_flag();
-                (
-                    crate::windows_service::protected_ipc_dir(),
-                    EngineProcess::Service(session),
-                    vec![stream],
-                    Some(exited),
-                )
+        #[cfg(windows)]
+        let mut service_launch = None;
+        #[cfg(windows)]
+        if use_service {
+            let cert = crate::windows_service::protected_session_dir().join("certificate.pem");
+            let server = crate::windows_service::protected_session_dir().join("server.conf");
+            let settings_text = build_deskflow_settings(
+                &own,
+                &remote,
+                address,
+                &qt_path(&cert)?,
+                &qt_path(&server)?,
+                &role,
+            );
+            let request = crate::windows_service::ServiceStartRequest {
+                host: local_is_host,
+                settings_ini: settings_text,
+                server_conf: local_is_host.then(|| render_server(&own, role.host_shortcut())),
+                certificate_pem: identity.pem.clone(),
+                peer_fingerprint: peer.offer.certificate.clone(),
+                backspace_to_delete,
+            };
+            match crate::windows_service::spawn_session(request).await {
+                Ok((session, stream)) => {
+                    let exited = session.exited_flag();
+                    service_launch = Some((
+                        crate::windows_service::protected_ipc_dir(),
+                        EngineProcess::Service(session),
+                        vec![stream],
+                        Some(exited),
+                    ));
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "screenswitch",
+                        event = "windows_service_spawn_failed",
+                        %transition,
+                        %error
+                    );
+                    use_service = false;
+                }
             }
-            #[cfg(not(windows))]
-            unreachable!()
+        }
+
+        #[cfg(windows)]
+        let (controls, process, streams, service_exited) = if let Some(launched) = service_launch {
+            launched
         } else {
             let settings = base.join("Deskflow.conf");
             let tls = base.join("tls");
             let server = base.join("server.conf");
-            if cfg!(windows) {
-                let portable = executable
-                    .parent()
-                    .context("invalid executable")?
-                    .join("settings");
-                fs::create_dir_all(&portable)?;
-                fs::write(portable.join("Deskflow.conf"), "[core]\n")?;
+            let portable = executable
+                .parent()
+                .context("invalid executable")?
+                .join("settings");
+            fs::create_dir_all(&portable)?;
+            fs::write(portable.join("Deskflow.conf"), "[core]\n")?;
+            fs::create_dir_all(&tls)?;
+            let cert = base.join("certificate.pem");
+            write_secret(&cert, &identity.pem)?;
+            for name in ["trusted-servers", "trusted-clients"] {
+                fs::write(
+                    tls.join(name),
+                    format!("v2:sha256:{}\n", peer.offer.certificate),
+                )?;
             }
+            if local_is_host {
+                fs::write(&server, render_server(&own, role.host_shortcut()))?;
+            }
+            let _ = fs::remove_file(base.join("route"));
+            let _ = fs::remove_file(base.join("route-result"));
+            let settings_text = build_deskflow_settings(
+                &own,
+                &remote,
+                address,
+                &qt_path(&cert)?,
+                &qt_path(&server)?,
+                &role,
+            );
+            fs::write(&settings, settings_text)?;
+            let mut command = Command::new(&executable);
+            command
+                .arg(if local_is_host { "server" } else { "client" })
+                .arg("--settings")
+                .arg(&settings)
+                .env("SCREENSWITCH_ROUTE_DIR", &base)
+                .env("SCREENSWITCH_PARENT_PID", std::process::id().to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            if backspace_to_delete {
+                command.env("SCREENSWITCH_BACKSPACE_TO_DELETE", "1");
+            } else {
+                command.env_remove("SCREENSWITCH_BACKSPACE_TO_DELETE");
+            }
+            command.creation_flags(0x08000000);
+            command.arg("--new-instance");
+            let mut child = command
+                .spawn()
+                .context("could not start packaged Deskflow")?;
+            let job = own_child(&child)?;
+            let streams = [
+                child
+                    .stdout
+                    .take()
+                    .map(|s| Box::new(s) as Box<dyn AsyncRead + Unpin + Send>),
+                child.stderr.take().map(|s| Box::new(s) as _),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+            (
+                base,
+                EngineProcess::Direct { child, _job: job },
+                streams,
+                None,
+            )
+        };
+
+        #[cfg(not(windows))]
+        let (controls, process, streams, service_exited) = {
+            let _ = &mut use_service;
+            let settings = base.join("Deskflow.conf");
+            let tls = base.join("tls");
+            let server = base.join("server.conf");
             fs::create_dir_all(&tls)?;
             let cert = base.join("certificate.pem");
             write_secret(&cert, &identity.pem)?;
@@ -753,10 +836,6 @@ impl Sharing {
             } else {
                 command.env_remove("SCREENSWITCH_BACKSPACE_TO_DELETE");
             }
-            if cfg!(windows) {
-                #[cfg(windows)]
-                command.creation_flags(0x08000000);
-            }
             // Each ScreenSwitch instance already supervises a single child in its
             // own session directory; bypass Deskflow's global QSharedMemory check
             // so a recently terminated process can never trigger s_exitDuplicate.
@@ -764,8 +843,6 @@ impl Sharing {
             let mut child = command
                 .spawn()
                 .context("could not start packaged Deskflow")?;
-            #[cfg(windows)]
-            let job = own_child(&child)?;
             let streams = [
                 child
                     .stdout
@@ -776,19 +853,11 @@ impl Sharing {
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
-            (
-                base,
-                EngineProcess::Direct {
-                    child,
-                    #[cfg(windows)]
-                    _job: job,
-                },
-                streams,
-                None,
-            )
+            (base, EngineProcess::Direct { child }, streams, None)
         };
+        let mut observers = Vec::with_capacity(streams.len());
         for stream in streams {
-            tokio::spawn(observe(
+            observers.push(tokio::spawn(observe(
                 stream,
                 Arc::clone(&connected),
                 Arc::clone(&connect_epoch),
@@ -801,12 +870,13 @@ impl Sharing {
                 local_is_host,
                 own.clone(),
                 remote.clone(),
-            ));
+            )));
         }
         let reverse_shared_scroll = role.reverse_scroll();
         *running = Some(Engine {
             peer,
             process,
+            observers,
             connected,
             connect_epoch,
             disconnected_at_ms,
@@ -1098,6 +1168,10 @@ fn write_secret(path: &Path, pem: &str) -> Result<()> {
 }
 
 async fn stop_engine_process(mut engine: Engine) {
+    for observer in engine.observers.drain(..) {
+        observer.abort();
+        let _ = observer.await;
+    }
     engine.process.stop().await;
     let _ = tokio::fs::remove_file(engine.controls.join("certificate.pem")).await;
 }

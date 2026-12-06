@@ -116,6 +116,17 @@ impl ServiceStartRequest {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "camelCase")]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum ServiceCommand {
+    Start {
+        #[serde(flatten)]
+        request: ServiceStartRequest,
+    },
+    Stop,
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn extend_env_block(base: &[u16], extra: &[(&str, &str)]) -> Vec<u16> {
     let mut entries: Vec<String> = Vec::new();
@@ -160,14 +171,13 @@ mod platform {
     use std::path::Path;
     use std::ptr::{null, null_mut};
     use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Condvar, Mutex, OnceLock,
     };
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{
-        LocalFree, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING,
-        ERROR_SERVICE_DOES_NOT_EXIST, HANDLE, HLOCAL, HWND, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-        WAIT_TIMEOUT,
+        LocalFree, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_DOES_NOT_EXIST, HANDLE, HLOCAL,
+        HWND, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
@@ -178,7 +188,7 @@ mod platform {
         SECURITY_ATTRIBUTES, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, SYNCHRONIZE,
+        ReadFile, WriteFile, PIPE_ACCESS_DUPLEX, SYNCHRONIZE,
     };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -189,8 +199,8 @@ mod platform {
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, CreatePipe, DisconnectNamedPipe,
-        GetNamedPipeClientProcessId, PeekNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-        PIPE_TYPE_BYTE, PIPE_WAIT,
+        GetNamedPipeClientProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
     use windows_sys::Win32::System::RemoteDesktop::{
         ProcessIdToSessionId, WTSGetActiveConsoleSessionId,
@@ -211,8 +221,8 @@ mod platform {
         CreateEventW, CreateProcessAsUserW, GetExitCodeProcess, OpenProcess, OpenProcessToken,
         SetEvent, TerminateProcess, WaitForMultipleObjects, WaitForSingleObject, CREATE_NO_WINDOW,
         CREATE_UNICODE_ENVIRONMENT, INFINITE, PROCESS_INFORMATION,
-        PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES,
-        STARTUPINFOW,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTF_USESHOWWINDOW,
+        STARTF_USESTDHANDLES, STARTUPINFOW,
     };
     use windows_sys::Win32::UI::Shell::{
         ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
@@ -221,6 +231,7 @@ mod platform {
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
     const ARCHIVE_RECEIPT: &str = "archive.sha256";
+    const SERVICE_RECEIPT: &str = "service.sha256";
     // SYSTEM and Built-in Administrators: Full; Built-in Users: Read + Execute.
     const SDDL_PROTECTED_PROGRAM_DATA: &str =
         "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
@@ -328,6 +339,17 @@ mod platform {
         Ok(format!("\"{}\"", raw.replace('"', "\\\"")))
     }
 
+    fn current_exe_sha256() -> Option<&'static str> {
+        static SHA: OnceLock<Option<String>> = OnceLock::new();
+        SHA.get_or_init(|| {
+            use sha2::{Digest, Sha256};
+            let exe = std::env::current_exe().ok()?;
+            let bytes = fs::read(exe).ok()?;
+            Some(hex::encode(Sha256::digest(&bytes)))
+        })
+        .as_deref()
+    }
+
     pub(crate) fn status(expected_archive_sha256: &str) -> bool {
         if !protected_engine_path().is_file() {
             return false;
@@ -338,10 +360,21 @@ mod platform {
         if receipt.trim() != expected_archive_sha256 {
             return false;
         }
+        let Some(expected_exe_sha) = current_exe_sha256() else {
+            return false;
+        };
+        let Ok(service_receipt) =
+            fs::read_to_string(protected_root().join("service").join(SERVICE_RECEIPT))
+        else {
+            return false;
+        };
+        if service_receipt.trim() != expected_exe_sha {
+            return false;
+        }
         service_running().unwrap_or(false)
     }
 
-    fn service_running() -> Result<bool> {
+    fn service_status() -> Result<Option<SERVICE_STATUS_PROCESS>> {
         let scm = ServiceHandle(unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT) });
         if scm.0.is_null() {
             return Err(std::io::Error::last_os_error().into());
@@ -352,7 +385,7 @@ mod platform {
         if svc.0.is_null() {
             let err = std::io::Error::last_os_error();
             if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) {
-                return Ok(false);
+                return Ok(None);
             }
             return Err(err.into());
         }
@@ -368,7 +401,11 @@ mod platform {
             )
         };
         ensure!(ok != 0, "QueryServiceStatusEx failed");
-        Ok(proc_status.dwCurrentState == SERVICE_RUNNING)
+        Ok(Some(proc_status))
+    }
+
+    fn service_running() -> Result<bool> {
+        Ok(service_status()?.is_some_and(|status| status.dwCurrentState == SERVICE_RUNNING))
     }
 
     pub(crate) fn authorize(
@@ -449,6 +486,49 @@ mod platform {
         None
     }
 
+    fn terminate_pid(pid: u32) {
+        if pid == 0 {
+            return;
+        }
+        let handle = unsafe { OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid) };
+        if !handle.is_null() {
+            let _guard = unsafe { OwnedHandle::from_raw_handle(handle) };
+            unsafe {
+                TerminateProcess(handle, 1);
+                WaitForSingleObject(handle, 2000);
+            }
+        }
+    }
+
+    fn terminate_named_processes(exe_name: &str) {
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let _snap_guard = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..unsafe { std::mem::zeroed() }
+        };
+        if unsafe { Process32FirstW(snapshot, &mut entry) } == 0 {
+            return;
+        }
+        loop {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let exe = String::from_utf16_lossy(&entry.szExeFile[..end]);
+            if exe.eq_ignore_ascii_case(exe_name) {
+                terminate_pid(entry.th32ProcessID);
+            }
+            if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+
     fn install_and_start_service(source_deskflow: &Path) -> Result<()> {
         let source_exe = source_deskflow.join("runtime").join("deskflow-core.exe");
         let source_receipt = source_deskflow.join(ARCHIVE_RECEIPT);
@@ -483,15 +563,25 @@ mod platform {
         if !existing.0.is_null() {
             let mut stopped = SERVICE_STATUS::default();
             let _ = unsafe { ControlService(existing.0, SERVICE_CONTROL_STOP, &mut stopped) };
-            for _ in 0..40 {
+            for _ in 0..20 {
                 if !service_running().unwrap_or(false) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(150));
             }
+            if let Ok(Some(proc_status)) = service_status() {
+                if proc_status.dwCurrentState != SERVICE_STOPPED && proc_status.dwProcessId != 0 {
+                    terminate_pid(proc_status.dwProcessId);
+                }
+            }
         }
+        // A prior wedged service session can leave deskflow-core.exe holding files open.
+        terminate_named_processes("deskflow-core.exe");
 
         fs::copy(&current_exe, &target_exe).context("cannot stage service binary")?;
+        if let Some(sha) = current_exe_sha256() {
+            fs::write(service_dir.join(SERVICE_RECEIPT), format!("{sha}\n"))?;
+        }
         copy_dir_replace(source_deskflow, &deskflow_dir)?;
         apply_file_sddl(&service_dir, SDDL_PROTECTED_PROGRAM_DATA)?;
         apply_file_sddl(&deskflow_dir, SDDL_PROTECTED_PROGRAM_DATA)?;
@@ -717,6 +807,63 @@ mod platform {
         set_service_status(SERVICE_STOPPED, 0);
     }
 
+    struct RunningSession {
+        id: u64,
+        cancel_event: isize,
+    }
+
+    struct SessionCoordinator {
+        next_id: AtomicU64,
+        active: Mutex<Option<RunningSession>>,
+        cleared: Condvar,
+    }
+
+    impl SessionCoordinator {
+        fn new() -> Self {
+            Self {
+                next_id: AtomicU64::new(1),
+                active: Mutex::new(None),
+                cleared: Condvar::new(),
+            }
+        }
+    }
+
+    static COORDINATOR: OnceLock<SessionCoordinator> = OnceLock::new();
+
+    fn coordinator() -> &'static SessionCoordinator {
+        COORDINATOR.get_or_init(SessionCoordinator::new)
+    }
+
+    fn preempt_active_session() {
+        let coord = coordinator();
+        let mut active = coord.active.lock().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while let Some(session) = active.as_ref() {
+            unsafe { SetEvent(session.cancel_event as HANDLE) };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let (next_guard, result) = coord.cleared.wait_timeout(active, remaining).unwrap();
+            active = next_guard;
+            if result.timed_out() && active.is_some() {
+                break;
+            }
+        }
+    }
+
+    struct CoordinatorSlot(u64);
+    impl Drop for CoordinatorSlot {
+        fn drop(&mut self) {
+            let coord = coordinator();
+            let mut active = coord.active.lock().unwrap();
+            if active.as_ref().is_some_and(|session| session.id == self.0) {
+                *active = None;
+                coord.cleared.notify_all();
+            }
+        }
+    }
+
     fn create_session_pipe(sd: &LocalSd) -> Result<OwnedHandle> {
         let mut sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -729,7 +876,7 @@ mod platform {
                 pipe_name.as_ptr(),
                 PIPE_ACCESS_DUPLEX,
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                1,
+                PIPE_UNLIMITED_INSTANCES,
                 16_384,
                 MAX_REQUEST_BYTES as u32,
                 0,
@@ -744,7 +891,7 @@ mod platform {
         let Ok(sd) = LocalSd::from_sddl(SDDL_PIPE) else {
             return;
         };
-        let pipe_name = wide_null(PIPE_NAME);
+        let stop_addr = stop_event as isize;
         while !SERVICE_STOPPING.load(Ordering::Acquire) {
             let Ok(pipe) = create_session_pipe(&sd) else {
                 std::thread::sleep(Duration::from_millis(500));
@@ -756,16 +903,20 @@ mod platform {
                 || std::io::Error::last_os_error().raw_os_error()
                     == Some(windows_sys::Win32::Foundation::ERROR_PIPE_CONNECTED as i32);
             if !connected || SERVICE_STOPPING.load(Ordering::Acquire) {
-                let _ = pipe_name;
                 unsafe { DisconnectNamedPipe(raw_pipe) };
                 continue;
             }
-            let _ = handle_pipe_client(raw_pipe, stop_event);
-            unsafe { DisconnectNamedPipe(raw_pipe) };
+            std::thread::spawn(move || {
+                use std::os::windows::io::AsRawHandle;
+                let raw = pipe.as_raw_handle() as HANDLE;
+                let _ = handle_pipe_client(raw, stop_addr as HANDLE);
+                unsafe { DisconnectNamedPipe(raw) };
+                drop(pipe);
+            });
         }
     }
 
-    fn read_request_line(pipe: HANDLE) -> Result<ServiceStartRequest> {
+    fn read_command_line(pipe: HANDLE) -> Result<ServiceCommand> {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {
@@ -783,9 +934,11 @@ mod platform {
             buf.extend_from_slice(&chunk[..read as usize]);
             ensure!(buf.len() <= MAX_REQUEST_BYTES, "oversized service request");
             if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-                let request: ServiceStartRequest = serde_json::from_slice(&buf[..pos])?;
-                request.validate()?;
-                return Ok(request);
+                let command: ServiceCommand = serde_json::from_slice(&buf[..pos])?;
+                if let ServiceCommand::Start { request } = &command {
+                    request.validate()?;
+                }
+                return Ok(command);
             }
         }
     }
@@ -886,7 +1039,25 @@ mod platform {
         ensure!(!client_proc.is_null(), "OpenProcess client failed");
         let _client_guard = unsafe { OwnedHandle::from_raw_handle(client_proc) };
 
-        let request = read_request_line(pipe)?;
+        let request = match read_command_line(pipe)? {
+            ServiceCommand::Stop => {
+                preempt_active_session();
+                let ack = b"OK\n";
+                let mut written = 0u32;
+                let _ = unsafe {
+                    WriteFile(
+                        pipe,
+                        ack.as_ptr(),
+                        ack.len() as u32,
+                        &mut written,
+                        null_mut(),
+                    )
+                };
+                return Ok(());
+            }
+            ServiceCommand::Start { request } => request,
+        };
+        preempt_active_session();
         let engine_exe = protected_engine_path();
         ensure!(engine_exe.is_file(), "protected deskflow-core.exe missing");
 
@@ -1044,31 +1215,40 @@ mod platform {
             }
         });
 
+        let cancel_event = unsafe { CreateEventW(null(), 1, 0, null()) };
+        ensure!(!cancel_event.is_null(), "CreateEventW cancel failed");
+        let cancel_guard = unsafe { OwnedHandle::from_raw_handle(cancel_event) };
+        let session_id = coordinator().next_id.fetch_add(1, Ordering::AcqRel);
+        {
+            let coord = coordinator();
+            let mut active = coord.active.lock().unwrap();
+            *active = Some(RunningSession {
+                id: session_id,
+                cancel_event: cancel_event as isize,
+            });
+        }
+        let _slot_guard = CoordinatorSlot(session_id);
+
         let wait_handles = [
             child_proc.as_raw_handle() as HANDLE,
             client_proc,
             stop_event,
+            cancel_guard.as_raw_handle() as HANDLE,
         ];
-        loop {
-            let signaled = unsafe {
-                WaitForMultipleObjects(wait_handles.len() as u32, wait_handles.as_ptr(), 0, 120)
-            };
-            if signaled != WAIT_TIMEOUT {
-                break;
-            }
-            let mut avail = 0u32;
-            if unsafe { PeekNamedPipe(pipe, null_mut(), 0, null_mut(), &mut avail, null_mut()) }
-                == 0
-                && std::io::Error::last_os_error().raw_os_error() == Some(ERROR_BROKEN_PIPE as i32)
-            {
-                break;
-            }
-        }
+        unsafe {
+            WaitForMultipleObjects(
+                wait_handles.len() as u32,
+                wait_handles.as_ptr(),
+                0,
+                INFINITE,
+            )
+        };
 
         unsafe { TerminateProcess(child_proc.as_raw_handle() as HANDLE, 0) };
         unsafe { WaitForSingleObject(child_proc.as_raw_handle() as HANDLE, 2000) };
         let _ = fs::remove_file(&cert_path);
         let _ = relay.join();
+        drop(_slot_guard);
         Ok(())
     }
 
@@ -1087,8 +1267,22 @@ mod platform {
         }
 
         pub(crate) async fn stop(&mut self) {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            use tokio::net::windows::named_pipe::ClientOptions;
+
             self.exited.store(true, Ordering::Release);
             drop(self.writer.take());
+            let _ = tokio::time::timeout(Duration::from_millis(1500), async {
+                let mut client = ClientOptions::new().open(PIPE_NAME)?;
+                let mut line = serde_json::to_vec(&ServiceCommand::Stop)?;
+                line.push(b'\n');
+                client.write_all(&line).await?;
+                client.flush().await?;
+                let mut ack = String::new();
+                let _ = BufReader::new(client).read_line(&mut ack).await?;
+                Ok::<(), anyhow::Error>(())
+            })
+            .await;
         }
     }
 
@@ -1111,10 +1305,8 @@ mod platform {
                 }
             }
         };
-        let _ = FILE_FLAG_OVERLAPPED;
-        let _ = ERROR_INSUFFICIENT_BUFFER;
         let (reader, mut writer) = tokio::io::split(client);
-        let mut line = serde_json::to_vec(&request)?;
+        let mut line = serde_json::to_vec(&ServiceCommand::Start { request })?;
         line.push(b'\n');
         writer.write_all(&line).await?;
         writer.flush().await?;

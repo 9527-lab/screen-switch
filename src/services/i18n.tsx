@@ -171,6 +171,15 @@ const zhCN: Record<string, string> = {
     "在 Mac 与 Windows 互享键鼠（双向）时反转滚轮方向，兼容 macOS 自然滚动与 Scroll Reverser 等工具，不影响本机键鼠或触控板。",
   reverseMouseScrollNeedsSharing:
     "开启键鼠共享后可修改；作用于 Mac 与 Windows 之间的双向共享滚轮。",
+  macosKeyMap: "macOS 键位映射",
+  macosKeyMapHint:
+    "连接 Windows 设备时，将苹果键盘自动映射为 PC 对应按键（仅在 Mac 向 Windows 共享键鼠时生效，不影响本机输入）。",
+  macosKeyMapNeedsSharing: "开启键鼠共享后可修改；作用于 Mac 向 Windows 共享键鼠时的按键映射。",
+  macosKeyCommand: "Command(⌘)键：",
+  macosKeyControl: "Control(⌃)键：",
+  macosKeyOption: "Option(⌥)键：",
+  macosKeyDelete: "Delete(⌫)键：",
+  macosKeyTargetNone: "禁用",
   sharingClipboard: "剪切板共享",
   sharingLoading: "正在读取共享设置…",
   sharingClipboardHint:
@@ -463,6 +472,16 @@ const enUS: Record<string, string> = {
     "Reverses mouse wheel direction in both directions between this Mac and Windows (compatible with macOS Natural Scrolling and Scroll Reverser). Local mice and trackpads are unchanged.",
   reverseMouseScrollNeedsSharing:
     "Enable keyboard and mouse sharing to change this option. It applies to shared wheel input between this Mac and Windows.",
+  macosKeyMap: "macOS key mapping for Windows",
+  macosKeyMapHint:
+    "Maps Apple keyboard keys to PC equivalents when this Mac controls a Windows computer. Local typing on this Mac is unchanged.",
+  macosKeyMapNeedsSharing:
+    "Enable keyboard and mouse sharing to change this option. It applies when this Mac sends keyboard input to Windows.",
+  macosKeyCommand: "Command (⌘):",
+  macosKeyControl: "Control (⌃):",
+  macosKeyOption: "Option (⌥):",
+  macosKeyDelete: "Delete (⌫):",
+  macosKeyTargetNone: "Disabled",
   sharingClipboard: "Clipboard sharing",
   sharingLoading: "Loading sharing settings…",
   sharingClipboardHint:

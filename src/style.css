@@ -1552,6 +1552,42 @@ input {
   opacity: 0.55;
   cursor: not-allowed;
 }
+.keymap-card {
+  margin-top: 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg);
+  overflow: hidden;
+}
+.keymap-card.is-disabled {
+  opacity: 0.55;
+}
+.keymap-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+}
+.keymap-row + .keymap-row {
+  border-top: 1px solid var(--glass-border);
+}
+.keymap-row__label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.keymap-row__select {
+  width: 152px;
+  flex: none;
+}
+.keymap-row__select .select {
+  height: 30px;
+  font-size: 13px;
+}
+.keymap-row__select .select:disabled {
+  cursor: not-allowed;
+}
 .diagnostic-actions {
   flex-wrap: wrap;
 }

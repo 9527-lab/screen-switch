@@ -113,6 +113,10 @@ pub struct Stored {
     pub shortcut_enabled: bool,
     #[cfg(target_os = "macos")]
     pub reverse_mouse_scroll: bool,
+    #[cfg(target_os = "macos")]
+    pub macos_key_map_enabled: bool,
+    #[cfg(target_os = "macos")]
+    pub macos_key_map: crate::sharing::MacosKeyMap,
     pub profiles: Vec<Profile>,
     pub peer_binding: Option<PeerBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +143,10 @@ impl Default for Stored {
             shortcut_enabled: true,
             #[cfg(target_os = "macos")]
             reverse_mouse_scroll: true,
+            #[cfg(target_os = "macos")]
+            macos_key_map_enabled: true,
+            #[cfg(target_os = "macos")]
+            macos_key_map: crate::sharing::MacosKeyMap::default(),
             profiles: vec![],
             peer_binding: None,
             last_switch: None,
@@ -223,6 +231,25 @@ impl Store {
         let previous = std::mem::replace(&mut self.value.reverse_mouse_scroll, enabled);
         if let Err(error) = self.save() {
             self.value.reverse_mouse_scroll = previous;
+            return Err(format!("{error:#}"));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_macos_key_map(
+        &mut self,
+        enabled: bool,
+        key_map: crate::sharing::MacosKeyMap,
+    ) -> Result<(), String> {
+        if !self.value.sharing.input {
+            return Err("macosKeyMapNeedsSharing".into());
+        }
+        let previous = (self.value.macos_key_map_enabled, self.value.macos_key_map);
+        self.value.macos_key_map_enabled = enabled;
+        self.value.macos_key_map = key_map;
+        if let Err(error) = self.save() {
+            (self.value.macos_key_map_enabled, self.value.macos_key_map) = previous;
             return Err(format!("{error:#}"));
         }
         Ok(())
@@ -415,6 +442,40 @@ mod tests {
         store.value.sharing.input = true;
         store.set_reverse_mouse_scroll(false).unwrap();
         assert!(!disk.load().value.reverse_mouse_scroll);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_key_map_defaults_on_with_windows_mapping_and_persists_edits() {
+        use crate::sharing::{MacosDeleteTarget, MacosKeyMap, MacosModifierTarget};
+
+        let existing: Stored =
+            serde_json::from_str(r#"{"version":1,"displayName":"My Mac"}"#).unwrap();
+        assert!(existing.macos_key_map_enabled);
+        assert_eq!(existing.macos_key_map, MacosKeyMap::default());
+        assert_eq!(existing.display_name, "My Mac");
+
+        let disk = TestStore::new();
+        let mut store = disk.load();
+        store.value.sharing.input = false;
+        let updated = MacosKeyMap {
+            command: MacosModifierTarget::Alt,
+            control: MacosModifierTarget::Ctrl,
+            option: MacosModifierTarget::Win,
+            delete: MacosDeleteTarget::Delete,
+        };
+        assert_eq!(
+            store.set_macos_key_map(false, updated),
+            Err("macosKeyMapNeedsSharing".into())
+        );
+        assert!(store.value.macos_key_map_enabled);
+        assert_eq!(store.value.macos_key_map, MacosKeyMap::default());
+
+        store.value.sharing.input = true;
+        store.set_macos_key_map(false, updated).unwrap();
+        let reloaded = disk.load();
+        assert!(!reloaded.value.macos_key_map_enabled);
+        assert_eq!(reloaded.value.macos_key_map, updated);
     }
 
     #[test]

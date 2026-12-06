@@ -268,6 +268,23 @@ Server::~Server()
     "  ProtocolUtil::writef(getStream(), kMsgCKeepAlive);",
     '  ProtocolUtil::writef(getStream(), kMsgCKeepAlive);\n  LOG_INFO("ddc transport heartbeat queued");',
   );
+  // Optionally map macOS Delete (kKeyBackSpace) to Windows Delete when forwarding
+  // to a remote computer. Keep local primary input untouched.
+  for (const signature of [
+    `void Server::onKeyDown(KeyID id, KeyModifierMask mask, KeyButton button, const std::string &lang, const char *computers)\n{\n  LOG_VERBOSE("onKeyDown id=%d mask=0x%04x button=0x%04x lang=%s", id, mask, button, lang.c_str());\n  assert(m_active != nullptr);`,
+    `void Server::onKeyUp(KeyID id, KeyModifierMask mask, KeyButton button, const char *computers)\n{\n  LOG_VERBOSE("onKeyUp id=%d mask=0x%04x button=0x%04x", id, mask, button);\n  assert(m_active != nullptr);`,
+    `void Server::onKeyRepeat(KeyID id, KeyModifierMask mask, int32_t count, KeyButton button, const std::string &lang)\n{\n  LOG(\n      (CLOG_VERBOSE "onKeyRepeat id=%d mask=0x%04x count=%d button=0x%04x lang=\\"%s\\"", id, mask, count, button,\n       lang.c_str())\n  );\n  assert(m_active != nullptr);`,
+  ]) {
+    edit(
+      "src/lib/server/Server.cpp",
+      signature,
+      `${signature}
+  if (m_active != m_primaryClient && id == kKeyBackSpace &&
+      qEnvironmentVariableIsSet("SCREENSWITCH_BACKSPACE_TO_DELETE")) {
+    id = kKeyDelete;
+  }`,
+    );
+  }
 }
 
 function patchMacReceiver(edit) {

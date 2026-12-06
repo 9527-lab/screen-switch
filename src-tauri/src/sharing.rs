@@ -254,10 +254,64 @@ struct Peer {
     offer: Offer,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MacosModifierTarget {
+    Ctrl,
+    Win,
+    Alt,
+    Shift,
+    None,
+}
+
+impl MacosModifierTarget {
+    pub(crate) fn deskflow_option(self) -> &'static str {
+        match self {
+            Self::Ctrl => "ctrl",
+            Self::Win => "super",
+            Self::Alt => "alt",
+            Self::Shift => "shift",
+            Self::None => "none",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MacosDeleteTarget {
+    Backspace,
+    Delete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MacosKeyMap {
+    pub command: MacosModifierTarget,
+    pub control: MacosModifierTarget,
+    pub option: MacosModifierTarget,
+    pub delete: MacosDeleteTarget,
+}
+
+impl Default for MacosKeyMap {
+    fn default() -> Self {
+        Self {
+            command: MacosModifierTarget::Ctrl,
+            control: MacosModifierTarget::Win,
+            option: MacosModifierTarget::Alt,
+            delete: MacosDeleteTarget::Backspace,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EngineRole {
-    Host { shortcut: Option<String> },
-    Receiver { reverse_scroll: bool },
+    Host {
+        shortcut: Option<String>,
+        macos_key_map: Option<MacosKeyMap>,
+    },
+    Receiver {
+        reverse_scroll: bool,
+    },
 }
 
 impl EngineRole {
@@ -268,10 +322,14 @@ impl EngineRole {
         local_reverse_mouse_scroll: bool,
         peer_reverse_mouse_scroll: bool,
         host_shortcut: Option<String>,
+        local_macos_key_map: Option<MacosKeyMap>,
     ) -> Self {
         if local_is_host {
+            let macos_key_map = local_macos_key_map
+                .filter(|_| local_platform == "darwin" && peer_platform == "win32");
             Self::Host {
                 shortcut: host_shortcut,
+                macos_key_map,
             }
         } else {
             let reverse_scroll = (local_platform == "darwin"
@@ -290,7 +348,14 @@ impl EngineRole {
 
     pub(crate) fn host_shortcut(&self) -> Option<&str> {
         match self {
-            Self::Host { shortcut } => shortcut.as_deref(),
+            Self::Host { shortcut, .. } => shortcut.as_deref(),
+            Self::Receiver { .. } => None,
+        }
+    }
+
+    pub(crate) fn macos_key_map(&self) -> Option<MacosKeyMap> {
+        match self {
+            Self::Host { macos_key_map, .. } => *macos_key_map,
             Self::Receiver { .. } => None,
         }
     }
@@ -584,37 +649,15 @@ impl Sharing {
         let _ = fs::remove_file(base.join("route-result"));
         // Deskflow applies these built-in client settings only when injecting
         // received scroll events. No system-wide interception is involved.
-        let invert = if role.reverse_scroll() {
-            "true"
-        } else {
-            "false"
-        };
-        fs::write(
-            &settings,
-            render_qsettings(&[
-                ("core/computerName", &own),
-                ("core/port", &PORT.to_string()),
-                // Never prevent idle display or system sleep on either machine;
-                // keeping the Host awake while the Receiver sleeps causes
-                // shared monitors to auto-switch back to Host with detached input.
-                ("core/preventSleep", "false"),
-                ("client/remoteHost", &address.to_string()),
-                ("client/languageSync", "false"),
-                ("client/invertXScroll", invert),
-                ("client/invertYScroll", invert),
-                // Deskflow 1.27 reads screen names from these INI groups.
-                ("computer_local/name", &own),
-                ("computer_peer/name", &remote),
-                ("log/level", "Debug"),
-                ("security/tlsEnabled", "true"),
-                ("security/checkPeerFingerprints", "true"),
-                ("security/certificate", &qt_path(&cert)?),
-                ("server/externalConfig", "true"),
-                ("server/externalConfigFile", &qt_path(&server)?),
-                ("server/enableClipboard", "false"),
-                ("server/disableLockToComputer", "true"),
-            ]),
-        )?;
+        let settings_text = build_deskflow_settings(
+            &own,
+            &remote,
+            address,
+            &qt_path(&cert)?,
+            &qt_path(&server)?,
+            &role,
+        );
+        fs::write(&settings, settings_text)?;
         let mut command = Command::new(&executable);
         command
             .arg(if local_is_host { "server" } else { "client" })
@@ -626,6 +669,14 @@ impl Sharing {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if role
+            .macos_key_map()
+            .is_some_and(|key_map| key_map.delete == MacosDeleteTarget::Delete)
+        {
+            command.env("SCREENSWITCH_BACKSPACE_TO_DELETE", "1");
+        } else {
+            command.env_remove("SCREENSWITCH_BACKSPACE_TO_DELETE");
+        }
         if cfg!(windows) {
             #[cfg(windows)]
             command.creation_flags(0x08000000);
@@ -1016,6 +1067,68 @@ async fn observe(
     }
 }
 
+fn build_deskflow_settings(
+    own: &str,
+    remote: &str,
+    address: IpAddr,
+    cert: &str,
+    server: &str,
+    role: &EngineRole,
+) -> String {
+    let invert = if role.reverse_scroll() {
+        "true"
+    } else {
+        "false"
+    };
+    let port = PORT.to_string();
+    let address = address.to_string();
+    let mut pairs: Vec<(String, String)> = vec![
+        ("core/computerName".into(), own.into()),
+        ("core/port".into(), port),
+        // Never prevent idle display or system sleep on either machine;
+        // keeping the Host awake while the Receiver sleeps causes
+        // shared monitors to auto-switch back to Host with detached input.
+        ("core/preventSleep".into(), "false".into()),
+        ("client/remoteHost".into(), address),
+        ("client/languageSync".into(), "false".into()),
+        ("client/invertXScroll".into(), invert.into()),
+        ("client/invertYScroll".into(), invert.into()),
+        // Deskflow 1.27 reads each known computer and its per-computer
+        // modifier overrides from `[computer_<canonicalName>]` INI groups.
+        (format!("computer_{own}/name"), own.into()),
+        (format!("computer_{remote}/name"), remote.into()),
+        ("log/level".into(), "Debug".into()),
+        ("security/tlsEnabled".into(), "true".into()),
+        ("security/checkPeerFingerprints".into(), "true".into()),
+        ("security/certificate".into(), cert.into()),
+        ("server/externalConfig".into(), "true".into()),
+        ("server/externalConfigFile".into(), server.into()),
+        ("server/enableClipboard".into(), "false".into()),
+        ("server/disableLockToComputer".into(), "true".into()),
+    ];
+    if let Some(key_map) = role.macos_key_map() {
+        // OSXKeyState sends physical Command as Super, Control as Ctrl, and
+        // Option as Alt; translate them per peer in Deskflow's ServerProxy.
+        pairs.push((
+            format!("computer_{remote}/modifierSuper"),
+            key_map.command.deskflow_option().into(),
+        ));
+        pairs.push((
+            format!("computer_{remote}/modifierCtrl"),
+            key_map.control.deskflow_option().into(),
+        ));
+        pairs.push((
+            format!("computer_{remote}/modifierAlt"),
+            key_map.option.deskflow_option().into(),
+        ));
+    }
+    let refs: Vec<(&str, &str)> = pairs
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    render_qsettings(&refs)
+}
+
 /// Render a QSettings INI file (the format Deskflow reads with `--settings`).
 /// Keys use Deskflow's `section/key` form, such as `core/port`.
 fn render_qsettings(pairs: &[(&str, &str)]) -> String {
@@ -1066,6 +1179,7 @@ mod tests {
                                 local_enabled,
                                 peer_enabled,
                                 None,
+                                None,
                             );
                             let expected = !host
                                 && ((local == "darwin" && peer == "win32" && local_enabled)
@@ -1076,6 +1190,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn maps_macos_keys_only_when_mac_hosts_windows_and_renders_peer_group() {
+        let map = MacosKeyMap::default();
+        for local in ["darwin", "win32", "unsupported"] {
+            for peer in ["darwin", "win32", "unsupported"] {
+                for host in [true, false] {
+                    for configured in [Some(map), None] {
+                        let role = EngineRole::for_sharing(
+                            host,
+                            local,
+                            peer,
+                            false,
+                            false,
+                            Some("Control+Alt+Right".into()),
+                            configured,
+                        );
+                        let expected =
+                            host && local == "darwin" && peer == "win32" && configured.is_some();
+                        assert_eq!(role.macos_key_map().is_some(), expected);
+                    }
+                }
+            }
+        }
+
+        let settings = build_deskflow_settings(
+            "ss-local",
+            "ss-peer",
+            "127.0.0.1".parse().unwrap(),
+            "\"cert.pem\"",
+            "\"server.conf\"",
+            &EngineRole::for_sharing(
+                true,
+                "darwin",
+                "win32",
+                false,
+                false,
+                Some("Control+Alt+Right".into()),
+                Some(map),
+            ),
+        );
+        assert!(settings.contains("[computer_ss-local]\nname=ss-local\n"));
+        assert!(settings.contains("[computer_ss-peer]\n"));
+        assert!(settings.contains("name=ss-peer\n"));
+        assert!(settings.contains("modifierSuper=ctrl\n"));
+        assert!(settings.contains("modifierCtrl=super\n"));
+        assert!(settings.contains("modifierAlt=alt\n"));
     }
 
     #[cfg(windows)]
@@ -1274,7 +1436,10 @@ mod tests {
                 remote,
                 std::net::Ipv4Addr::LOCALHOST.into(),
                 peer,
-                EngineRole::Host { shortcut: None },
+                EngineRole::Host {
+                    shortcut: None,
+                    macos_key_map: None,
+                },
                 Uuid::new_v4(),
             )
             .await
@@ -1318,7 +1483,10 @@ mod tests {
                     client_id,
                     address,
                     client.offer().await?,
-                    EngineRole::Host { shortcut: None },
+                    EngineRole::Host {
+                        shortcut: None,
+                        macos_key_map: None,
+                    },
                     transition,
                 )
                 .await?;

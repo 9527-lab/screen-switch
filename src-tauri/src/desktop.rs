@@ -46,6 +46,8 @@ pub fn run() {
             commands::set_sharing_setting,
             #[cfg(target_os = "macos")]
             commands::set_reverse_mouse_scroll,
+            #[cfg(target_os = "macos")]
+            commands::set_macos_key_map,
             crate::permissions::permission_status,
             crate::permissions::open_permission_settings,
             crate::permissions::guide_mac_permission,
@@ -61,7 +63,6 @@ pub fn run() {
             crate::shortcut::set_shortcut_paused,
             #[cfg(target_os = "macos")]
             crate::tray::macos::tray_snapshot,
-            #[cfg(target_os = "macos")]
             #[cfg(target_os = "macos")]
             crate::tray::macos::tray_set_shortcut,
             #[cfg(target_os = "macos")]

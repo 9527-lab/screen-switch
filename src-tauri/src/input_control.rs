@@ -173,18 +173,22 @@ async fn engine_role(
 ) -> EngineRole {
     // Only the persisted, authenticated peer identity determines its platform.
     let local_platform = &state.lan.local().platform;
-    let (local_reverse, host_shortcut) = {
+    let (local_reverse, local_key_map, host_shortcut) = {
         let store = state.store.lock().await;
         #[cfg(target_os = "macos")]
-        let reverse = store.value.sharing.input && store.value.reverse_mouse_scroll;
+        let (reverse, key_map) = (
+            store.value.sharing.input && store.value.reverse_mouse_scroll,
+            (store.value.sharing.input && store.value.macos_key_map_enabled)
+                .then_some(store.value.macos_key_map),
+        );
         #[cfg(not(target_os = "macos"))]
-        let reverse = false;
+        let (reverse, key_map) = (false, None);
         let shortcut = if local_is_host && store.value.shortcut_enabled {
             crate::sharing::deskflow_keystroke(&store.value.config.shortcut, local_platform)
         } else {
             None
         };
-        (reverse, shortcut)
+        (reverse, key_map, shortcut)
     };
     EngineRole::for_sharing(
         local_is_host,
@@ -193,6 +197,7 @@ async fn engine_role(
         local_reverse,
         peer_offer.reverse_mouse_scroll,
         host_shortcut,
+        local_key_map,
     )
 }
 

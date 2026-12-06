@@ -5,6 +5,7 @@ import type {
   Display,
   FirewallAuthorization,
   LanPanel,
+  MacosKeyMap,
   PairingSnapshot,
   PermissionCheck,
   PermissionId,
@@ -25,6 +26,8 @@ export const api = {
   switch: (target: Side) => invoke<string>("switch", { target }),
   setReverseMouseScroll: (enabled: boolean) =>
     invoke<SharingSnapshot>("set_reverse_mouse_scroll", { enabled }),
+  setMacosKeyMap: (enabled: boolean, keyMap: MacosKeyMap) =>
+    invoke<SharingSnapshot>("set_macos_key_map", { enabled, keyMap }),
   setAutostart: (enabled: boolean) => invoke<boolean>("set_autostart", { enabled }),
   setTheme: (theme: ThemeMode) => invoke("set_theme", { theme }),
   pairingState: () => invoke<PairingSnapshot>("pairing_state"),

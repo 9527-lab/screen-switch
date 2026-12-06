@@ -103,6 +103,7 @@ sequenceDiagram
 - Host 端持有会话（`desired_input`），由 `supervise_input_sharing` 守护：断线后按退避重连，只要对端仍应答签名心跳（例如对端应用正在重启更新），失败只退避不放弃。
 - 用户或唤醒同步切换、对端发来当前切换 ID 的 `Phase::Release`（休眠或熄屏）、本机休眠、关闭键鼠共享或解绑都会释放会话。连接也可因无障碍权限缺失、对端心跳超时（15 秒）或连续重连失败超过 2 分钟而终止。延迟到达的 `Release` 不会影响另一次切换的会话。
 - Host 端的 Deskflow 在钩子层拦截切换快捷键和 `Ctrl+Alt+Shift+F12`，任何时候都能把画面和键鼠收回本机。
+- 当 macOS 作为 Host 向 Windows 共享键鼠且开启「macOS 键位映射」时，通过 Deskflow 的 `computer_<remote>` 配置写入每台设备修饰键映射（默认 `Command -> Ctrl`、`Control -> Win`、`Option -> Alt`），并按需通过环境变量 `SCREENSWITCH_BACKSPACE_TO_DELETE` 将发往对端的 `Delete (⌫)` 改写为 `Delete`；该映射仅在转发到对端时生效，不影响 Host 本机按键与快捷键拦截。
 
 ### 4.4 DDC 只写不读
 
@@ -120,7 +121,7 @@ sequenceDiagram
 
 ### 4.6 Deskflow 引擎补丁
 
-`scripts/engine/prepare.mjs` 下载固定 revision 的 Deskflow 源码并校验哈希，`scripts/engine/patch.mjs` 对源码做精确替换（每处上下文必须唯一匹配，否则构建失败），并拷入 `native/deskflow/` 的头文件。补丁内容包括：路由信箱、主屏入口坐标映射、接收端可见区域与光标恢复、关闭引擎自带剪贴板、权限/防火墙探针和传输心跳日志。补丁输入的哈希决定 `.engine-cache` 缓存键，并随发布附带完整对应源码。
+`scripts/engine/prepare.mjs` 下载固定 revision 的 Deskflow 源码并校验哈希，`scripts/engine/patch.mjs` 对源码做精确替换（每处上下文必须唯一匹配，否则构建失败），并拷入 `native/deskflow/` 的头文件。补丁内容包括：路由信箱、主屏入口坐标映射、接收端可见区域与光标恢复、关闭引擎自带剪贴板、权限/防火墙探针、按环境变量改写远端退格键和传输心跳日志。补丁输入的哈希决定 `.engine-cache` 缓存键，并随发布附带完整对应源码。
 
 ## 5. 安全边界
 

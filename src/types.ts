@@ -151,8 +151,20 @@ export function sourceLabel(sources: Source[], value: number | null, notSet = "æ
 
 export type SharingSetting = "input" | "clipboard" | "diagnostics";
 export type SharingPreferences = Record<SharingSetting, boolean>;
+export type MacosModifierTarget = "ctrl" | "win" | "alt" | "shift" | "none";
+export type MacosDeleteTarget = "backspace" | "delete";
+
+export interface MacosKeyMap {
+  command: MacosModifierTarget;
+  control: MacosModifierTarget;
+  option: MacosModifierTarget;
+  delete: MacosDeleteTarget;
+}
+
 export interface SharingSnapshot {
   reverseMouseScroll?: boolean;
+  macosKeyMapEnabled?: boolean;
+  macosKeyMap?: MacosKeyMap;
   local: SharingPreferences;
   logsAvailable: boolean;
   peerName: string | null;

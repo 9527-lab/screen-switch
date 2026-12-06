@@ -1589,6 +1589,10 @@ pub struct SharingSnapshot {
     peer_name: Option<String>,
     #[cfg(target_os = "macos")]
     reverse_mouse_scroll: bool,
+    #[cfg(target_os = "macos")]
+    macos_key_map_enabled: bool,
+    #[cfg(target_os = "macos")]
+    macos_key_map: crate::sharing::MacosKeyMap,
 }
 
 async fn current_sharing(state: &AppState) -> SharingSnapshot {
@@ -1604,6 +1608,10 @@ async fn current_sharing(state: &AppState) -> SharingSnapshot {
         peer_name: binding.map(|b| b.peer.name.clone()),
         #[cfg(target_os = "macos")]
         reverse_mouse_scroll: store.value.reverse_mouse_scroll,
+        #[cfg(target_os = "macos")]
+        macos_key_map_enabled: store.value.macos_key_map_enabled,
+        #[cfg(target_os = "macos")]
+        macos_key_map: store.value.macos_key_map,
     }
 }
 
@@ -1650,6 +1658,48 @@ pub async fn set_sharing_setting(
 }
 
 #[cfg(target_os = "macos")]
+async fn restart_active_sharing_after_setting_change(app: &AppHandle, state: &AppState) {
+    if state.sharing.health().await == EngineHealth::Stopped {
+        return;
+    }
+    stop_sharing_and_restore_shortcut(app, state).await;
+    let Some(session) = state.targets.lock().await.desired_input.clone() else {
+        return;
+    };
+    let peer_addr = state
+        .lan
+        .peer_address(&session.binding)
+        .unwrap_or(session.peer_address);
+    let control = async {
+        let control = crate::input_control::Control::prepare(
+            app,
+            state,
+            session.binding.clone(),
+            peer_addr,
+            session.transition,
+            session.target_id,
+            session.local_port.clone(),
+            session.peer_port.clone(),
+        )
+        .await?;
+        control.finish(&state.lan).await
+    }
+    .await;
+    if let Err(error) = control {
+        stop_sharing_and_restore_shortcut(app, state).await;
+        if matches!(
+            error.downcast_ref::<crate::sharing::RouteFailure>(),
+            Some(
+                crate::sharing::RouteFailure::MacAccessibility
+                    | crate::sharing::RouteFailure::SessionSuperseded
+            )
+        ) {
+            state.targets.lock().await.desired_input = None;
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 #[tauri::command]
 pub async fn set_reverse_mouse_scroll(
     app: AppHandle,
@@ -1662,10 +1712,31 @@ pub async fn set_reverse_mouse_scroll(
     }
     let _switch = state.ddc_access.lock().await;
     state.store.lock().await.set_reverse_mouse_scroll(enabled)?;
-    if state.sharing.health().await != EngineHealth::Stopped {
-        stop_sharing_and_restore_shortcut(&app, &state).await;
-    }
+    restart_active_sharing_after_setting_change(&app, &state).await;
     tracing::info!(target: "screenswitch", event = "reverse_shared_scroll_changed", enabled);
+    Ok(current_sharing(&state).await)
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn set_macos_key_map(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    enabled: bool,
+    key_map: crate::sharing::MacosKeyMap,
+) -> Result<SharingSnapshot, String> {
+    if window.label() != "main" {
+        return Err("invalid window".into());
+    }
+    let _switch = state.ddc_access.lock().await;
+    state
+        .store
+        .lock()
+        .await
+        .set_macos_key_map(enabled, key_map)?;
+    restart_active_sharing_after_setting_change(&app, &state).await;
+    tracing::info!(target: "screenswitch", event = "macos_key_map_changed", enabled, ?key_map);
     Ok(current_sharing(&state).await)
 }
 

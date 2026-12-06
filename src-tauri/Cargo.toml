@@ -1,6 +1,6 @@
 [package]
 name = "screenswitch"
-version = "0.1.6"
+version = "0.1.7"
 description = "ScreenSwitch — a minimal tray-only DDC/CI display input switcher"
 edition = "2021"
 rust-version = "1.77"

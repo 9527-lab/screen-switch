@@ -370,11 +370,40 @@ impl EngineRole {
     }
 }
 
+enum EngineProcess {
+    Direct {
+        child: Child,
+        #[cfg(windows)]
+        _job: std::os::windows::io::OwnedHandle,
+    },
+    #[cfg(windows)]
+    Service(crate::windows_service::ServiceSession),
+}
+
+impl EngineProcess {
+    fn has_exited(&mut self) -> Result<bool> {
+        match self {
+            Self::Direct { child, .. } => Ok(child.try_wait()?.is_some()),
+            #[cfg(windows)]
+            Self::Service(session) => Ok(session.has_exited()),
+        }
+    }
+
+    async fn stop(&mut self) {
+        match self {
+            Self::Direct { child, .. } => {
+                let _ = child.kill().await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            }
+            #[cfg(windows)]
+            Self::Service(session) => session.stop().await,
+        }
+    }
+}
+
 struct Engine {
     peer: Peer,
-    child: Child,
-    #[cfg(windows)]
-    _job: std::os::windows::io::OwnedHandle,
+    process: EngineProcess,
     connected: Arc<AtomicBool>,
     connect_epoch: Arc<AtomicU64>,
     disconnected_at_ms: Arc<AtomicU64>,
@@ -419,6 +448,11 @@ impl Sharing {
         self.reclaim_notify.notified().await;
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn runtime_archive_sha256(&self) -> Result<String> {
+        Ok(self.manifest()?.archive_sha256)
+    }
+
     fn manifest(&self) -> Result<Manifest> {
         Ok(serde_json::from_slice(&fs::read(
             self.resources.join("manifest.json"),
@@ -458,10 +492,7 @@ impl Sharing {
         // Holding the engine lock prevents a new session from racing the probe.
         let mut engine = self.engine.try_lock().context("Deskflow is busy")?;
         if let Some(engine) = engine.as_mut() {
-            ensure!(
-                engine.child.try_wait()?.is_some(),
-                "Deskflow is already running"
-            );
+            ensure!(engine.process.has_exited()?, "Deskflow is already running");
         }
         let mut child = windows_firewall_probe(path, Ipv4Addr::UNSPECIFIED, PORT)
             .stdout(Stdio::null())
@@ -544,8 +575,7 @@ impl Sharing {
     pub(crate) async fn holds_host_shortcut(&self) -> bool {
         let mut running = self.engine.lock().await;
         running.as_mut().is_some_and(|engine| {
-            engine.role.host_shortcut().is_some()
-                && engine.child.try_wait().ok().flatten().is_none()
+            engine.role.host_shortcut().is_some() && !engine.process.has_exited().unwrap_or(true)
         })
     }
 
@@ -554,7 +584,7 @@ impl Sharing {
         let Some(engine) = running.as_mut() else {
             return EngineHealth::Stopped;
         };
-        if engine.child.try_wait().ok().flatten().is_some() {
+        if engine.process.has_exited().unwrap_or(true) {
             return EngineHealth::Exited {
                 accessibility_denied: engine.accessibility_denied.load(Ordering::Acquire),
             };
@@ -609,7 +639,7 @@ impl Sharing {
         if let Some(engine) = running.as_mut() {
             if engine.peer == peer
                 && engine.role == role
-                && engine.child.try_wait()?.is_none()
+                && !engine.process.has_exited()?
                 && engine.connected.load(Ordering::Acquire)
             {
                 return Ok(());
@@ -620,91 +650,144 @@ impl Sharing {
         }
         let executable = self.unpack().await?;
         let base = self.directory.join("session");
-        let settings = base.join("Deskflow.conf");
-        let tls = base.join("tls");
-        let server = base.join("server.conf");
-        if cfg!(windows) {
-            let portable = executable
-                .parent()
-                .context("invalid executable")?
-                .join("settings");
-            fs::create_dir_all(&portable)?;
-            fs::write(portable.join("Deskflow.conf"), "[core]\n")?;
-        }
-        fs::create_dir_all(&tls)?;
-        let cert = base.join("certificate.pem");
-        write_secret(&cert, &identity.pem)?;
-        for name in ["trusted-servers", "trusted-clients"] {
-            fs::write(
-                tls.join(name),
-                format!("v2:sha256:{}\n", peer.offer.certificate),
-            )?;
-        }
         let own = screen(local);
         let remote = screen(peer_id);
-        if local_is_host {
-            fs::write(&server, render_server(&own, role.host_shortcut()))?;
-        }
-        let _ = fs::remove_file(base.join("route"));
-        let _ = fs::remove_file(base.join("route-result"));
-        // Deskflow applies these built-in client settings only when injecting
-        // received scroll events. No system-wide interception is involved.
-        let settings_text = build_deskflow_settings(
-            &own,
-            &remote,
-            address,
-            &qt_path(&cert)?,
-            &qt_path(&server)?,
-            &role,
-        );
-        fs::write(&settings, settings_text)?;
-        let mut command = Command::new(&executable);
-        command
-            .arg(if local_is_host { "server" } else { "client" })
-            .arg("--settings")
-            .arg(&settings)
-            .env("SCREENSWITCH_ROUTE_DIR", &base)
-            .env("SCREENSWITCH_PARENT_PID", std::process::id().to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        if role
+        let backspace_to_delete = role
             .macos_key_map()
-            .is_some_and(|key_map| key_map.delete == MacosDeleteTarget::Delete)
-        {
-            command.env("SCREENSWITCH_BACKSPACE_TO_DELETE", "1");
-        } else {
-            command.env_remove("SCREENSWITCH_BACKSPACE_TO_DELETE");
-        }
-        if cfg!(windows) {
-            #[cfg(windows)]
-            command.creation_flags(0x08000000);
-        }
-        // Each ScreenSwitch instance already supervises a single child in its
-        // own session directory; bypass Deskflow's global QSharedMemory check
-        // so a recently terminated process can never trigger s_exitDuplicate.
-        command.arg("--new-instance");
-        let mut child = command
-            .spawn()
-            .context("could not start packaged Deskflow")?;
-        #[cfg(windows)]
-        let job = own_child(&child)?;
+            .is_some_and(|key_map| key_map.delete == MacosDeleteTarget::Delete);
         let started_at = Instant::now();
         let connected = Arc::new(AtomicBool::new(false));
         let connect_epoch = Arc::new(AtomicU64::new(0));
         let disconnected_at_ms = Arc::new(AtomicU64::new(0));
         let accessibility_denied = Arc::new(AtomicBool::new(false));
-        for stream in [
-            child
-                .stdout
-                .take()
-                .map(|s| Box::new(s) as Box<dyn AsyncRead + Unpin + Send>),
-            child.stderr.take().map(|s| Box::new(s) as _),
-        ]
-        .into_iter()
-        .flatten()
-        {
+
+        #[cfg(windows)]
+        let use_service = self
+            .runtime_archive_sha256()
+            .is_ok_and(|sha| crate::windows_service::status(&sha));
+        #[cfg(not(windows))]
+        let use_service = false;
+
+        let (controls, process, streams, service_exited) = if use_service {
+            #[cfg(windows)]
+            {
+                let cert = crate::windows_service::protected_session_dir().join("certificate.pem");
+                let server = crate::windows_service::protected_session_dir().join("server.conf");
+                let settings_text = build_deskflow_settings(
+                    &own,
+                    &remote,
+                    address,
+                    &qt_path(&cert)?,
+                    &qt_path(&server)?,
+                    &role,
+                );
+                let request = crate::windows_service::ServiceStartRequest {
+                    host: local_is_host,
+                    settings_ini: settings_text,
+                    server_conf: local_is_host.then(|| render_server(&own, role.host_shortcut())),
+                    certificate_pem: identity.pem.clone(),
+                    peer_fingerprint: peer.offer.certificate.clone(),
+                    backspace_to_delete,
+                };
+                let (session, stream) = crate::windows_service::spawn_session(request).await?;
+                let exited = session.exited_flag();
+                (
+                    crate::windows_service::protected_ipc_dir(),
+                    EngineProcess::Service(session),
+                    vec![stream],
+                    Some(exited),
+                )
+            }
+            #[cfg(not(windows))]
+            unreachable!()
+        } else {
+            let settings = base.join("Deskflow.conf");
+            let tls = base.join("tls");
+            let server = base.join("server.conf");
+            if cfg!(windows) {
+                let portable = executable
+                    .parent()
+                    .context("invalid executable")?
+                    .join("settings");
+                fs::create_dir_all(&portable)?;
+                fs::write(portable.join("Deskflow.conf"), "[core]\n")?;
+            }
+            fs::create_dir_all(&tls)?;
+            let cert = base.join("certificate.pem");
+            write_secret(&cert, &identity.pem)?;
+            for name in ["trusted-servers", "trusted-clients"] {
+                fs::write(
+                    tls.join(name),
+                    format!("v2:sha256:{}\n", peer.offer.certificate),
+                )?;
+            }
+            if local_is_host {
+                fs::write(&server, render_server(&own, role.host_shortcut()))?;
+            }
+            let _ = fs::remove_file(base.join("route"));
+            let _ = fs::remove_file(base.join("route-result"));
+            // Deskflow applies these built-in client settings only when injecting
+            // received scroll events. No system-wide interception is involved.
+            let settings_text = build_deskflow_settings(
+                &own,
+                &remote,
+                address,
+                &qt_path(&cert)?,
+                &qt_path(&server)?,
+                &role,
+            );
+            fs::write(&settings, settings_text)?;
+            let mut command = Command::new(&executable);
+            command
+                .arg(if local_is_host { "server" } else { "client" })
+                .arg("--settings")
+                .arg(&settings)
+                .env("SCREENSWITCH_ROUTE_DIR", &base)
+                .env("SCREENSWITCH_PARENT_PID", std::process::id().to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            if backspace_to_delete {
+                command.env("SCREENSWITCH_BACKSPACE_TO_DELETE", "1");
+            } else {
+                command.env_remove("SCREENSWITCH_BACKSPACE_TO_DELETE");
+            }
+            if cfg!(windows) {
+                #[cfg(windows)]
+                command.creation_flags(0x08000000);
+            }
+            // Each ScreenSwitch instance already supervises a single child in its
+            // own session directory; bypass Deskflow's global QSharedMemory check
+            // so a recently terminated process can never trigger s_exitDuplicate.
+            command.arg("--new-instance");
+            let mut child = command
+                .spawn()
+                .context("could not start packaged Deskflow")?;
+            #[cfg(windows)]
+            let job = own_child(&child)?;
+            let streams = [
+                child
+                    .stdout
+                    .take()
+                    .map(|s| Box::new(s) as Box<dyn AsyncRead + Unpin + Send>),
+                child.stderr.take().map(|s| Box::new(s) as _),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+            (
+                base,
+                EngineProcess::Direct {
+                    child,
+                    #[cfg(windows)]
+                    _job: job,
+                },
+                streams,
+                None,
+            )
+        };
+        for stream in streams {
             tokio::spawn(observe(
                 stream,
                 Arc::clone(&connected),
@@ -713,6 +796,7 @@ impl Sharing {
                 started_at,
                 Arc::clone(&accessibility_denied),
                 Arc::clone(&self.reclaim_notify),
+                service_exited.clone(),
                 transition,
                 local_is_host,
                 own.clone(),
@@ -722,19 +806,17 @@ impl Sharing {
         let reverse_shared_scroll = role.reverse_scroll();
         *running = Some(Engine {
             peer,
-            child,
-            #[cfg(windows)]
-            _job: job,
+            process,
             connected,
             connect_epoch,
             disconnected_at_ms,
             started_at,
             accessibility_denied,
-            controls: base,
+            controls,
             role,
             routed: None,
         });
-        tracing::info!(target: "screenswitch", event = "input_engine_started", %transition, host = local_is_host, reverse_shared_scroll);
+        tracing::info!(target: "screenswitch", event = "input_engine_started", %transition, host = local_is_host, reverse_shared_scroll, service = use_service);
         Ok(())
     }
 
@@ -743,7 +825,7 @@ impl Sharing {
             let exited = {
                 let mut running = self.engine.lock().await;
                 let engine = running.as_mut().context("engine missing")?;
-                if engine.child.try_wait()?.is_some() {
+                if engine.process.has_exited()? {
                     Some(Arc::clone(&engine.accessibility_denied))
                 } else if engine.connected.load(Ordering::Acquire) {
                     tracing::info!(target: "screenswitch", event = "input_engine_connected", %transition);
@@ -781,7 +863,7 @@ impl Sharing {
         fs::rename(&pending, engine.controls.join("route"))?;
         for _ in 0..80 {
             ensure!(
-                engine.child.try_wait()?.is_none() && engine.connected.load(Ordering::Acquire),
+                !engine.process.has_exited()? && engine.connected.load(Ordering::Acquire),
                 "engine disconnected"
             );
             if fs::read_to_string(engine.controls.join("route-result")).is_ok_and(|v| v == expected)
@@ -1016,8 +1098,7 @@ fn write_secret(path: &Path, pem: &str) -> Result<()> {
 }
 
 async fn stop_engine_process(mut engine: Engine) {
-    let _ = engine.child.kill().await;
-    let _ = tokio::time::timeout(Duration::from_secs(2), engine.child.wait()).await;
+    engine.process.stop().await;
     let _ = tokio::fs::remove_file(engine.controls.join("certificate.pem")).await;
 }
 
@@ -1029,6 +1110,7 @@ async fn observe(
     started_at: Instant,
     accessibility_denied: Arc<AtomicBool>,
     reclaim_notify: Arc<Notify>,
+    service_exited: Option<Arc<AtomicBool>>,
     transition: Uuid,
     host: bool,
     own: String,
@@ -1064,6 +1146,9 @@ async fn observe(
                 tracing::info!(target: "screenswitch", event = "input_engine_disconnected", %transition, host);
             }
         }
+    }
+    if let Some(flag) = service_exited {
+        flag.store(true, Ordering::Release);
     }
 }
 
@@ -1342,6 +1427,7 @@ mod tests {
             Instant::now(),
             denied.clone(),
             Arc::new(Notify::new()),
+            None,
             Uuid::new_v4(),
             true,
             "own".into(),
@@ -1385,6 +1471,7 @@ mod tests {
             Instant::now(),
             Arc::new(AtomicBool::new(false)),
             Arc::new(Notify::new()),
+            None,
             Uuid::new_v4(),
             false,
             "own".into(),
@@ -1616,6 +1703,7 @@ mod tests {
             Instant::now(),
             Arc::new(AtomicBool::new(false)),
             reclaim.clone(),
+            None,
             Uuid::new_v4(),
             true,
             "ss-local".into(),

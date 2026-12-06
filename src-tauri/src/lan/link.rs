@@ -43,6 +43,8 @@ pub(super) struct LinkMessage {
     pub revisions: Option<SharingRevisions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<PeerInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_profile: Option<crate::wake_manager::PeerWakeProfile>,
 }
 
 impl LinkMessage {
@@ -56,6 +58,7 @@ impl LinkMessage {
             settings: None,
             revisions: None,
             input: None,
+            wake_profile: None,
         }
     }
 
@@ -84,6 +87,14 @@ impl LinkMessage {
                 (_, None) => true,
             },
             "invalid input snapshot"
+        );
+        ensure!(
+            match (&self.action, &self.wake_profile) {
+                (Action::Pong, Some(profile)) => profile.valid(),
+                (_, None) => true,
+                (_, Some(_)) => false,
+            },
+            "invalid wake profile"
         );
         DeviceIdentity::verify(
             &self.from.to_string(),
@@ -188,6 +199,13 @@ impl Presence {
             && self
                 .last
                 .is_some_and(|(_, at, _)| now.duration_since(at) < ONLINE_FOR)
+    }
+
+    pub fn expired_without_release(&self, binding: &PeerBinding, now: Instant) -> bool {
+        self.matches(binding)
+            && self
+                .last
+                .is_some_and(|(_, at, _)| now.duration_since(at) >= ONLINE_FOR)
     }
 }
 
@@ -345,6 +363,7 @@ mod tests {
             },
             Some(revisions),
             Some(port.clone()),
+            crate::wake_manager::PeerWakeProfile::default(),
         ))
         .unwrap();
         assert!(bytes.len() <= MAX_PACKET);

@@ -128,6 +128,9 @@ pub struct Stored {
     pub(crate) revoked_bindings: Vec<RevokedBinding>,
     #[serde(default = "default_locale")]
     pub locale: String,
+    pub wol: crate::wake_manager::WolSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_wake_profile: Option<crate::wake_manager::PeerWakeProfile>,
 }
 
 fn default_locale() -> String {
@@ -155,6 +158,8 @@ impl Default for Stored {
             sharing_revisions: SharingRevisions::default(),
             revoked_bindings: vec![],
             locale: default_locale(),
+            wol: crate::wake_manager::WolSettings::default(),
+            local_wake_profile: None,
         }
     }
 }
@@ -253,6 +258,33 @@ impl Store {
             return Err(format!("{error:#}"));
         }
         Ok(())
+    }
+
+    pub(crate) fn set_wol_settings(
+        &mut self,
+        settings: crate::wake_manager::WolSettings,
+    ) -> Result<crate::wake_manager::WolSettings, String> {
+        let normalized = settings.normalized();
+        let previous = std::mem::replace(&mut self.value.wol, normalized.clone());
+        if let Err(error) = self.save() {
+            self.value.wol = previous;
+            return Err(format!("{error:#}"));
+        }
+        Ok(normalized)
+    }
+
+    pub(crate) fn set_peer_wol_enabled(&mut self, enabled: bool) -> Result<bool, String> {
+        let Some(binding) = self.value.peer_binding.as_mut() else {
+            return Err("switchUnbound".into());
+        };
+        let previous = std::mem::replace(&mut binding.wol_enabled, enabled);
+        if let Err(error) = self.save() {
+            if let Some(binding) = self.value.peer_binding.as_mut() {
+                binding.wol_enabled = previous;
+            }
+            return Err(format!("{error:#}"));
+        }
+        Ok(enabled)
     }
 
     pub(crate) fn set_sharing(
@@ -420,6 +452,7 @@ mod tests {
             name: "peer".into(),
             platform: "macos".into(),
             public_key: "a".repeat(64),
+            wake_profile: None,
         });
         binding.pairing_id = Some(session);
         binding
@@ -632,5 +665,46 @@ mod tests {
             local.value.sharing_revisions,
             SharingRevisions([Some((2, low)), None])
         );
+    }
+
+    #[test]
+    fn wol_settings_and_peer_switch_preserve_legacy_defaults() {
+        let legacy: Stored = serde_json::from_str(
+            r#"{
+                "version": 1,
+                "peerBinding": {
+                    "peer": {
+                        "id": "00000000-0000-0000-0000-000000000002",
+                        "name": "win-pc",
+                        "platform": "windows",
+                        "publicKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.wol.retry_count, 3);
+        assert!(!legacy.wol.allow_wifi_wowlan);
+        assert!(legacy.peer_binding.as_ref().unwrap().wol_enabled);
+
+        let disk = TestStore::new();
+        let mut store = disk.load();
+        store.value.peer_binding = Some(binding(Uuid::from_u128(3), Uuid::from_u128(4)));
+        let saved_wol = store
+            .set_wol_settings(crate::wake_manager::WolSettings {
+                allow_wifi_wowlan: true,
+                custom_broadcast: Some("192.168.1.255".into()),
+                retry_count: 10,
+                retry_interval_ms: 200,
+            })
+            .unwrap();
+        assert_eq!(saved_wol.retry_count, 6);
+        assert_eq!(saved_wol.retry_interval_ms, 500);
+        assert!(!store.set_peer_wol_enabled(false).unwrap());
+
+        let reloaded = disk.load();
+        assert!(reloaded.value.wol.allow_wifi_wowlan);
+        assert_eq!(reloaded.value.wol.retry_count, 6);
+        assert!(!reloaded.value.peer_binding.unwrap().wol_enabled);
     }
 }

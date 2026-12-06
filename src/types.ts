@@ -40,10 +40,55 @@ export interface Reading {
   error: string | null;
 }
 
+export type NicKind = "ethernet" | "wifi" | "other";
+export type WolSupport = "supported" | "conditional" | "unsupported" | "unknown";
+export type PeerPowerState =
+  "online" | "sleeping" | "hibernating" | "poweredOff" | "disconnected" | "unknown";
+export type WolCheckStatus = "ok" | "warn" | "manual";
+
+export interface WakeTargetNic {
+  mac: string;
+  kind: NicKind;
+  broadcastV4?: string | null;
+  active: boolean;
+}
+
+export interface PeerWakeProfile {
+  platform: string;
+  support: WolSupport;
+  adapters: WakeTargetNic[];
+  updatedMs: number;
+}
+
+export interface WolSettings {
+  allowWifiWowlan: boolean;
+  customBroadcast: string | null;
+  retryCount: number;
+  retryIntervalMs: number;
+}
+
+export interface WolCheckItem {
+  id: string;
+  status: WolCheckStatus;
+}
+
+export interface LocalWolCapability {
+  platform: string;
+  support: WolSupport;
+  adapters: WakeTargetNic[];
+  checks: WolCheckItem[];
+}
+
+export interface WolStatusSnapshot {
+  settings: WolSettings;
+  local: LocalWolCapability;
+}
+
 export interface LanDevice {
   id: string;
   name: string;
   platform?: string;
+  wakeProfile?: PeerWakeProfile | null;
 }
 
 export interface LanPending {
@@ -55,7 +100,12 @@ export interface LanPending {
 }
 
 export interface LanPanel {
-  peerPresence: { peerId: string; pairingId: string | null; online: boolean } | null;
+  peerPresence: {
+    peerId: string;
+    pairingId: string | null;
+    online: boolean;
+    powerState: PeerPowerState;
+  } | null;
   devices: LanDevice[];
   pending: LanPending | null;
   issue: "bound" | "cancelled" | "expired" | "save" | null;
@@ -64,12 +114,16 @@ export interface LanPanel {
 export interface PeerBinding {
   pairingId: string | null;
   peer: LanDevice;
+  wolEnabled?: boolean;
+  wakeProfile?: PeerWakeProfile | null;
+  peerPowerState?: PeerPowerState | null;
 }
 
 export interface PairingSnapshot {
   local: LanDevice;
   binding: PeerBinding | null;
   localPort: { protocol: InputProtocol; value: number; label: string | null } | null;
+  peerEffectivePowerState?: PeerPowerState;
 }
 
 interface OverlaySource {
@@ -172,11 +226,12 @@ export interface SharingSnapshot {
 
 export type PermissionId =
   | "localNetwork"
-  | "deskflowAccessibility"
   | "clipboardAccessibility"
+  | "deskflowAccessibility"
   | "inputMonitoring"
   | "appFirewall"
-  | "deskflowFirewall";
+  | "deskflowFirewall"
+  | "windowsElevatedInput";
 export type PermissionStatus = "granted" | "missing" | "unknown" | "ineffective" | "restricted";
 export type FirewallAuthorization =
   | "cancelled"

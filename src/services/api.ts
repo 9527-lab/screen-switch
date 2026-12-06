@@ -14,6 +14,8 @@ import type {
   SharingSnapshot,
   SharingSetting,
   ThemeMode,
+  WolSettings,
+  WolStatusSnapshot,
 } from "../types";
 
 export const api = {
@@ -37,8 +39,9 @@ export const api = {
     invoke<void>("open_permission_settings", { permission }),
   guideMacPermission: (permission: PermissionId, locale: string) =>
     invoke<void>("guide_mac_permission", { permission, locale }),
-  authorizeWindowsFirewall: (permission: "appFirewall" | "deskflowFirewall") =>
-    invoke<FirewallAuthorization>("authorize_windows_firewall", { permission }),
+  authorizeWindowsFirewall: (
+    permission: "appFirewall" | "deskflowFirewall" | "windowsElevatedInput",
+  ) => invoke<FirewallAuthorization>("authorize_windows_firewall", { permission }),
   permissionResume: () => invoke<PermissionId | null>("permission_resume"),
   sharingSettings: () => invoke<SharingSnapshot>("sharing_settings"),
   setSharingSetting: (setting: SharingSetting, enabled: boolean) =>
@@ -54,4 +57,9 @@ export const api = {
     invoke("unbind_peer", { peerId, pairingId }),
   setLocale: (locale: string) => invoke<string>("set_locale", { locale }),
   setShortcutPaused: (paused: boolean) => invoke<boolean>("set_shortcut_paused", { paused }),
+  wolStatus: () => invoke<WolStatusSnapshot>("wol_status"),
+  setWolSettings: (settings: WolSettings) =>
+    invoke<WolStatusSnapshot>("set_wol_settings", { settings }),
+  setPeerWolEnabled: (enabled: boolean) =>
+    invoke<PairingSnapshot>("set_peer_wol_enabled", { enabled }),
 };

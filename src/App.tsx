@@ -11,6 +11,7 @@ import {
 import { PermissionGuide, PermissionReminders } from "./components/PermissionGuide";
 import { SharingOptions } from "./components/SharingOptions";
 import { SoftwareUpdate } from "./components/SoftwareUpdate";
+import { WakeOnLanCard } from "./components/WakeOnLanCard";
 import { maybeCheckForUpdates, updaterEnabled } from "./services/updater";
 import { PeerPairing } from "./components/PeerPairing";
 import { ShortcutRecorder } from "./components/ShortcutRecorder";
@@ -522,6 +523,8 @@ export default function App() {
               </GlassCard>
 
               <SharingOptions {...sharingSettings} />
+
+              <WakeOnLanCard platform={snapshot?.platform ?? "darwin"} />
 
               <GlassCard
                 title={t("permissionTitle")}

@@ -1,0 +1,1196 @@
+//! Protected Windows LocalSystem service launcher for Deskflow.
+//!
+//! Running Deskflow from an unprivileged user session cannot cross Windows UIPI
+//! or open the `WinSta0\Winlogon` secure desktop (sign-in, lock screen, UAC).
+//! When authorized by an administrator, this module installs a locked-down
+//! service under `%ProgramData%\ScreenSwitch` that duplicates the active
+//! console `winlogon.exe` primary token (`SYSTEM` + `TokenUIAccess`) to run the
+//! verified bundled `deskflow-core.exe`.
+
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const SERVICE_NAME: &str = "ScreenSwitchInputService";
+#[cfg_attr(not(windows), allow(dead_code))]
+const PIPE_NAME: &str = r"\\.\pipe\ScreenSwitchInputService";
+#[cfg_attr(not(windows), allow(dead_code))]
+const MAX_REQUEST_BYTES: usize = 40 * 1024;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn protected_root() -> PathBuf {
+    let base = std::env::var_os("ProgramData")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    base.join("ScreenSwitch")
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn protected_service_exe() -> PathBuf {
+    protected_root().join("service").join("ScreenSwitch.exe")
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn protected_deskflow_dir() -> PathBuf {
+    protected_root().join("deskflow")
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn protected_engine_path() -> PathBuf {
+    protected_deskflow_dir()
+        .join("runtime")
+        .join("deskflow-core.exe")
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn protected_session_dir() -> PathBuf {
+    protected_root().join("session")
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn protected_ipc_dir() -> PathBuf {
+    protected_session_dir().join("ipc")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ServiceStartRequest {
+    pub host: bool,
+    pub settings_ini: String,
+    pub server_conf: Option<String>,
+    pub certificate_pem: String,
+    pub peer_fingerprint: String,
+    pub backspace_to_delete: bool,
+}
+
+impl ServiceStartRequest {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn validate(&self) -> Result<()> {
+        ensure!(
+            self.settings_ini.len() <= 16_384 && !self.settings_ini.contains('\0'),
+            "invalid Deskflow settings"
+        );
+        if self.host {
+            let server = self
+                .server_conf
+                .as_deref()
+                .context("missing server config for host")?;
+            ensure!(
+                server.len() <= 8_192 && !server.contains('\0'),
+                "invalid Deskflow server config"
+            );
+        }
+        ensure!(
+            self.certificate_pem.len() <= 16_384
+                && !self.certificate_pem.contains('\0')
+                && self.certificate_pem.contains("BEGIN CERTIFICATE"),
+            "invalid TLS certificate"
+        );
+        ensure!(
+            self.peer_fingerprint.len() == 64
+                && self
+                    .peer_fingerprint
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "invalid peer TLS fingerprint"
+        );
+        Ok(())
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn bind_protected_paths(&self, cert_path: &str, server_path: &str) -> String {
+        let mut out = String::with_capacity(self.settings_ini.len() + 128);
+        for line in self.settings_ini.lines() {
+            if line.starts_with("certificate=") {
+                out.push_str(&format!("certificate={cert_path}\n"));
+            } else if line.starts_with("externalConfigFile=") {
+                out.push_str(&format!("externalConfigFile={server_path}\n"));
+            } else {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn extend_env_block(base: &[u16], extra: &[(&str, &str)]) -> Vec<u16> {
+    let mut entries: Vec<String> = Vec::new();
+    let mut start = 0;
+    while start < base.len() {
+        let Some(end_rel) = base[start..].iter().position(|&unit| unit == 0) else {
+            break;
+        };
+        if end_rel == 0 {
+            break;
+        }
+        let item = String::from_utf16_lossy(&base[start..start + end_rel]);
+        let key = item.split_once('=').map(|(k, _)| k).unwrap_or("");
+        if !extra
+            .iter()
+            .any(|(override_key, _)| override_key.eq_ignore_ascii_case(key))
+        {
+            entries.push(item);
+        }
+        start += end_rel + 1;
+    }
+    for (key, value) in extra {
+        entries.push(format!("{key}={value}"));
+    }
+    let mut out = Vec::new();
+    for entry in entries {
+        out.extend(entry.encode_utf16());
+        out.push(0);
+    }
+    out.push(0);
+    out
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use anyhow::bail;
+    use std::ffi::{c_void, OsString};
+    use std::fs;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use std::path::Path;
+    use std::ptr::{null, null_mut};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, OnceLock,
+    };
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{
+        LocalFree, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING,
+        ERROR_SERVICE_DOES_NOT_EXIST, HANDLE, HLOCAL, HWND, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenUIAccess,
+        ACL, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        SECURITY_ATTRIBUTES, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, SYNCHRONIZE,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Environment::{
+        CreateEnvironmentBlock, DestroyEnvironmentBlock,
+    };
+    use windows_sys::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, CreatePipe, DisconnectNamedPipe,
+        GetNamedPipeClientProcessId, PeekNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+        PIPE_TYPE_BYTE, PIPE_WAIT,
+    };
+    use windows_sys::Win32::System::RemoteDesktop::{
+        ProcessIdToSessionId, WTSGetActiveConsoleSessionId,
+    };
+    use windows_sys::Win32::System::Services::{
+        ChangeServiceConfigW, CloseServiceHandle, ControlService, CreateServiceW, OpenSCManagerW,
+        OpenServiceW, QueryServiceStatusEx, RegisterServiceCtrlHandlerExW, SetServiceStatus,
+        StartServiceCtrlDispatcherW, StartServiceW, SC_MANAGER_ALL_ACCESS, SC_MANAGER_CONNECT,
+        SC_STATUS_PROCESS_INFO, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_AUTO_START,
+        SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP,
+        SERVICE_ERROR_NORMAL, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START_PENDING,
+        SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE, SERVICE_STATUS_HANDLE,
+        SERVICE_STATUS_PROCESS, SERVICE_STOPPED, SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW,
+        SERVICE_WIN32_OWN_PROCESS,
+    };
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, CreateProcessAsUserW, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+        SetEvent, TerminateProcess, WaitForMultipleObjects, WaitForSingleObject, CREATE_NO_WINDOW,
+        CREATE_UNICODE_ENVIRONMENT, INFINITE, PROCESS_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES,
+        STARTUPINFOW,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
+        SHELLEXECUTEINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    const ARCHIVE_RECEIPT: &str = "archive.sha256";
+    // SYSTEM and Built-in Administrators: Full; Built-in Users: Read + Execute.
+    const SDDL_PROTECTED_PROGRAM_DATA: &str =
+        "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+    // SYSTEM and Built-in Administrators: Full only (protects TLS key material).
+    const SDDL_ADMIN_ONLY: &str = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+    // Interactive users may write/rename route files in the IPC mailbox.
+    const SDDL_IPC_DIR: &str = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;IU)";
+    // Local pipe access for Interactive Users, Admins, and SYSTEM.
+    const SDDL_PIPE: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
+
+    static SERVICE_STATUS_HANDLE_CELL: OnceLock<isize> = OnceLock::new();
+    static STOP_EVENT_CELL: OnceLock<isize> = OnceLock::new();
+    static SERVICE_STOPPING: AtomicBool = AtomicBool::new(false);
+
+    struct ServiceHandle(windows_sys::Win32::System::Services::SC_HANDLE);
+    impl Drop for ServiceHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CloseServiceHandle(self.0) };
+            }
+        }
+    }
+
+    struct EnvBlock(*mut c_void);
+    impl Drop for EnvBlock {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { DestroyEnvironmentBlock(self.0) };
+            }
+        }
+    }
+
+    struct LocalSd(PSECURITY_DESCRIPTOR);
+    impl LocalSd {
+        fn from_sddl(sddl: &str) -> Result<Self> {
+            let wide = wide_null(sddl);
+            let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    wide.as_ptr(),
+                    1,
+                    &mut sd,
+                    null_mut(),
+                )
+            };
+            ensure!(ok != 0 && !sd.is_null(), "invalid SDDL security descriptor");
+            Ok(Self(sd))
+        }
+    }
+    impl Drop for LocalSd {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { LocalFree(self.0 as HLOCAL) };
+            }
+        }
+    }
+
+    fn wide_null(value: &str) -> Vec<u16> {
+        OsString::from(value)
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect()
+    }
+
+    fn path_wide(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain([0]).collect()
+    }
+
+    fn apply_file_sddl(path: &Path, sddl: &str) -> Result<()> {
+        use windows_sys::Win32::Security::GetSecurityDescriptorDacl;
+        let sd = LocalSd::from_sddl(sddl)?;
+        let mut present = 0;
+        let mut dacl: *mut ACL = null_mut();
+        let mut defaulted = 0;
+        let ok =
+            unsafe { GetSecurityDescriptorDacl(sd.0, &mut present, &mut dacl, &mut defaulted) };
+        ensure!(ok != 0 && present != 0, "missing DACL in descriptor");
+        let target = path_wide(path);
+        let status = unsafe {
+            SetNamedSecurityInfoW(
+                target.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                dacl,
+                null_mut(),
+            )
+        };
+        ensure!(status == 0, "SetNamedSecurityInfoW failed: {status}");
+        Ok(())
+    }
+
+    fn quote_arg(value: &str) -> String {
+        format!("\"{}\"", value.replace('"', "\\\""))
+    }
+
+    fn qt_escaped(path: &Path) -> Result<String> {
+        let raw = path
+            .to_str()
+            .context("non-Unicode path")?
+            .replace('\\', "/");
+        ensure!(!raw.chars().any(char::is_control), "invalid path");
+        Ok(format!("\"{}\"", raw.replace('"', "\\\"")))
+    }
+
+    pub(crate) fn status(expected_archive_sha256: &str) -> bool {
+        if !protected_engine_path().is_file() {
+            return false;
+        }
+        let Ok(receipt) = fs::read_to_string(protected_deskflow_dir().join(ARCHIVE_RECEIPT)) else {
+            return false;
+        };
+        if receipt.trim() != expected_archive_sha256 {
+            return false;
+        }
+        service_running().unwrap_or(false)
+    }
+
+    fn service_running() -> Result<bool> {
+        let scm = ServiceHandle(unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT) });
+        if scm.0.is_null() {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let name = wide_null(SERVICE_NAME);
+        let svc =
+            ServiceHandle(unsafe { OpenServiceW(scm.0, name.as_ptr(), SERVICE_QUERY_STATUS) });
+        if svc.0.is_null() {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) {
+                return Ok(false);
+            }
+            return Err(err.into());
+        }
+        let mut proc_status: SERVICE_STATUS_PROCESS = unsafe { std::mem::zeroed() };
+        let mut needed = 0u32;
+        let ok = unsafe {
+            QueryServiceStatusEx(
+                svc.0,
+                SC_STATUS_PROCESS_INFO,
+                (&mut proc_status as *mut SERVICE_STATUS_PROCESS).cast(),
+                std::mem::size_of::<SERVICE_STATUS_PROCESS>() as u32,
+                &mut needed,
+            )
+        };
+        ensure!(ok != 0, "QueryServiceStatusEx failed");
+        Ok(proc_status.dwCurrentState == SERVICE_RUNNING)
+    }
+
+    pub(crate) fn authorize(
+        source_deskflow_dir: &Path,
+        expected_archive_sha256: &str,
+        owner_hwnd: isize,
+    ) -> Result<bool> {
+        let exe = std::env::current_exe().context("missing current executable")?;
+        let program = path_wide(&exe);
+        let source_arg = source_deskflow_dir
+            .to_str()
+            .context("non-Unicode Deskflow path")?;
+        let params = format!("--authorize-windows-service {}", quote_arg(source_arg));
+        let params_w = wide_null(&params);
+        let verb = wide_null("runas");
+        let mut request = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+            hwnd: owner_hwnd as HWND,
+            lpVerb: verb.as_ptr(),
+            lpFile: program.as_ptr(),
+            lpParameters: params_w.as_ptr(),
+            nShow: SW_HIDE as i32,
+            ..Default::default()
+        };
+        unsafe {
+            if ShellExecuteExW(&mut request) == 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error()
+                    == Some(windows_sys::Win32::Foundation::ERROR_CANCELLED as i32)
+                {
+                    return Ok(false);
+                }
+                return Err(err.into());
+            }
+            ensure!(
+                request.hProcess != INVALID_HANDLE_VALUE && !request.hProcess.is_null(),
+                "no elevation handle returned"
+            );
+            let _proc = OwnedHandle::from_raw_handle(request.hProcess);
+            ensure!(
+                WaitForSingleObject(request.hProcess, INFINITE) == WAIT_OBJECT_0,
+                "elevated helper failed to wait"
+            );
+            let mut exit_code = 1u32;
+            ensure!(
+                GetExitCodeProcess(request.hProcess, &mut exit_code) != 0,
+                "cannot inspect service setup exit code"
+            );
+            ensure!(exit_code == 0, "service setup exited with {exit_code}");
+        }
+        ensure!(
+            status(expected_archive_sha256),
+            "Windows service did not reach running state"
+        );
+        Ok(true)
+    }
+
+    pub(crate) fn maybe_run_cli() -> Option<i32> {
+        let mut args = std::env::args_os().skip(1);
+        let first = args.next()?;
+        let flag = first.to_string_lossy();
+        if flag == "--windows-input-service" {
+            return Some(match run_windows_service() {
+                Ok(()) => 0,
+                Err(_) => 1,
+            });
+        }
+        if flag == "--authorize-windows-service" {
+            let Some(source) = args.next() else {
+                return Some(2);
+            };
+            return Some(match install_and_start_service(Path::new(&source)) {
+                Ok(()) => 0,
+                Err(_) => 1,
+            });
+        }
+        None
+    }
+
+    fn install_and_start_service(source_deskflow: &Path) -> Result<()> {
+        let source_exe = source_deskflow.join("runtime").join("deskflow-core.exe");
+        let source_receipt = source_deskflow.join(ARCHIVE_RECEIPT);
+        ensure!(source_exe.is_file(), "source deskflow-core.exe missing");
+        ensure!(source_receipt.is_file(), "source archive.sha256 missing");
+
+        let root = protected_root();
+        let service_dir = root.join("service");
+        let deskflow_dir = protected_deskflow_dir();
+        let session_dir = protected_session_dir();
+        let ipc_dir = protected_ipc_dir();
+        fs::create_dir_all(&service_dir)?;
+        fs::create_dir_all(&session_dir)?;
+        fs::create_dir_all(&ipc_dir)?;
+        apply_file_sddl(&root, SDDL_PROTECTED_PROGRAM_DATA)?;
+        apply_file_sddl(&session_dir, SDDL_ADMIN_ONLY)?;
+        apply_file_sddl(&ipc_dir, SDDL_IPC_DIR)?;
+
+        let current_exe = std::env::current_exe()?;
+        let target_exe = protected_service_exe();
+
+        let scm = ServiceHandle(unsafe { OpenSCManagerW(null(), null(), SC_MANAGER_ALL_ACCESS) });
+        ensure!(!scm.0.is_null(), "OpenSCManagerW failed");
+        let svc_name = wide_null(SERVICE_NAME);
+        let existing = ServiceHandle(unsafe {
+            OpenServiceW(
+                scm.0,
+                svc_name.as_ptr(),
+                windows_sys::Win32::System::Services::SERVICE_ALL_ACCESS,
+            )
+        });
+        if !existing.0.is_null() {
+            let mut stopped = SERVICE_STATUS::default();
+            let _ = unsafe { ControlService(existing.0, SERVICE_CONTROL_STOP, &mut stopped) };
+            for _ in 0..40 {
+                if !service_running().unwrap_or(false) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+
+        fs::copy(&current_exe, &target_exe).context("cannot stage service binary")?;
+        copy_dir_replace(source_deskflow, &deskflow_dir)?;
+        apply_file_sddl(&service_dir, SDDL_PROTECTED_PROGRAM_DATA)?;
+        apply_file_sddl(&deskflow_dir, SDDL_PROTECTED_PROGRAM_DATA)?;
+        ensure_service_firewall_rule(&protected_engine_path())?;
+
+        let bin_path = format!(
+            "{} --windows-input-service",
+            quote_arg(&target_exe.to_string_lossy())
+        );
+        let bin_path_w = wide_null(&bin_path);
+        let display_w = wide_null("ScreenSwitch Input Service");
+        let svc = if !existing.0.is_null() {
+            let ok = unsafe {
+                ChangeServiceConfigW(
+                    existing.0,
+                    SERVICE_WIN32_OWN_PROCESS,
+                    SERVICE_AUTO_START,
+                    SERVICE_ERROR_NORMAL,
+                    bin_path_w.as_ptr(),
+                    null(),
+                    null_mut(),
+                    null(),
+                    null(),
+                    null(),
+                    display_w.as_ptr(),
+                )
+            };
+            ensure!(ok != 0, "ChangeServiceConfigW failed");
+            existing
+        } else {
+            let handle = ServiceHandle(unsafe {
+                CreateServiceW(
+                    scm.0,
+                    svc_name.as_ptr(),
+                    display_w.as_ptr(),
+                    windows_sys::Win32::System::Services::SERVICE_ALL_ACCESS,
+                    SERVICE_WIN32_OWN_PROCESS,
+                    SERVICE_AUTO_START,
+                    SERVICE_ERROR_NORMAL,
+                    bin_path_w.as_ptr(),
+                    null(),
+                    null_mut(),
+                    null(),
+                    null(),
+                    null(),
+                )
+            });
+            ensure!(!handle.0.is_null(), "CreateServiceW failed");
+            handle
+        };
+        let started = unsafe { StartServiceW(svc.0, 0, null()) };
+        if started == 0 {
+            let err = std::io::Error::last_os_error();
+            ensure!(
+                err.raw_os_error() == Some(ERROR_SERVICE_ALREADY_RUNNING as i32),
+                "StartServiceW failed: {err}"
+            );
+        }
+        for _ in 0..40 {
+            if service_running().unwrap_or(false) {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        bail!("ScreenSwitchInputService did not enter running state");
+    }
+
+    fn copy_dir_replace(src: &Path, dst: &Path) -> Result<()> {
+        let staging = dst.with_file_name("deskflow-staging");
+        if staging.exists() {
+            fs::remove_dir_all(&staging)?;
+        }
+        copy_dir_recursive(src, &staging)?;
+        if dst.exists() {
+            let backup = dst.with_file_name("deskflow-old");
+            if backup.exists() {
+                let _ = fs::remove_dir_all(&backup);
+            }
+            fs::rename(dst, &backup)?;
+            if let Err(err) = fs::rename(&staging, dst) {
+                let _ = fs::rename(&backup, dst);
+                return Err(err.into());
+            }
+            let _ = fs::remove_dir_all(&backup);
+        } else {
+            fs::rename(&staging, dst)?;
+        }
+        Ok(())
+    }
+
+    fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+        fs::create_dir_all(dst)?;
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            let ty = entry.file_type()?;
+            let to = dst.join(entry.file_name());
+            if ty.is_dir() {
+                copy_dir_recursive(&entry.path(), &to)?;
+            } else if ty.is_file() {
+                fs::copy(entry.path(), &to)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_service_firewall_rule(engine: &Path) -> Result<()> {
+        let mut system = vec![0u16; 32_768];
+        let len = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
+        ensure!(len > 0 && len < system.len(), "missing System32 directory");
+        let system_dir = PathBuf::from(OsString::from_wide(&system[..len]));
+        let netsh = system_dir.join("netsh.exe");
+        let rule_name = "ScreenSwitch Elevated Input Service TCP 48220";
+        let _ = std::process::Command::new(&netsh)
+            .args([
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                &format!("name={rule_name}"),
+            ])
+            .status();
+        let output = std::process::Command::new(&netsh)
+            .args([
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                &format!("name={rule_name}"),
+                "dir=in",
+                "action=allow",
+                "enable=yes",
+                "profile=private,public",
+                "remoteip=localsubnet",
+                "protocol=TCP",
+                &format!("localport={}", crate::sharing::PORT),
+                &format!("program={}", engine.display()),
+            ])
+            .output()?;
+        ensure!(output.status.success(), "netsh failed adding firewall rule");
+        Ok(())
+    }
+
+    fn run_windows_service() -> Result<()> {
+        let mut name = wide_null(SERVICE_NAME);
+        let table = [
+            SERVICE_TABLE_ENTRYW {
+                lpServiceName: name.as_mut_ptr(),
+                lpServiceProc: Some(service_main),
+            },
+            SERVICE_TABLE_ENTRYW {
+                lpServiceName: null_mut(),
+                lpServiceProc: None,
+            },
+        ];
+        ensure!(
+            unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) } != 0,
+            "StartServiceCtrlDispatcherW failed"
+        );
+        Ok(())
+    }
+
+    fn set_service_status(state: SERVICE_STATUS_CURRENT_STATE, wait_hint_ms: u32) {
+        let Some(&raw_handle) = SERVICE_STATUS_HANDLE_CELL.get() else {
+            return;
+        };
+        let handle = raw_handle as SERVICE_STATUS_HANDLE;
+        let controls = if state == SERVICE_RUNNING {
+            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN
+        } else {
+            0
+        };
+        let status = SERVICE_STATUS {
+            dwServiceType: SERVICE_WIN32_OWN_PROCESS,
+            dwCurrentState: state,
+            dwControlsAccepted: controls,
+            dwWin32ExitCode: 0,
+            dwServiceSpecificExitCode: 0,
+            dwCheckPoint: 0,
+            dwWaitHint: wait_hint_ms,
+        };
+        unsafe { SetServiceStatus(handle, &status) };
+    }
+
+    unsafe extern "system" fn service_ctrl_handler(
+        control: u32,
+        _event_type: u32,
+        _event_data: *mut c_void,
+        _context: *mut c_void,
+    ) -> u32 {
+        match control {
+            SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
+                SERVICE_STOPPING.store(true, Ordering::Release);
+                set_service_status(SERVICE_STOP_PENDING, 3000);
+                if let Some(&event_raw) = STOP_EVENT_CELL.get() {
+                    unsafe { SetEvent(event_raw as HANDLE) };
+                }
+                0
+            }
+            SERVICE_CONTROL_INTERROGATE => 0,
+            _ => 0,
+        }
+    }
+
+    unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core::PWSTR) {
+        let name = wide_null(SERVICE_NAME);
+        let status_handle = unsafe {
+            RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(service_ctrl_handler), null_mut())
+        };
+        if status_handle.is_null() {
+            return;
+        }
+        let _ = SERVICE_STATUS_HANDLE_CELL.set(status_handle as isize);
+        let stop_event = unsafe { CreateEventW(null(), 1, 0, null()) };
+        if stop_event.is_null() {
+            set_service_status(SERVICE_STOPPED, 0);
+            return;
+        }
+        let _stop_guard = unsafe { OwnedHandle::from_raw_handle(stop_event) };
+        let _ = STOP_EVENT_CELL.set(stop_event as isize);
+        set_service_status(SERVICE_START_PENDING, 3000);
+        set_service_status(SERVICE_RUNNING, 0);
+        service_loop(stop_event);
+        set_service_status(SERVICE_STOPPED, 0);
+    }
+
+    fn create_session_pipe(sd: &LocalSd) -> Result<OwnedHandle> {
+        let mut sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            bInheritHandle: 0,
+        };
+        let pipe_name = wide_null(PIPE_NAME);
+        let handle = unsafe {
+            CreateNamedPipeW(
+                pipe_name.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                16_384,
+                MAX_REQUEST_BYTES as u32,
+                0,
+                &mut sa,
+            )
+        };
+        ensure!(handle != INVALID_HANDLE_VALUE, "CreateNamedPipeW failed");
+        Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+    }
+
+    fn service_loop(stop_event: HANDLE) {
+        let Ok(sd) = LocalSd::from_sddl(SDDL_PIPE) else {
+            return;
+        };
+        let pipe_name = wide_null(PIPE_NAME);
+        while !SERVICE_STOPPING.load(Ordering::Acquire) {
+            let Ok(pipe) = create_session_pipe(&sd) else {
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
+            };
+            use std::os::windows::io::AsRawHandle;
+            let raw_pipe = pipe.as_raw_handle() as HANDLE;
+            let connected = unsafe { ConnectNamedPipe(raw_pipe, null_mut()) } != 0
+                || std::io::Error::last_os_error().raw_os_error()
+                    == Some(windows_sys::Win32::Foundation::ERROR_PIPE_CONNECTED as i32);
+            if !connected || SERVICE_STOPPING.load(Ordering::Acquire) {
+                let _ = pipe_name;
+                unsafe { DisconnectNamedPipe(raw_pipe) };
+                continue;
+            }
+            let _ = handle_pipe_client(raw_pipe, stop_event);
+            unsafe { DisconnectNamedPipe(raw_pipe) };
+        }
+    }
+
+    fn read_request_line(pipe: HANDLE) -> Result<ServiceStartRequest> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let mut read = 0u32;
+            let ok = unsafe {
+                ReadFile(
+                    pipe,
+                    chunk.as_mut_ptr(),
+                    chunk.len() as u32,
+                    &mut read,
+                    null_mut(),
+                )
+            };
+            ensure!(ok != 0 && read > 0, "pipe closed before request");
+            buf.extend_from_slice(&chunk[..read as usize]);
+            ensure!(buf.len() <= MAX_REQUEST_BYTES, "oversized service request");
+            if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                let request: ServiceStartRequest = serde_json::from_slice(&buf[..pos])?;
+                request.validate()?;
+                return Ok(request);
+            }
+        }
+    }
+
+    fn find_console_winlogon_token() -> Result<OwnedHandle> {
+        let session_id = unsafe { WTSGetActiveConsoleSessionId() };
+        ensure!(session_id != u32::MAX, "no active console session");
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        ensure!(snapshot != INVALID_HANDLE_VALUE, "snapshot failed");
+        let _snap_guard = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..unsafe { std::mem::zeroed() }
+        };
+        ensure!(
+            unsafe { Process32FirstW(snapshot, &mut entry) } != 0,
+            "Process32FirstW failed"
+        );
+        let mut pid = 0u32;
+        loop {
+            let mut proc_session = 0u32;
+            if unsafe { ProcessIdToSessionId(entry.th32ProcessID, &mut proc_session) } != 0
+                && proc_session == session_id
+            {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let exe = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                if exe.eq_ignore_ascii_case("winlogon.exe") {
+                    pid = entry.szExeFile[0] as u32;
+                    let _ = pid;
+                    pid = entry.th32ProcessID;
+                    break;
+                }
+            }
+            if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+                break;
+            }
+        }
+        ensure!(pid != 0, "winlogon.exe not found in console session");
+        let proc_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        ensure!(!proc_handle.is_null(), "OpenProcess winlogon failed");
+        let _proc_guard = unsafe { OwnedHandle::from_raw_handle(proc_handle) };
+
+        let mut raw_token: HANDLE = null_mut();
+        ensure!(
+            unsafe {
+                OpenProcessToken(
+                    proc_handle,
+                    TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY,
+                    &mut raw_token,
+                )
+            } != 0,
+            "OpenProcessToken failed"
+        );
+        let _tok_guard = unsafe { OwnedHandle::from_raw_handle(raw_token) };
+
+        let mut dup_token: HANDLE = null_mut();
+        ensure!(
+            unsafe {
+                DuplicateTokenEx(
+                    raw_token,
+                    TOKEN_ALL_ACCESS,
+                    null(),
+                    SecurityImpersonation,
+                    TokenPrimary,
+                    &mut dup_token,
+                )
+            } != 0,
+            "DuplicateTokenEx failed"
+        );
+        let dup_guard = unsafe { OwnedHandle::from_raw_handle(dup_token) };
+        let ui_access: u32 = 1;
+        ensure!(
+            unsafe {
+                SetTokenInformation(
+                    dup_token,
+                    TokenUIAccess,
+                    (&ui_access as *const u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                )
+            } != 0,
+            "SetTokenInformation TokenUIAccess failed"
+        );
+        Ok(dup_guard)
+    }
+
+    fn handle_pipe_client(pipe: HANDLE, stop_event: HANDLE) -> Result<()> {
+        let mut client_pid = 0u32;
+        ensure!(
+            unsafe { GetNamedPipeClientProcessId(pipe, &mut client_pid) } != 0 && client_pid != 0,
+            "GetNamedPipeClientProcessId failed"
+        );
+        let client_proc = unsafe { OpenProcess(SYNCHRONIZE, 0, client_pid) };
+        ensure!(!client_proc.is_null(), "OpenProcess client failed");
+        let _client_guard = unsafe { OwnedHandle::from_raw_handle(client_proc) };
+
+        let request = read_request_line(pipe)?;
+        let engine_exe = protected_engine_path();
+        ensure!(engine_exe.is_file(), "protected deskflow-core.exe missing");
+
+        let session_dir = protected_session_dir();
+        let ipc_dir = protected_ipc_dir();
+        let tls_dir = session_dir.join("tls");
+        fs::create_dir_all(&tls_dir)?;
+        fs::create_dir_all(&ipc_dir)?;
+        let _ = apply_file_sddl(&session_dir, SDDL_ADMIN_ONLY);
+        let _ = apply_file_sddl(&ipc_dir, SDDL_IPC_DIR);
+
+        let cert_path = session_dir.join("certificate.pem");
+        let server_path = session_dir.join("server.conf");
+        let settings_path = session_dir.join("Deskflow.conf");
+        fs::write(&cert_path, &request.certificate_pem)?;
+        for name in ["trusted-servers", "trusted-clients"] {
+            fs::write(
+                tls_dir.join(name),
+                format!("v2:sha256:{}\n", request.peer_fingerprint),
+            )?;
+        }
+        if let Some(server_conf) = &request.server_conf {
+            fs::write(&server_path, server_conf)?;
+        }
+        let _ = fs::remove_file(ipc_dir.join("route"));
+        let _ = fs::remove_file(ipc_dir.join("route-result"));
+        let bound_settings =
+            request.bind_protected_paths(&qt_escaped(&cert_path)?, &qt_escaped(&server_path)?);
+        fs::write(&settings_path, bound_settings)?;
+
+        let portable = protected_deskflow_dir().join("runtime").join("settings");
+        fs::create_dir_all(&portable)?;
+        fs::write(portable.join("Deskflow.conf"), "[core]\n")?;
+
+        let token = find_console_winlogon_token()?;
+        use std::os::windows::io::AsRawHandle;
+        let raw_token = token.as_raw_handle() as HANDLE;
+
+        let mut raw_env: *mut c_void = null_mut();
+        ensure!(
+            unsafe { CreateEnvironmentBlock(&mut raw_env, raw_token, 0) } != 0,
+            "CreateEnvironmentBlock failed"
+        );
+        let _env_guard = EnvBlock(raw_env);
+        let base_env = unsafe {
+            let ptr = raw_env.cast::<u16>();
+            let mut len = 0usize;
+            while len < 65_536 && (*ptr.add(len) != 0 || *ptr.add(len + 1) != 0) {
+                len += 1;
+            }
+            std::slice::from_raw_parts(ptr, len + 2)
+        };
+        let ipc_str = ipc_dir.to_string_lossy().into_owned();
+        let pid_str = client_pid.to_string();
+        let mut extra = vec![
+            ("SCREENSWITCH_ROUTE_DIR", ipc_str.as_str()),
+            ("SCREENSWITCH_PARENT_PID", pid_str.as_str()),
+        ];
+        if request.backspace_to_delete {
+            extra.push(("SCREENSWITCH_BACKSPACE_TO_DELETE", "1"));
+        }
+        let env_block = extend_env_block(base_env, &extra);
+
+        let mut pipe_sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: null_mut(),
+            bInheritHandle: 1,
+        };
+        let mut out_read: HANDLE = null_mut();
+        let mut out_write: HANDLE = null_mut();
+        ensure!(
+            unsafe { CreatePipe(&mut out_read, &mut out_write, &mut pipe_sa, 0) } != 0,
+            "CreatePipe failed"
+        );
+        let out_read_guard = unsafe { OwnedHandle::from_raw_handle(out_read) };
+        let out_write_guard = unsafe { OwnedHandle::from_raw_handle(out_write) };
+        // Prevent the client read end from being inherited by deskflow-core.
+        unsafe {
+            windows_sys::Win32::Foundation::SetHandleInformation(
+                out_read,
+                windows_sys::Win32::Foundation::HANDLE_FLAG_INHERIT,
+                0,
+            );
+        }
+
+        let mode = if request.host { "server" } else { "client" };
+        let cmd = format!(
+            "{} {} --settings {} --new-instance",
+            quote_arg(&engine_exe.to_string_lossy()),
+            mode,
+            quote_arg(&settings_path.to_string_lossy())
+        );
+        let mut cmd_w = wide_null(&cmd);
+        let mut desktop_w = wide_null(r"winsta0\Default");
+        let si = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            lpDesktop: desktop_w.as_mut_ptr(),
+            dwFlags: STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW,
+            wShowWindow: SW_HIDE as u16,
+            hStdOutput: out_write,
+            hStdError: out_write,
+            ..unsafe { std::mem::zeroed() }
+        };
+        let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        let created = unsafe {
+            CreateProcessAsUserW(
+                raw_token,
+                null(),
+                cmd_w.as_mut_ptr(),
+                null(),
+                null(),
+                1,
+                CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                env_block.as_ptr().cast(),
+                null(),
+                &si,
+                &mut pi,
+            )
+        };
+        drop(out_write_guard);
+        ensure!(created != 0, "CreateProcessAsUserW deskflow-core failed");
+        let child_proc = unsafe { OwnedHandle::from_raw_handle(pi.hProcess) };
+        let _child_thread = unsafe { OwnedHandle::from_raw_handle(pi.hThread) };
+
+        let pipe_addr = pipe as usize;
+        let relay = std::thread::spawn(move || {
+            let mut buffer = [0u8; 4096];
+            loop {
+                let mut read = 0u32;
+                let ok = unsafe {
+                    ReadFile(
+                        out_read_guard.as_raw_handle() as HANDLE,
+                        buffer.as_mut_ptr(),
+                        buffer.len() as u32,
+                        &mut read,
+                        null_mut(),
+                    )
+                };
+                if ok == 0 || read == 0 {
+                    break;
+                }
+                let mut written = 0u32;
+                let wrote = unsafe {
+                    WriteFile(
+                        pipe_addr as HANDLE,
+                        buffer.as_ptr(),
+                        read,
+                        &mut written,
+                        null_mut(),
+                    )
+                };
+                if wrote == 0 {
+                    break;
+                }
+            }
+        });
+
+        let wait_handles = [
+            child_proc.as_raw_handle() as HANDLE,
+            client_proc,
+            stop_event,
+        ];
+        loop {
+            let signaled = unsafe {
+                WaitForMultipleObjects(wait_handles.len() as u32, wait_handles.as_ptr(), 0, 120)
+            };
+            if signaled != WAIT_TIMEOUT {
+                break;
+            }
+            let mut avail = 0u32;
+            if unsafe { PeekNamedPipe(pipe, null_mut(), 0, null_mut(), &mut avail, null_mut()) }
+                == 0
+                && std::io::Error::last_os_error().raw_os_error() == Some(ERROR_BROKEN_PIPE as i32)
+            {
+                break;
+            }
+        }
+
+        unsafe { TerminateProcess(child_proc.as_raw_handle() as HANDLE, 0) };
+        unsafe { WaitForSingleObject(child_proc.as_raw_handle() as HANDLE, 2000) };
+        let _ = fs::remove_file(&cert_path);
+        let _ = relay.join();
+        Ok(())
+    }
+
+    pub(crate) struct ServiceSession {
+        writer: Option<tokio::io::WriteHalf<tokio::net::windows::named_pipe::NamedPipeClient>>,
+        exited: Arc<AtomicBool>,
+    }
+
+    impl ServiceSession {
+        pub(crate) fn exited_flag(&self) -> Arc<AtomicBool> {
+            Arc::clone(&self.exited)
+        }
+
+        pub(crate) fn has_exited(&self) -> bool {
+            self.exited.load(Ordering::Acquire)
+        }
+
+        pub(crate) async fn stop(&mut self) {
+            self.exited.store(true, Ordering::Release);
+            drop(self.writer.take());
+        }
+    }
+
+    pub(crate) async fn spawn_session(
+        request: ServiceStartRequest,
+    ) -> Result<(ServiceSession, Box<dyn tokio::io::AsyncRead + Unpin + Send>)> {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::windows::named_pipe::ClientOptions;
+
+        request.validate()?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let client = loop {
+            match ClientOptions::new().open(PIPE_NAME) {
+                Ok(client) => break client,
+                Err(_) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+                Err(error) => {
+                    return Err(error).context("cannot connect to ScreenSwitchInputService")
+                }
+            }
+        };
+        let _ = FILE_FLAG_OVERLAPPED;
+        let _ = ERROR_INSUFFICIENT_BUFFER;
+        let (reader, mut writer) = tokio::io::split(client);
+        let mut line = serde_json::to_vec(&request)?;
+        line.push(b'\n');
+        writer.write_all(&line).await?;
+        writer.flush().await?;
+        Ok((
+            ServiceSession {
+                writer: Some(writer),
+                exited: Arc::new(AtomicBool::new(false)),
+            },
+            Box::new(reader),
+        ))
+    }
+}
+
+#[cfg(windows)]
+pub(crate) use platform::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_and_binds_service_requests_to_protected_paths() {
+        let valid = ServiceStartRequest {
+            host: true,
+            settings_ini: "[security]\ncertificate=\"C:/old/cert.pem\"\n[server]\nexternalConfigFile=\"C:/old/server.conf\"\n".into(),
+            server_conf: Some("section: options\nend\n".into()),
+            certificate_pem: "-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----\n".into(),
+            peer_fingerprint: "a".repeat(64),
+            backspace_to_delete: false,
+        };
+        assert!(valid.validate().is_ok());
+        let bound = valid.bind_protected_paths(
+            "\"C:/ProgramData/ScreenSwitch/session/certificate.pem\"",
+            "\"C:/ProgramData/ScreenSwitch/session/server.conf\"",
+        );
+        assert!(
+            bound.contains("certificate=\"C:/ProgramData/ScreenSwitch/session/certificate.pem\"")
+        );
+        assert!(bound
+            .contains("externalConfigFile=\"C:/ProgramData/ScreenSwitch/session/server.conf\""));
+        assert!(!bound.contains("C:/old/"));
+
+        let mut bad_fp = valid.clone();
+        bad_fp.peer_fingerprint = "bad".into();
+        assert!(bad_fp.validate().is_err());
+
+        let mut missing_server = valid;
+        missing_server.server_conf = None;
+        assert!(missing_server.validate().is_err());
+    }
+
+    #[test]
+    fn extends_wide_environment_block_and_overrides_case_insensitively() {
+        let mut base = Vec::new();
+        for item in ["PATH=C:\\Windows", "screenswitch_route_dir=C:\\stale"] {
+            base.extend(item.encode_utf16());
+            base.push(0);
+        }
+        base.push(0);
+        let updated = extend_env_block(
+            &base,
+            &[
+                (
+                    "SCREENSWITCH_ROUTE_DIR",
+                    "C:\\ProgramData\\ScreenSwitch\\session\\ipc",
+                ),
+                ("SCREENSWITCH_BACKSPACE_TO_DELETE", "1"),
+            ],
+        );
+        let text = String::from_utf16_lossy(&updated);
+        assert!(text.contains("PATH=C:\\Windows\0"));
+        assert!(!text.contains("C:\\stale"));
+        assert!(
+            text.contains("SCREENSWITCH_ROUTE_DIR=C:\\ProgramData\\ScreenSwitch\\session\\ipc\0")
+        );
+        assert!(text.contains("SCREENSWITCH_BACKSPACE_TO_DELETE=1\0"));
+        assert!(updated.ends_with(&[0, 0]));
+    }
+}

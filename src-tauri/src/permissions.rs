@@ -23,6 +23,7 @@ pub enum Permission {
     InputMonitoring,
     AppFirewall,
     DeskflowFirewall,
+    WindowsElevatedInput,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -69,7 +70,15 @@ pub(crate) async fn windows_deskflow_firewall_granted(path: &std::path::Path) ->
 pub(crate) async fn deskflow_firewall_issue(state: &AppState) -> Option<DeskflowFirewallIssue> {
     // Check policy on the fixed path, without extracting, starting, or
     // touching the runtime during a latency-sensitive signed LAN probe.
-    let path = state.sharing.windows_image_path();
+    let path = if state
+        .sharing
+        .runtime_archive_sha256()
+        .is_ok_and(|sha| crate::windows_service::status(&sha))
+    {
+        crate::windows_service::protected_engine_path()
+    } else {
+        state.sharing.windows_image_path()
+    };
     let status = tokio::time::timeout(
         std::time::Duration::from_millis(500),
         tokio::task::spawn_blocking(move || win::engine_firewall(&path)),
@@ -170,20 +179,28 @@ pub async fn permission_status(
         if check_local_network {
             checks.push(check(Permission::LocalNetwork, network));
         }
-        if sharing.input {
-            checks.push(check(Permission::DeskflowAccessibility, deskflow));
-        }
         let (accessibility, monitoring) = mac::clipboard();
         if sharing.clipboard {
             checks.push(check(Permission::ClipboardAccessibility, accessibility));
+        }
+        if sharing.input {
+            checks.push(check(Permission::DeskflowAccessibility, deskflow));
         }
         checks.push(check(Permission::InputMonitoring, monitoring));
     }
     #[cfg(windows)]
     {
         let _ = check_network;
+        let archive_sha = state.sharing.runtime_archive_sha256().ok();
+        let service_active = archive_sha
+            .as_deref()
+            .is_some_and(crate::windows_service::status);
         let engine = if sharing.input {
-            state.sharing.unpack().await.ok()
+            if service_active {
+                Some(crate::windows_service::protected_engine_path())
+            } else {
+                state.sharing.unpack().await.ok()
+            }
         } else {
             None
         };
@@ -200,6 +217,7 @@ pub async fn permission_status(
         checks.push(check(Permission::AppFirewall, app));
         if sharing.input {
             checks.push(check(Permission::DeskflowFirewall, deskflow));
+            checks.push(check(Permission::WindowsElevatedInput, service_active));
         }
     }
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -268,16 +286,67 @@ pub async fn authorize_windows_firewall(
     }
     #[cfg(windows)]
     {
+        let sharing = state.store.lock().await.value.sharing;
+        if permission == Permission::WindowsElevatedInput {
+            if !sharing.input {
+                return Err("input sharing is disabled".into());
+            }
+            tracing::info!(target: "screenswitch", event = "windows_service_authorization_requested");
+            let engine_exe = state.sharing.unpack().await.map_err(|_| {
+                tracing::warn!(target: "screenswitch", event = "firewall_runtime_unavailable", ?permission);
+                "permissionFirewallRuntimeUnavailable".to_string()
+            })?;
+            let source_dir = engine_exe
+                .parent()
+                .and_then(|parent| parent.parent())
+                .ok_or_else(|| "permissionFirewallRuntimeUnavailable".to_string())?
+                .to_path_buf();
+            let archive_sha = state
+                .sharing
+                .runtime_archive_sha256()
+                .map_err(|_| "permissionFirewallRuntimeUnavailable".to_string())?;
+            let owner = window.hwnd().map_err(|err| err.to_string())?.0 as isize;
+            let outcome = tokio::task::spawn_blocking(move || {
+                match crate::windows_service::authorize(&source_dir, &archive_sha, owner) {
+                    Ok(true) => Ok(FirewallAuthorization::Ready),
+                    Ok(false) => Ok(FirewallAuthorization::Cancelled),
+                    Err(_) => {
+                        tracing::warn!(target: "screenswitch", event = "windows_service_authorization_failed");
+                        Err("permissionServiceError".to_owned())
+                    }
+                }
+            })
+            .await
+            .map_err(|err| err.to_string())??;
+            tracing::info!(target: "screenswitch", event = "windows_service_authorization_result", ?outcome);
+            return Ok(outcome);
+        }
         let engine = match permission {
             Permission::AppFirewall => false,
             Permission::DeskflowFirewall => true,
             _ => return Err("unsupported permission".into()),
         };
-        let sharing = state.store.lock().await.value.sharing;
         if engine && !sharing.input {
             return Err("input sharing is disabled".into());
         }
         tracing::info!(target: "screenswitch", event = "firewall_authorization_requested", ?permission);
+        if engine
+            && state
+                .sharing
+                .runtime_archive_sha256()
+                .is_ok_and(|sha| crate::windows_service::status(&sha))
+        {
+            let outcome = match state
+                .sharing
+                .probe_windows_firewall(&crate::windows_service::protected_engine_path())
+                .await
+            {
+                Ok(true) => FirewallAuthorization::Ready,
+                _ => FirewallAuthorization::PromptNotConfirmed,
+            };
+            tracing::info!(target: "screenswitch", event = "firewall_authorization_result", ?permission, ?outcome);
+            return Ok(outcome);
+        }
         let path = app_path(&state, engine)
             .await
             .map_err(|_| {

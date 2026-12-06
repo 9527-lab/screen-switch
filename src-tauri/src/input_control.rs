@@ -592,7 +592,7 @@ async fn serve(
         // A signed Prepare is sent only after a successful DDC write. It can
         // arrive before the UDP Applied, so settle the same reserved switch.
         state.wake_sync.cancel_peer(transition);
-        record_switch(app, state, transition, side).await;
+        record_switch(state, transition, side).await;
     }
     let own = local_offer(state).await.context(Stage::LocalOffer)?;
     let peer = control.binding.peer.id;

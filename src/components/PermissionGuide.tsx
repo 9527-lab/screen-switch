@@ -11,13 +11,13 @@ const permissions = {
     title: "permissionLocalNetwork",
     purpose: "permissionLocalNetworkPurpose",
   },
-  deskflowAccessibility: {
-    title: "permissionDeskflowAccessibility",
-    purpose: "permissionDeskflowAccessibilityPurpose",
-  },
   clipboardAccessibility: {
     title: "permissionClipboardAccessibility",
     purpose: "permissionClipboardAccessibilityPurpose",
+  },
+  deskflowAccessibility: {
+    title: "permissionDeskflowAccessibility",
+    purpose: "permissionDeskflowAccessibilityPurpose",
   },
   inputMonitoring: {
     title: "permissionInputMonitoring",
@@ -30,6 +30,10 @@ const permissions = {
   deskflowFirewall: {
     title: "permissionDeskflowFirewall",
     purpose: "permissionDeskflowFirewallPurpose",
+  },
+  windowsElevatedInput: {
+    title: "permissionWindowsElevatedInput",
+    purpose: "permissionWindowsElevatedInputPurpose",
   },
 } satisfies Record<PermissionId, { title: string; purpose: string }>;
 
@@ -127,7 +131,8 @@ export function PermissionGuide({
     }
 
     setOpening(true);
-    const firewall = id === "appFirewall" || id === "deskflowFirewall";
+    const firewall =
+      id === "appFirewall" || id === "deskflowFirewall" || id === "windowsElevatedInput";
     try {
       if (firewall && macOS) {
         await api.guideMacPermission(id, locale);
@@ -153,12 +158,15 @@ export function PermissionGuide({
       const key =
         error === "permissionFirewallRuntimeUnavailable" ||
         error === "permissionFirewallCancelled" ||
-        error === "permissionMacFirewallUnverified"
+        error === "permissionMacFirewallUnverified" ||
+        error === "permissionServiceError"
           ? error
           : firewall
             ? macOS
               ? "permissionMacFirewallError"
-              : "permissionFirewallError"
+              : id === "windowsElevatedInput"
+                ? "permissionServiceError"
+                : "permissionFirewallError"
             : "permissionGuideError";
       setMessage({ id, key, error: key !== "permissionFirewallCancelled" });
     } finally {
@@ -247,7 +255,9 @@ export function PermissionGuide({
                     ? showFirewallSettings
                       ? "permissionFirewallOpenSettings"
                       : "permissionFirewallAuthorize"
-                    : "permissionOpenGuide",
+                    : !macOS && id === "windowsElevatedInput"
+                      ? "permissionFirewallAuthorize"
+                      : "permissionOpenGuide",
               )}
             </GlassButton>
             {showFirewallSettings && (

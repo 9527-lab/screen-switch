@@ -16,3 +16,6 @@ mod shortcut;
 mod store;
 mod system_wake;
 mod tray;
+mod wake_manager;
+#[cfg(any(windows, test))]
+mod windows_service;

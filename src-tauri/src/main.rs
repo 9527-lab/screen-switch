@@ -9,5 +9,14 @@ const _: () = assert!(
 );
 
 fn main() {
+    #[cfg(windows)]
+    if let Some(code) = screenswitch_lib_cli_dispatch() {
+        std::process::exit(code);
+    }
     screenswitch::desktop::run();
+}
+
+#[cfg(windows)]
+fn screenswitch_lib_cli_dispatch() -> Option<i32> {
+    screenswitch::desktop::maybe_run_windows_cli()
 }

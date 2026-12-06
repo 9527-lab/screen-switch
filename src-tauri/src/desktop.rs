@@ -11,6 +11,11 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 type Mutex<T> = tokio::sync::Mutex<T>;
 const AUTOSTART_ARG: &str = "--autostart";
 
+#[cfg(windows)]
+pub fn maybe_run_windows_cli() -> Option<i32> {
+    crate::windows_service::maybe_run_cli()
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
@@ -48,6 +53,9 @@ pub fn run() {
             commands::set_reverse_mouse_scroll,
             #[cfg(target_os = "macos")]
             commands::set_macos_key_map,
+            commands::wol_status,
+            commands::set_wol_settings,
+            commands::set_peer_wol_enabled,
             crate::permissions::permission_status,
             crate::permissions::open_permission_settings,
             crate::permissions::guide_mac_permission,

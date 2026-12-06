@@ -19,6 +19,8 @@ enum PowerKind {
     SystemWake,
     DisplaySleep,
     DisplayWake,
+    #[cfg(windows)]
+    SystemShutdown,
 }
 
 struct PowerStatus {
@@ -99,6 +101,12 @@ fn dispatch(app: &AppHandle, kind: PowerKind, source: &'static str) {
             }
             Some(slept_at)
         }
+        #[cfg(windows)]
+        PowerKind::SystemShutdown => {
+            status.system_slept = Some(now);
+            state.wake_sync.invalidate(now);
+            None
+        }
     };
     drop(status);
 
@@ -118,6 +126,10 @@ fn dispatch(app: &AppHandle, kind: PowerKind, source: &'static str) {
                 if let Some(slept_at) = display_sleep_at {
                     crate::commands::handle_display_wake(&app, source, now, slept_at).await;
                 }
+            }
+            #[cfg(windows)]
+            PowerKind::SystemShutdown => {
+                crate::commands::handle_system_shutdown(&app, source).await;
             }
         }
     });
@@ -197,10 +209,11 @@ mod platform {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-        RegisterClassW, TranslateMessage, UnregisterClassW, DEVICE_NOTIFY_WINDOW_HANDLE, MSG,
-        PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL, PBT_APMRESUMESTANDBY, PBT_APMRESUMESUSPEND,
-        PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, WM_POWERBROADCAST, WNDCLASSW, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+        RegisterClassW, TranslateMessage, UnregisterClassW, DEVICE_NOTIFY_WINDOW_HANDLE,
+        ENDSESSION_LOGOFF, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMECRITICAL,
+        PBT_APMRESUMESTANDBY, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE,
+        WM_ENDSESSION, WM_POWERBROADCAST, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_OVERLAPPED,
     };
 
     // GUID_CONSOLE_DISPLAY_STATE: {6FE69556-704A-47A0-8F24-C28D936FDA47}
@@ -223,6 +236,14 @@ mod platform {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if message == WM_ENDSESSION {
+            if wparam != 0 && ((lparam as u32) & ENDSESSION_LOGOFF) == 0 {
+                if let Some(app) = WINDOW_APP.get() {
+                    dispatch(app, PowerKind::SystemShutdown, "windows_endsession");
+                }
+            }
+            return 0;
+        }
         if message == WM_POWERBROADCAST {
             if let Some(app) = WINDOW_APP.get() {
                 match wparam as u32 {

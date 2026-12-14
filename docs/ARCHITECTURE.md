@@ -41,25 +41,25 @@ docs/                    开发、架构、发布文档
 
 ## 3. 后端模块
 
-| 模块                                         | 职责                                                                                                                                                                                                                     |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `desktop.rs`                                 | 应用入口：插件、窗口、托盘、后台守护任务的启动与单实例处理                                                                                                                                                               |
-| `commands.rs`                                | Tauri 命令与切换编排（`toggle_side` / `apply_side_locked`）、睡眠唤醒处理、键鼠共享守护                                                                                                                                  |
-| `store.rs`、`model.rs`                       | 持久化设置（JSON）与配置模型                                                                                                                                                                                             |
-| `ddc.rs`、`platform.rs`                      | DDC 输入源模型；调用各平台 DDC 辅助程序                                                                                                                                                                                  |
-| `lan.rs`、`lan/pairing.rs`、`lan/link.rs`    | 局域网发现、双向确认配对、签名心跳与切换通知（`Phase`）                                                                                                                                                                  |
-| `device.rs`                                  | 设备身份：持久 UUID + Ed25519 签名密钥                                                                                                                                                                                   |
-| `input_control.rs`                           | 单次切换的认证控制连接，协商 Deskflow 角色和证书指纹                                                                                                                                                                     |
-| `sharing.rs`                                 | Deskflow 会话：解包运行时、生成配置、启动/监控/重启引擎、路由信箱                                                                                                                                                        |
-| `windows_service.rs`                         | Windows `LocalSystem` 守护服务（`ScreenSwitchInputService`）：多实例命名管道配合串行会话抢占、Minisign 签名自升级与 `service.sha256` 校验，复制活动控制台 `winlogon.exe` 令牌与 `TokenUIAccess` 启动 `deskflow-core.exe` |
-| `wake_manager.rs`                            | Windows / macOS Wake-on-LAN 网卡检测、已签名开关/MAC 缓存（对端默认 `false`）、Magic Packet 发送与就绪恢复监控                                                                                                           |
-| `peer_services.rs`、`peer_services/*`        | Noise 加密数据通道：剪贴板文本/图片、按需文件传输、原生粘贴、诊断导出                                                                                                                                                    |
-| `permissions.rs`、`permissions/*`            | 辅助功能、输入监控、本地网络、防火墙检查与用户主动授权                                                                                                                                                                   |
-| `shortcut.rs`                                | 全局快捷键注册；Deskflow 作为 Host 时让出快捷键                                                                                                                                                                          |
-| `display_wake.rs`、`system_wake.rs`          | 请求恢复显示输出；区分系统休眠/唤醒和显示输出熄屏/亮屏                                                                                                                                                                   |
-| `physical_input.rs`、`commands/wake_sync.rs` | 采集本机键鼠活动时间；协调一次性唤醒同步与主动切换                                                                                                                                                                       |
-| `diagnostics.rs`                             | 用户主动开启的 JSONL 诊断日志（有大小上限，不记录剪贴板内容）                                                                                                                                                            |
-| `tray/`                                      | 托盘菜单与 macOS 菜单栏面板                                                                                                                                                                                              |
+| 模块                                         | 职责                                                                                                                                                                                                                              |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `desktop.rs`                                 | 应用入口：插件、窗口、托盘、后台守护任务的启动与单实例处理                                                                                                                                                                        |
+| `commands.rs`                                | Tauri 命令与切换编排（`toggle_side` / `apply_side_locked`）、睡眠唤醒处理、键鼠共享守护                                                                                                                                           |
+| `store.rs`、`model.rs`                       | 持久化设置（JSON）与配置模型                                                                                                                                                                                                      |
+| `ddc.rs`、`platform.rs`                      | DDC 输入源模型；调用各平台 DDC 辅助程序                                                                                                                                                                                           |
+| `lan.rs`、`lan/pairing.rs`、`lan/link.rs`    | 局域网发现、双向确认配对、签名心跳与切换通知（`Phase`）                                                                                                                                                                           |
+| `device.rs`                                  | 设备身份：持久 UUID + Ed25519 签名密钥                                                                                                                                                                                            |
+| `input_control.rs`                           | 单次切换的认证控制连接，协商 Deskflow 角色和证书指纹                                                                                                                                                                              |
+| `sharing.rs`                                 | Deskflow 会话：解包运行时、生成配置、启动/监控/重启引擎、路由信箱                                                                                                                                                                 |
+| `windows_service.rs`                         | Windows `LocalSystem` 守护服务（`ScreenSwitchInputService`）：多实例命名管道配合串行会话抢占、Minisign 签名自升级与 `service.sha256` 校验，复制活动控制台 `winlogon.exe` 令牌与 `TokenUIAccess` 启动 `deskflow-core.exe`          |
+| `wake_manager.rs`                            | Windows / macOS Wake-on-LAN 网卡检测、已签名开关/MAC 缓存（对端默认 `false`）、Magic Packet 发送与就绪恢复监控                                                                                                                    |
+| `peer_services.rs`、`peer_services/*`        | Noise 加密数据通道：剪贴板文本、统一按需图片/文件/文件夹分发、原生本地占位与按需落盘（macOS 本地 APFS 占位 + `NSFilePresenter` + 会话 `CGEventTap` 粘贴拦截重放 / Windows Cloud Files）与剪切回删、发送失败指数退避重试、诊断导出 |
+| `permissions.rs`、`permissions/*`            | 辅助功能、输入监控、本地网络、防火墙检查与用户主动授权                                                                                                                                                                            |
+| `shortcut.rs`                                | 全局快捷键注册；Deskflow 作为 Host 时让出快捷键                                                                                                                                                                                   |
+| `display_wake.rs`、`system_wake.rs`          | 请求恢复显示输出；区分系统休眠/唤醒和显示输出熄屏/亮屏                                                                                                                                                                            |
+| `physical_input.rs`、`commands/wake_sync.rs` | 采集本机键鼠活动时间；协调一次性唤醒同步与主动切换                                                                                                                                                                                |
+| `diagnostics.rs`                             | 用户主动开启的 JSONL 诊断日志（有大小上限，不记录剪贴板内容）                                                                                                                                                                     |
+| `tray/`                                      | 托盘菜单与 macOS 菜单栏面板                                                                                                                                                                                                       |
 
 ## 4. 关键流程
 
@@ -119,9 +119,10 @@ sequenceDiagram
 
 ### 4.5 剪贴板与文件
 
-- 文本和图片（PNG，必要时转换为平台原生格式）直接通过加密通道同步。
-- 复制文件时只同步清单（名称、大小、不透明 ID）；在对端粘贴时才按 ID 拉取文件、落到临时目录，再以原生文件引用重新触发粘贴。
-- 内容哈希防回环，避免两端互相覆盖。
+- 纯文本直接通过加密通道同步；macOS 端在对端确认接收非空剪切板更新后，在菜单栏图标上播放进度环转绿色对勾（✓）的提示动画。
+- 截图/网页位图图片、普通文件与递归文件夹统一走清单（顶层条目、相对路径树、`Copy` / `Cut` 操作类型及不透明 `offer_id`）+ 按需拉取管道。接收端通过操作系统原生占位机制暴露真实路径（macOS 在 `$TMPDIR` 下本地 APFS 目录创建空占位树、为每个目录与叶文件节点注册 `NSFilePresenter` 并对非 Finder 应用安装会话 `CGEventTap` 拦截 `⌘V` 与右键「粘贴」菜单点击；Windows 通过 `cldapi.dll` Cloud Files 同步根创建脱水占位文件并在 `HWND_MESSAGE` 线程写入 `CF_HDROP`），使 Finder、剪贴板管理器（`Maccy`）与右键菜单探测在零网络传输下即可读取条目；当用户在 Finder 粘贴时由 `relinquishPresentedItemToReader:` 按需拉取并采用 `clonefile` / 原子重命名就地填充占位树，在微信/浏览器等非 Finder 应用触发粘贴时则先阻塞拦截输入、就地拉取并刷新 `NSPasteboard`（提升 `changeCount` 以失效已缓存的 `0B` 元数据，单图额外写入 `PNG` / `TIFF` + `public.file-url`）后再回放 `⌘V`（Windows 侧由 `CF_CALLBACK_TYPE_FETCH_DATA` 按需水合）；无文件源的网页/截图图片也可直接粘贴为文件夹中的 `.png` 文件。发送端遇到瞬时网络或唤醒失败时回滚已提交版本号并按退避自动重试，对端重新上线时立即补发。
+- 当源端为剪切（如 Windows `Preferred DropEffect` 的 `DROPEFFECT_MOVE`）时，接收端将文件树完整落盘并校验后回传提交确认，源端仅在重新校验文件指纹与目录标识一致后删除对应源文件并自底向上移除空目录。
+- 内容哈希与系统剪贴板序列号防回环，避免两端互相覆盖或回传临时暂存目录内容。
 
 ### 4.6 Deskflow 引擎补丁
 

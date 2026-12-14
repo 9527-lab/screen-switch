@@ -21,7 +21,6 @@ pub(crate) enum Status {
     Receiving { percent: u8 },
     Finalizing,
     Completed,
-    Ready,
     Failed,
 }
 
@@ -124,11 +123,11 @@ impl<'a> Transfer<'a> {
         }
     }
 
-    pub(super) fn finish(self, result: &anyhow::Result<bool>) {
-        let (status, seconds) = match result {
-            Ok(true) => (Status::Completed, 2),
-            Ok(false) => (Status::Ready, 5),
-            Err(_) => (Status::Failed, 5),
+    pub(super) fn finish(self, ok: bool) {
+        let (status, seconds) = if ok {
+            (Status::Completed, 2)
+        } else {
+            (Status::Failed, 5)
         };
         self.update(status);
         let (app, id) = (self.app.clone(), self.id);

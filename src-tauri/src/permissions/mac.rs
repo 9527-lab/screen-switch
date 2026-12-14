@@ -184,7 +184,10 @@ fn take_reopen(directory: &Path, executable: &Path, ttl: Duration) -> Option<Per
     let path = directory.join(REOPEN_FILE);
     let modified = path.metadata().ok()?.modified();
     let data = std::fs::read(&path);
-    let entry: PermissionReopen = serde_json::from_slice(&data.ok()?).ok()?;
+    let Ok(entry) = serde_json::from_slice::<PermissionReopen>(&data.ok()?) else {
+        let _ = std::fs::remove_file(path);
+        return None;
+    };
     // Leave the marker for the installation that requested permission, even
     // when there is also a locally built copy with the same bundle identifier.
     if entry.executable != executable {

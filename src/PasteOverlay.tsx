@@ -5,14 +5,13 @@ import { useI18n } from "./services/i18n";
 
 type PasteStatus =
   | { phase: "receiving"; percent: number }
-  | { phase: "preparing" | "finalizing" | "completed" | "ready" | "failed" };
+  | { phase: "preparing" | "finalizing" | "completed" | "failed" };
 
 const messages = {
   preparing: "clipboardPastePreparing",
   receiving: "clipboardPasteReceiving",
   finalizing: "clipboardPasteFinalizing",
   completed: "clipboardPasteCompleted",
-  ready: "clipboardPasteReady",
   failed: "clipboardPasteFailed",
 } as const;
 

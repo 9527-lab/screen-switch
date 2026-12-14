@@ -237,6 +237,7 @@ pub fn run() {
     app.run(|_app, event| match event {
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen { .. } => open_main(_app),
+        tauri::RunEvent::Exit => crate::peer_services::shutdown(),
         _ => {}
     });
 }
@@ -364,5 +365,6 @@ fn hide_to_tray(app: &AppHandle) {
 
 pub(crate) async fn quit(app: &AppHandle) {
     app.state::<AppState>().sharing.stop().await;
+    crate::peer_services::shutdown();
     app.exit(0);
 }

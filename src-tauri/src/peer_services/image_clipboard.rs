@@ -1,9 +1,7 @@
 //! Lossless PNG clipboard image bridge across macOS and Windows.
 //!
 //! Reads bitmap/image content copied from browsers, chat input boxes, or
-//! screenshot tools into validated PNG bytes, and writes received PNG bytes
-//! onto the native OS clipboard in both modern (PNG) and legacy (TIFF / DIBV5)
-//! representations for broad application compatibility.
+//! screenshot tools into validated PNG bytes for on-demand sharing.
 use anyhow::{ensure, Context, Result};
 use sha2::{Digest, Sha256};
 use std::io::Cursor;
@@ -12,10 +10,12 @@ pub(super) const MAX_PNG_BYTES: usize = 48 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 16_384;
 const MAX_DECODED_BYTES: usize = 160 * 1024 * 1024;
 
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub(super) struct DecodedImage {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub width: u32,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub height: u32,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub rgba: Vec<u8>,
     pub pixel_hash: [u8; 32],
 }
@@ -148,13 +148,6 @@ pub(super) fn read_png_with_hash() -> Result<Option<(Vec<u8>, [u8; 32])>> {
     Ok(Some((trimmed, decoded.pixel_hash)))
 }
 
-pub(super) fn write_png_and_hash(png_bytes: &[u8]) -> Result<[u8; 32]> {
-    let trimmed = trim_png_stream(png_bytes);
-    let decoded = decode_png(trimmed)?;
-    os::write_png(trimmed, &decoded)?;
-    Ok(decoded.pixel_hash)
-}
-
 #[cfg(windows)]
 pub(super) fn read_html_image_path() -> Option<std::path::PathBuf> {
     os::read_html_image_path()
@@ -167,13 +160,13 @@ pub(super) fn read_html_image_path() -> Option<std::path::PathBuf> {
 
 #[cfg(target_os = "macos")]
 mod os {
-    use super::{decode_png, trim_png_stream, DecodedImage, MAX_PNG_BYTES};
-    use anyhow::{ensure, Context, Result};
+    use super::{decode_png, trim_png_stream, MAX_PNG_BYTES};
+    use anyhow::Result;
     use objc2::rc::autoreleasepool;
     use objc2::AnyThread;
     use objc2_app_kit::{
         NSBitmapImageFileType, NSBitmapImageRep, NSImage, NSPasteboard, NSPasteboardTypePNG,
-        NSPasteboardTypeRTFD, NSPasteboardTypeTIFF,
+        NSPasteboardTypeRTFD,
     };
     use objc2_foundation::{NSData, NSDictionary};
 
@@ -255,41 +248,24 @@ mod os {
             Ok(None)
         })
     }
-
-    pub(super) fn write_png(png_bytes: &[u8], _decoded: &DecodedImage) -> Result<()> {
-        autoreleasepool(|_| {
-            let pb = NSPasteboard::generalPasteboard();
-            pb.clearContents();
-            let ns_png = NSData::with_bytes(png_bytes);
-            let wrote_png = pb.setData_forType(Some(&ns_png), unsafe { NSPasteboardTypePNG });
-            ensure!(wrote_png, "failed to write PNG to NSPasteboard");
-            if let Some(image) = NSImage::initWithData(NSImage::alloc(), &ns_png) {
-                if let Some(tiff) = image.TIFFRepresentation() {
-                    let _ = pb.setData_forType(Some(&tiff), unsafe { NSPasteboardTypeTIFF });
-                }
-            }
-            Context::context(Some(()), "unreachable")
-        })
-    }
 }
 
 #[cfg(windows)]
 mod os {
     use super::{
-        decode_png, encode_rgba_png, trim_png_stream, DecodedImage, MAX_DECODED_BYTES,
-        MAX_DIMENSION, MAX_PNG_BYTES,
+        decode_png, encode_rgba_png, trim_png_stream, MAX_DECODED_BYTES, MAX_DIMENSION,
+        MAX_PNG_BYTES,
     };
     use anyhow::{ensure, Context, Result};
-    use std::{mem::size_of, path::PathBuf, ptr::copy_nonoverlapping, thread, time::Duration};
+    use std::{mem::size_of, path::PathBuf, thread, time::Duration};
     use windows_sys::Win32::{
-        Foundation::GlobalFree,
         Graphics::Gdi::{BITMAPINFOHEADER, BITMAPV5HEADER, BI_BITFIELDS, BI_RGB},
         System::{
             DataExchange::{
-                CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
-                OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+                CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+                RegisterClipboardFormatW,
             },
-            Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
+            Memory::{GlobalLock, GlobalSize, GlobalUnlock},
             Ole::{CF_DIB, CF_DIBV5},
         },
     };
@@ -518,7 +494,7 @@ mod os {
         let encoded_path = &rest[..quote_end];
         let decoded = percent_decode(encoded_path)?;
         let path = PathBuf::from(decoded.replace('/', "\\"));
-        (path.is_absolute() && path.is_file() && super::super::files::is_image_filename(&path))
+        (path.is_absolute() && path.is_file() && super::super::payload::is_image_filename(&path))
             .then_some(path)
     }
 
@@ -539,101 +515,14 @@ mod os {
         }
         String::from_utf8(out).ok()
     }
-
-    fn alloc_global(bytes: &[u8]) -> Result<*mut core::ffi::c_void> {
-        let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };
-        ensure!(!handle.is_null(), "GlobalAlloc failed");
-        let ptr = unsafe { GlobalLock(handle) } as *mut u8;
-        if ptr.is_null() {
-            unsafe {
-                let _ = GlobalFree(handle);
-            }
-            anyhow::bail!("GlobalLock failed");
-        }
-        unsafe {
-            copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
-            let _ = GlobalUnlock(handle);
-        }
-        Ok(handle)
-    }
-
-    fn build_dibv5(decoded: &DecodedImage) -> Vec<u8> {
-        let header_size = size_of::<BITMAPV5HEADER>();
-        let mut out = vec![0u8; header_size + decoded.rgba.len()];
-        let mut header: BITMAPV5HEADER = unsafe { std::mem::zeroed() };
-        header.bV5Size = header_size as u32;
-        header.bV5Width = decoded.width as i32;
-        header.bV5Height = decoded.height as i32; // bottom-up DIB for maximum Win32 compatibility
-        header.bV5Planes = 1;
-        header.bV5BitCount = 32;
-        header.bV5Compression = BI_RGB;
-        header.bV5SizeImage = decoded.rgba.len() as u32;
-        header.bV5RedMask = 0x00FF_0000;
-        header.bV5GreenMask = 0x0000_FF00;
-        header.bV5BlueMask = 0x0000_00FF;
-        header.bV5AlphaMask = 0xFF00_0000;
-        header.bV5CSType = 0x7352_4742; // LCS_sRGB
-
-        unsafe {
-            copy_nonoverlapping(
-                (&header as *const BITMAPV5HEADER).cast::<u8>(),
-                out.as_mut_ptr(),
-                header_size,
-            );
-        }
-        let width = decoded.width as usize;
-        let height = decoded.height as usize;
-        let pixels = &mut out[header_size..];
-        for y in 0..height {
-            let src_row = &decoded.rgba[(height - 1 - y) * width * 4..(height - y) * width * 4];
-            let dst_row = &mut pixels[y * width * 4..(y + 1) * width * 4];
-            for (src, dst) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
-                dst[0] = src[2]; // B
-                dst[1] = src[1]; // G
-                dst[2] = src[0]; // R
-                dst[3] = src[3]; // A
-            }
-        }
-        out
-    }
-
-    pub(super) fn write_png(png_bytes: &[u8], decoded: &DecodedImage) -> Result<()> {
-        let dibv5 = build_dibv5(decoded);
-        let _guard = ClipboardGuard::open()?;
-        ensure!(unsafe { EmptyClipboard() } != 0, "EmptyClipboard failed");
-
-        if let Some(png_fmt) = register_format("PNG") {
-            let h_png = alloc_global(png_bytes)?;
-            if unsafe { SetClipboardData(png_fmt, h_png) }.is_null() {
-                unsafe {
-                    let _ = GlobalFree(h_png);
-                }
-                anyhow::bail!("SetClipboardData(PNG) failed");
-            }
-        }
-
-        let h_dib = alloc_global(&dibv5)?;
-        if unsafe { SetClipboardData(CF_DIBV5 as u32, h_dib) }.is_null() {
-            unsafe {
-                let _ = GlobalFree(h_dib);
-            }
-            anyhow::bail!("SetClipboardData(CF_DIBV5) failed");
-        }
-        Ok(())
-    }
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod os {
-    use super::DecodedImage;
     use anyhow::Result;
 
     pub(super) fn read_png() -> Result<Option<Vec<u8>>> {
         Ok(None)
-    }
-
-    pub(super) fn write_png(_png_bytes: &[u8], _decoded: &DecodedImage) -> Result<()> {
-        anyhow::bail!("image clipboard unsupported on this platform")
     }
 }
 

@@ -69,7 +69,7 @@ After pairing, both computers are visible at a glance.
 <img src="assets/readme/en/sharing.webp" width="100%" alt="Device sharing settings: keyboard and mouse sharing, reverse mouse wheel on macOS and clipboard sharing enabled, with file transfer guidance and diagnostics off">
 
 - **Keyboard and mouse:** Keep using the same keyboard and mouse after switching computers.
-- **Clipboard:** Copy text, web/chat images, or files on one computer and press **⌘V** or **Ctrl+V** on the other to paste into chat boxes, documents, or folders. Large files transfer on demand when pasted, with progress shown on the receiving computer.
+- **Clipboard:** Copy or cut text, web or screenshot images, local files, or folders on one computer and paste on the other via Right-Click → Paste or **⌘V** / **Ctrl+V**. Web and screenshot images paste into both chat boxes and folders; images, files, and folders transfer on demand only when pasted, and cut sources are deleted after the peer completes pasting. When macOS shares clipboard contents and receives peer confirmation, the menu bar icon plays a brief green-checkmark animation.
 - Toggle either feature under **Settings → Device sharing**. Changes sync to the paired computer.
 - **Mac mouse wheel:** Reversal is on by default and can be changed under **Settings → Device sharing** when keyboard and mouse sharing is enabled. It reverses mouse wheel direction in both directions between Mac and Windows while leaving trackpad scrolling unaffected.
 - **Mac key mapping for Windows:** Key mapping is on by default on macOS and can be changed under **Settings → Device sharing** when keyboard and mouse sharing is enabled. When a Mac sends input to a Windows computer, it maps `Command (⌘)` → `Ctrl`, `Control (⌃)` → `Win`, and `Option (⌥)` → `Alt` by default, with customizable targets in the mapping table for each modifier and `Delete (⌫)` (`Backspace` / `Delete`). Local typing on the Mac is unchanged.
@@ -82,7 +82,7 @@ Opening the ScreenSwitch window automatically checks for updates and shows a red
 
 ## Permissions
 
-Open **Permissions & Security** in the sidebar and follow the prompts. On macOS, the guide prompts for ScreenSwitch Accessibility before bundled Deskflow Accessibility, and also checks **Wake for network access** in Battery/Energy settings when Wake-on-LAN is enabled; the guide closes automatically once permissions take effect and returns to the permissions page if the system asks you to reopen the app.
+Open **Permissions & Security** in the sidebar and follow the prompts. On macOS, the guide prompts for ScreenSwitch Accessibility, bundled Deskflow Accessibility, and ScreenSwitch **Input Monitoring**, and also checks **Wake for network access** in Battery/Energy settings when Wake-on-LAN is enabled; the guide closes automatically once permissions take effect and returns to the permissions page if the system asks you to reopen the app.
 
 If the macOS firewall is on, open **Permissions & Security** to allow incoming connections for ScreenSwitch and bundled Deskflow. No firewall authorization is needed when it is off. If macOS is set to block all incoming connections, check that setting first.
 

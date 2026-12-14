@@ -185,7 +185,7 @@ const zhCN: Record<string, string> = {
   sharingClipboard: "剪切板共享",
   sharingLoading: "正在读取共享设置…",
   sharingClipboardHint:
-    "支持跨设备复制粘贴文字、网页/聊天框图片与本地文件。图片复制后可直接粘贴到对端聊天框或文档；大文件在按 ⌘V / Ctrl+V 时自动拉取并粘贴到当前窗口或文件夹。",
+    "支持跨设备复制/剪切文字、网页与截图图片、文件及文件夹；图片可直接粘贴到对端聊天框或文件夹，文件、文件夹与图片均在点击右键「粘贴」或按 ⌘V / Ctrl+V 时按需传输，剪切内容在对端完成粘贴后自动删除源文件。",
   permissionTitle: "权限与安全",
   permissionSubtitle: "查看和管理本机所需的系统权限。",
   permissionView: "查看权限",
@@ -217,10 +217,10 @@ const zhCN: Record<string, string> = {
   permissionDeskflowAccessibilityPurpose: "允许内置 Deskflow 转发键鼠。",
   permissionClipboardAccessibility: "ScreenSwitch 辅助功能",
   permissionClipboardAccessibilityPurpose:
-    "让 ScreenSwitch 在接收跨设备文件后，将粘贴操作自动回放到当前应用窗口或 Finder。",
+    "让 ScreenSwitch 在微信、浏览器等非 Finder 应用粘贴时识别快捷键或粘贴菜单并按需传输文件，避免发送端未传输完成导致 0B。",
   permissionInputMonitoring: "ScreenSwitch 输入监控",
   permissionInputMonitoringPurpose:
-    "让 ScreenSwitch 识别本机键鼠活动以同步唤醒后的画面，也能识别粘贴快捷键以按需接收文件。",
+    "让 ScreenSwitch 在启动或唤醒后识别本机键鼠活动，自动将显示器切回本机。",
   permissionWakeForNetworkAccess: "唤醒以供网络访问",
   permissionWakeForNetworkAccessPurpose:
     "允许本机在睡眠时响应局域网远程唤醒。请在系统设置（电池或能源 → 选项）中开启「唤醒以供网络访问」（Mac 笔记本可选择「仅使用电源适配器」或「始终」）。",
@@ -255,10 +255,9 @@ const zhCN: Record<string, string> = {
   clipboardPastePreparing: "正在准备接收文件…",
   clipboardPasteReceiving: "正在接收文件…",
   clipboardPasteFinalizing: "文件已接收，正在准备粘贴…",
-  clipboardPasteCompleted: "文件接收完成。",
+  clipboardPasteCompleted: "接收完成。",
   clipboardPasteFailed:
     "无法粘贴文件。请确认对端在线、文件未更改、两端已更新，然后重新复制并粘贴。",
-  clipboardPasteReady: "文件已就绪。请回到原来的文件夹或桌面，再按一次粘贴。",
   sharingDiagnostics: "诊断模式",
   sharingHint:
     "配对后，在任一端修改键鼠或剪切板开关都会同步到另一端；如果对方离线，会在重新连接后同步。",
@@ -506,7 +505,7 @@ const enUS: Record<string, string> = {
   sharingClipboard: "Clipboard sharing",
   sharingLoading: "Loading sharing settings…",
   sharingClipboardHint:
-    "Copy and paste text, web/chat images, and local files across devices. Images paste directly into chat boxes or documents; large files transfer on demand when you press ⌘V / Ctrl+V in any app or folder.",
+    "Copy or cut text, web or screenshot images, files, and folders across devices. Images paste into both chat boxes and folders; images, files, and folders transfer on demand on Right-Click → Paste or ⌘V / Ctrl+V, and cut sources are deleted after the peer completes pasting.",
   permissionTitle: "Permissions & Security",
   permissionSubtitle: "Review and manage required system permissions on this computer.",
   permissionView: "View permissions",
@@ -543,10 +542,10 @@ const enUS: Record<string, string> = {
     "Lets the bundled Deskflow forward keyboard and mouse input.",
   permissionClipboardAccessibility: "ScreenSwitch Accessibility",
   permissionClipboardAccessibilityPurpose:
-    "Lets ScreenSwitch replay the paste shortcut to the active app or Finder once remote files are staged.",
+    "Lets ScreenSwitch intercept Paste shortcuts and Paste menu clicks in apps outside Finder to fetch remote files on demand and avoid 0B attachments.",
   permissionInputMonitoring: "ScreenSwitch Input Monitoring",
   permissionInputMonitoringPurpose:
-    "Lets ScreenSwitch detect local keyboard and mouse activity for wake sync and recognize the paste shortcut for on-demand file transfers.",
+    "Lets ScreenSwitch detect local keyboard and mouse activity after startup or wake so the display switches back automatically.",
   permissionWakeForNetworkAccess: "Wake for network access",
   permissionWakeForNetworkAccessPurpose:
     "Lets this Mac wake from sleep when switched to over the LAN. In System Settings (Battery or Energy → Options), turn on “Wake for network access” (on Mac notebooks, select “Only on Power Adapter” or “Always”).",
@@ -584,11 +583,9 @@ const enUS: Record<string, string> = {
   clipboardPastePreparing: "Preparing to receive files…",
   clipboardPasteReceiving: "Receiving files…",
   clipboardPasteFinalizing: "Files received. Preparing to paste…",
-  clipboardPasteCompleted: "Files received.",
+  clipboardPasteCompleted: "Transfer completed.",
   clipboardPasteFailed:
     "Could not paste the files. Check that the peer is online, the files are unchanged and both apps are up to date, then copy and paste again.",
-  clipboardPasteReady:
-    "Files are ready. Return to the original folder or desktop and press Paste again.",
   sharingDiagnostics: "Diagnostics",
   sharingHint:
     "Keyboard/mouse and clipboard settings sync across paired devices, including when an offline device reconnects.",

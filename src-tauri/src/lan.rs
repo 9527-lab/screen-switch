@@ -17,20 +17,23 @@ pub use pairing::{Issue, Pending};
 use pairing::{Message, Room, Step};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
-    sync::Mutex,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 use tauri::{AppHandle, Manager};
 use tokio::{net::UdpSocket, sync::OnceCell, time::Instant};
 use uuid::Uuid;
 
-const SERVICE: &str = "screenswitch-lan-v2";
+const SERVICE: &str = "screenswitch-lan-v3";
 pub(crate) const PORT: u16 = 48219;
 const BROADCAST: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::BROADCAST, PORT);
 const MAX_PACKET: usize = 4096;
-const FRESH_MS: u64 = 15_000;
+const TOKEN_TTL: Duration = Duration::from_secs(15);
+const TOKEN_ROTATE: Duration = Duration::from_secs(4);
+const PEER_TOKEN_TTL: Duration = Duration::from_secs(10);
+const GUARD_TTL: Duration = Duration::from_secs(20);
 const READY_TIMEOUT: Duration = Duration::from_millis(280);
 const WAKE_TIMEOUT: Duration = Duration::from_millis(2400);
 const READY_WITH_FIREWALL_TIMEOUT: Duration = Duration::from_millis(1100);
@@ -196,6 +199,7 @@ pub enum InputAlert {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Phase {
+    Challenge,
     Probe,
     SyncProbe,
     Ready,
@@ -213,12 +217,27 @@ pub enum Phase {
     Release,
 }
 
+impl Phase {
+    fn is_reply(self) -> bool {
+        matches!(
+            self,
+            Self::Challenge | Self::Ready | Self::Busy | Self::WakeReady | Self::WakeFailed
+        )
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Notice {
     from: Uuid,
     to: Uuid,
     pub transition: Uuid,
-    sent_ms: u64,
+    nonce: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_to: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issued_token: Option<Uuid>,
     pub phase: Phase,
     pub side: Side,
     pub port: Option<Port>,
@@ -240,25 +259,39 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
 impl Notice {
     fn signed_bytes(&self) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&(SERVICE, self))?)
     }
 
-    fn verify(&self, local: Uuid, binding: &PeerBinding, signature: &str, now: u64) -> Result<()> {
+    fn verify(&self, local: Uuid, binding: &PeerBinding, signature: &str) -> Result<()> {
         ensure!(
             self.to == local && self.from == binding.peer.id && self.from != self.to,
             "unbound peer"
         );
-        ensure!(self.sent_ms.abs_diff(now) <= FRESH_MS, "expired notice");
         ensure!(!self.transition.is_nil(), "invalid transition");
+        ensure!(!self.nonce.is_nil(), "invalid nonce");
+        ensure!(
+            self.token.map_or(true, |id| !id.is_nil()),
+            "invalid request token"
+        );
+        ensure!(
+            self.issued_token.map_or(true, |id| !id.is_nil()),
+            "invalid issued token"
+        );
+        if self.phase.is_reply() {
+            ensure!(self.token.is_none(), "reply must not carry request token");
+            ensure!(
+                self.reply_to.is_some_and(|id| !id.is_nil()),
+                "missing reply nonce"
+            );
+            if self.phase == Phase::Challenge {
+                ensure!(self.issued_token.is_some(), "missing challenge token");
+            }
+        } else {
+            ensure!(self.reply_to.is_none(), "unexpected reply nonce");
+            ensure!(self.issued_token.is_none(), "unexpected issued token");
+        }
         ensure!(
             self.port.as_ref().map_or(true, Port::valid_label),
             "invalid input label"
@@ -278,42 +311,136 @@ impl Notice {
     }
 }
 
+type PairKey = (Uuid, Option<Uuid>);
+
+fn pair_key(binding: &PeerBinding) -> PairKey {
+    (binding.peer.id, binding.pairing_id)
+}
+
+#[derive(Default)]
+struct TokenRing {
+    pair: Option<PairKey>,
+    issued: VecDeque<(Uuid, Instant)>,
+    peer: Option<(Uuid, Instant)>,
+}
+
+impl TokenRing {
+    fn sync_pair(&mut self, binding: &PeerBinding) {
+        let key = pair_key(binding);
+        if self.pair != Some(key) {
+            self.pair = Some(key);
+            self.issued.clear();
+            self.peer = None;
+        }
+    }
+
+    fn prune(&mut self, now: Instant) {
+        self.issued
+            .retain(|&(_, at)| now.duration_since(at) <= TOKEN_TTL);
+        if self
+            .peer
+            .is_some_and(|(_, at)| now.duration_since(at) > PEER_TOKEN_TTL)
+        {
+            self.peer = None;
+        }
+    }
+
+    fn issue(&mut self, binding: &PeerBinding, now: Instant) -> Uuid {
+        self.sync_pair(binding);
+        self.prune(now);
+        if let Some(&(token, issued_at)) = self.issued.back() {
+            if now.duration_since(issued_at) < TOKEN_ROTATE {
+                return token;
+            }
+        }
+        while self.issued.len() >= 8 {
+            self.issued.pop_front();
+        }
+        let token = Uuid::new_v4();
+        self.issued.push_back((token, now));
+        token
+    }
+
+    fn accept(&mut self, binding: &PeerBinding, token: Option<Uuid>, now: Instant) -> bool {
+        let Some(token) = token else {
+            return false;
+        };
+        self.sync_pair(binding);
+        self.prune(now);
+        self.issued.iter().any(|&(valid, _)| valid == token)
+    }
+
+    fn record_peer(&mut self, binding: &PeerBinding, token: Uuid, now: Instant) {
+        self.sync_pair(binding);
+        self.prune(now);
+        self.peer = Some((token, now));
+    }
+
+    fn peer(&mut self, binding: &PeerBinding, now: Instant) -> Option<Uuid> {
+        self.sync_pair(binding);
+        self.prune(now);
+        self.peer.map(|(token, _)| token)
+    }
+
+    fn clear(&mut self) {
+        self.pair = None;
+        self.issued.clear();
+        self.peer = None;
+    }
+}
+
 #[derive(Default)]
 struct ReplayGuard {
     sender: Option<Uuid>,
-    latest_ms: u64,
-    phases: BTreeMap<Uuid, (u64, Phase)>,
+    nonces: VecDeque<(Uuid, Instant)>,
+    phases: BTreeMap<Uuid, (Instant, Phase)>,
 }
 
 impl ReplayGuard {
-    fn accept(&mut self, notice: &Notice, now: u64) -> bool {
+    fn accept(&mut self, notice: &Notice, now: Instant) -> bool {
         if self.sender != Some(notice.from) {
             self.sender = Some(notice.from);
-            self.latest_ms = 0;
+            self.nonces.clear();
             self.phases.clear();
         }
+        while self
+            .nonces
+            .front()
+            .is_some_and(|&(_, at)| now.duration_since(at) > GUARD_TTL)
+        {
+            self.nonces.pop_front();
+        }
         self.phases
-            .retain(|_, (time, _)| time.abs_diff(now) <= FRESH_MS);
-        if (notice.sent_ms < self.latest_ms && self.latest_ms.abs_diff(now) <= FRESH_MS)
-            || self
+            .retain(|_, (at, _)| now.duration_since(*at) <= GUARD_TTL);
+        if self.nonces.iter().any(|&(seen, _)| seen == notice.nonce) || self.nonces.len() >= 512 {
+            return false;
+        }
+        if !matches!(notice.phase, Phase::InputStatus | Phase::Release) {
+            if self
                 .phases
                 .get(&notice.transition)
                 .is_some_and(|(_, phase)| {
                     matches!(phase, Phase::Cancel | Phase::Applied | Phase::Synced)
                         || notice.phase <= *phase
                 })
-            || (self.phases.len() >= 128 && !self.phases.contains_key(&notice.transition))
-        {
-            return false;
+                || (self.phases.len() >= 256 && !self.phases.contains_key(&notice.transition))
+            {
+                return false;
+            }
+            self.phases.insert(notice.transition, (now, notice.phase));
         }
-        self.latest_ms = notice.sent_ms;
-        self.phases
-            .insert(notice.transition, (notice.sent_ms, notice.phase));
+        self.nonces.push_back((notice.nonce, now));
         true
+    }
+
+    fn clear(&mut self) {
+        self.sender = None;
+        self.nonces.clear();
+        self.phases.clear();
     }
 }
 
-type WakeReplies = BTreeMap<(Uuid, Uuid), (u64, Phase)>;
+type WakeReplies = BTreeMap<(Uuid, Uuid), (Instant, Phase)>;
 
 struct ExpectedReply<'a> {
     transition: Uuid,
@@ -323,13 +450,14 @@ struct ExpectedReply<'a> {
 }
 
 pub struct Lan {
-    identity: DeviceIdentity,
+    identity: Arc<DeviceIdentity>,
     device: LanDevice,
-    listener: OnceCell<std::sync::Arc<UdpSocket>>,
+    listener: OnceCell<Arc<UdpSocket>>,
     input_listener: OnceCell<()>,
     discovery: Mutex<Discovery>,
     presence: Mutex<Presence>,
     room: Mutex<Room>,
+    tokens: Arc<Mutex<TokenRing>>,
     replay: Mutex<ReplayGuard>,
     wake_replies: tokio::sync::Mutex<WakeReplies>,
 }
@@ -378,13 +506,14 @@ impl Lan {
             public_key: identity.public_key_hex(),
         };
         Ok(Self {
-            identity,
+            identity: Arc::new(identity),
             device,
             listener: OnceCell::new(),
             input_listener: OnceCell::new(),
             discovery: Mutex::default(),
             presence: Mutex::default(),
             room: Mutex::default(),
+            tokens: Arc::default(),
             replay: Mutex::default(),
             wake_replies: Default::default(),
         })
@@ -517,6 +646,7 @@ impl Lan {
         message.revisions = revisions;
         message.input = Some(PeerInput { port });
         message.wake = Some(wake);
+        message.notice_token = Some(self.issue_token(binding, Instant::now()));
         self.sign_link(message)
     }
 
@@ -603,6 +733,11 @@ impl Lan {
     }
 
     pub async fn cancel(&self, id: Option<Uuid>) {
+        if id.is_none() {
+            self.tokens.lock().unwrap().clear();
+            self.replay.lock().unwrap().clear();
+            self.wake_replies.lock().await.clear();
+        }
         let cancelled = self.room.lock().unwrap().cancel(id, Instant::now());
         if let (Some((session, peer, address)), Some(socket)) = (cancelled, self.listener.get()) {
             let message = Message::new(
@@ -643,23 +778,61 @@ impl Lan {
         true
     }
 
-    fn signed_notice(
+    fn issue_token(&self, binding: &PeerBinding, now: Instant) -> Uuid {
+        self.tokens.lock().unwrap().issue(binding, now)
+    }
+
+    fn accept_token(&self, binding: &PeerBinding, token: Option<Uuid>, now: Instant) -> bool {
+        self.tokens.lock().unwrap().accept(binding, token, now)
+    }
+
+    fn record_peer_token(&self, binding: &PeerBinding, token: Uuid, now: Instant) {
+        self.tokens.lock().unwrap().record_peer(binding, token, now);
+    }
+
+    fn peer_token(&self, binding: &PeerBinding, now: Instant) -> Option<Uuid> {
+        self.tokens.lock().unwrap().peer(binding, now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_request_notice(
         &self,
         binding: &PeerBinding,
         transition: Uuid,
         phase: Phase,
         side: Side,
         port: Option<Port>,
-    ) -> Result<Vec<u8>> {
-        self.signed_notice_with_input(binding, transition, phase, side, port, false, None)
+        share_input: bool,
+        input_alert: Option<InputAlert>,
+        wake: Option<crate::wake_manager::PeerWakeState>,
+    ) -> Notice {
+        Notice {
+            from: self.device.id,
+            to: binding.peer.id,
+            transition,
+            nonce: Uuid::new_v4(),
+            token: self.peer_token(binding, Instant::now()),
+            reply_to: None,
+            issued_token: None,
+            phase,
+            side,
+            port,
+            share_input,
+            deskflow_firewall: None,
+            input_alert,
+            display_asleep: false,
+            wake,
+        }
     }
 
-    fn signed_notice_with_input(
+    #[allow(clippy::too_many_arguments)]
+    fn signed_reply_notice(
         &self,
         binding: &PeerBinding,
         transition: Uuid,
         phase: Phase,
         side: Side,
+        request_nonce: Uuid,
         port: Option<Port>,
         share_input: bool,
         deskflow_firewall: Option<crate::permissions::DeskflowFirewallIssue>,
@@ -668,7 +841,10 @@ impl Lan {
             from: self.device.id,
             to: binding.peer.id,
             transition,
-            sent_ms: now_ms(),
+            nonce: Uuid::new_v4(),
+            token: None,
+            reply_to: Some(request_nonce),
+            issued_token: Some(self.issue_token(binding, Instant::now())),
             phase,
             side,
             port,
@@ -679,8 +855,7 @@ impl Lan {
                 && (crate::system_wake::display_asleep() || crate::system_wake::system_asleep()),
             wake: None,
         };
-        let signature = self.identity.sign_hex(&notice.signed_bytes()?);
-        Ok(packet_bytes(Packet::Notice { notice, signature })?)
+        sign_notice_packet(&self.identity, notice)
     }
 
     pub async fn ready_peer(
@@ -710,14 +885,21 @@ impl Lan {
     ) -> Option<(SocketAddr, bool)> {
         let socket = broadcast_socket().await.ok()?;
         let destinations = self.notice_destinations(binding).await;
-        let probe = self
-            .signed_notice(binding, transition, Phase::SyncProbe, Side::Local, None)
-            .ok()?;
+        let probe = self.build_request_notice(
+            binding,
+            transition,
+            Phase::SyncProbe,
+            Side::Local,
+            None,
+            false,
+            None,
+            None,
+        );
         self.exchange_notice(
             &socket,
             &destinations,
             binding,
-            &probe,
+            probe,
             ExpectedReply {
                 transition,
                 side: Side::Local,
@@ -765,17 +947,16 @@ impl Lan {
         side: Side,
         share_input: bool,
     ) -> Option<(SocketAddr, Notice)> {
-        let probe = self
-            .signed_notice_with_input(
-                binding,
-                transition,
-                Phase::Probe,
-                side,
-                None,
-                share_input,
-                None,
-            )
-            .ok()?;
+        let probe = self.build_request_notice(
+            binding,
+            transition,
+            Phase::Probe,
+            side,
+            None,
+            share_input,
+            None,
+            None,
+        );
         let timeout = if share_input && side == Side::Local {
             READY_WITH_FIREWALL_TIMEOUT
         } else {
@@ -785,7 +966,7 @@ impl Lan {
             socket,
             destinations,
             binding,
-            &probe,
+            probe,
             ExpectedReply {
                 transition,
                 side,
@@ -804,14 +985,21 @@ impl Lan {
         port: Port,
     ) -> Option<bool> {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
-        let request = self
-            .signed_notice(binding, transition, Phase::Wake, Side::Peer, Some(port))
-            .ok()?;
+        let request = self.build_request_notice(
+            binding,
+            transition,
+            Phase::Wake,
+            Side::Peer,
+            Some(port),
+            false,
+            None,
+            None,
+        );
         self.exchange_notice(
             &socket,
             &[address],
             binding,
-            &request,
+            request,
             ExpectedReply {
                 transition,
                 side: Side::Peer,
@@ -828,36 +1016,74 @@ impl Lan {
         socket: &UdpSocket,
         destinations: &[SocketAddr],
         binding: &PeerBinding,
-        request: &[u8],
+        mut draft: Notice,
         expected: ExpectedReply<'_>,
     ) -> Option<(SocketAddr, Notice)> {
-        if !send_probe(socket, request, destinations).await {
+        draft.nonce = Uuid::new_v4();
+        draft.token = self.peer_token(binding, Instant::now());
+        let mut active_nonce = draft.nonce;
+        let mut request = sign_notice_packet(&self.identity, draft.clone()).ok()?;
+        let mut targets = destinations.to_vec();
+        if !send_probe(socket, &request, &targets).await {
             return None;
         }
-        let start = Instant::now();
-        let deadline = start + expected.timeout;
+        let mut challenged = false;
+        let mut start = Instant::now();
+        let mut deadline = start + expected.timeout;
         let mut retry = Some(start + Duration::from_millis(90));
         let mut bytes = [0; MAX_PACKET + 1];
         loop {
-            match tokio::time::timeout_at(retry.unwrap_or(deadline), socket.recv_from(&mut bytes))
-                .await
-            {
+            let next_wait = retry.map_or(deadline, |at| at.min(deadline));
+            match tokio::time::timeout_at(next_wait, socket.recv_from(&mut bytes)).await {
                 Ok(Ok((size, address))) => {
                     if let Some(Packet::Notice { notice, signature }) = read_packet(&bytes[..size])
                     {
-                        if expected.phases.contains(&notice.phase)
+                        if (expected.phases.contains(&notice.phase)
+                            || (!challenged && notice.phase == Phase::Challenge))
                             && notice.transition == expected.transition
                             && notice.side == expected.side
-                            && notice
-                                .verify(self.device.id, binding, &signature, now_ms())
-                                .is_ok()
+                            && notice.reply_to == Some(active_nonce)
+                            && notice.verify(self.device.id, binding, &signature).is_ok()
                         {
+                            if let Some(token) = notice.issued_token {
+                                self.record_peer_token(binding, token, Instant::now());
+                            }
+                            if notice.phase == Phase::Challenge {
+                                challenged = true;
+                                draft.token = notice.issued_token;
+                                draft.nonce = Uuid::new_v4();
+                                active_nonce = draft.nonce;
+                                request = sign_notice_packet(&self.identity, draft.clone()).ok()?;
+                                targets = vec![address];
+                                if !send_probe(socket, &request, &targets).await {
+                                    return None;
+                                }
+                                start = Instant::now();
+                                deadline = start + expected.timeout;
+                                retry = Some(start + Duration::from_millis(90));
+                                continue;
+                            }
                             return Some((address, notice));
                         }
                     }
                 }
-                Err(_) if retry.take().is_some() => {
-                    if !send_probe(socket, request, destinations).await {
+                Ok(Err(_)) => {
+                    tokio::time::sleep_until(next_wait).await;
+                    if let Some(at) = retry {
+                        if Instant::now() >= at && at < deadline {
+                            retry = None;
+                            if !send_probe(socket, &request, &targets).await {
+                                return None;
+                            }
+                            continue;
+                        }
+                    }
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                }
+                Err(_) if retry.take().is_some_and(|at| at < deadline) => {
+                    if !send_probe(socket, &request, &targets).await {
                         return None;
                     }
                 }
@@ -871,14 +1097,11 @@ impl Lan {
     async fn wake_reply(
         &self,
         notice: &Notice,
+        now: Instant,
         prepare: impl std::future::Future<Output = bool>,
     ) -> Option<Phase> {
         let mut replies = self.wake_replies.lock().await;
-        let now = now_ms();
-        if notice.sent_ms.abs_diff(now) > FRESH_MS {
-            return None;
-        }
-        replies.retain(|_, (sent, _)| sent.abs_diff(now) <= FRESH_MS);
+        replies.retain(|_, (sent, _)| now.duration_since(*sent) <= GUARD_TTL);
         let key = (notice.from, notice.transition);
         if let Some((_, phase)) = replies.get(&key) {
             return Some(*phase);
@@ -891,13 +1114,12 @@ impl Lan {
         } else {
             Phase::WakeFailed
         };
-        replies.insert(key, (notice.sent_ms, phase));
+        replies.insert(key, (now, phase));
         Some(phase)
     }
 
     pub fn accept_ui_notice(&self, notice: &Notice) -> bool {
-        let now = now_ms();
-        notice.sent_ms.abs_diff(now) <= FRESH_MS && self.replay.lock().unwrap().accept(notice, now)
+        self.replay.lock().unwrap().accept(notice, Instant::now())
     }
 
     pub async fn notify(
@@ -923,7 +1145,7 @@ impl Lan {
         port: Option<Port>,
         share_input: bool,
     ) -> bool {
-        let Ok(bytes) = self.signed_notice_with_input(
+        let draft = self.build_request_notice(
             binding,
             transition,
             phase,
@@ -931,7 +1153,9 @@ impl Lan {
             port,
             share_input,
             None,
-        ) else {
+            None,
+        );
+        let Ok(bytes) = sign_notice_packet(&self.identity, draft.clone()) else {
             return false;
         };
         let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await else {
@@ -940,14 +1164,22 @@ impl Lan {
         if socket.send_to(&bytes, destination).await.is_err() {
             return false;
         }
-        // Duplicate the same signed datagram, not the transition. Receivers
-        // reject duplicate and out-of-order notices.
-        tauri::async_runtime::spawn(async move {
-            for _ in 0..2 {
-                tokio::time::sleep(Duration::from_millis(65)).await;
-                let _ = socket.send_to(&bytes, destination).await;
-            }
-        });
+        let identity = Arc::clone(&self.identity);
+        let tokens = Arc::clone(&self.tokens);
+        let local_id = self.device.id;
+        let binding = binding.clone();
+        tauri::async_runtime::spawn(finish_reliable_notice(
+            socket,
+            identity,
+            tokens,
+            local_id,
+            binding,
+            vec![destination],
+            draft,
+            bytes,
+            Duration::from_millis(65),
+            2,
+        ));
         true
     }
 
@@ -965,25 +1197,17 @@ impl Lan {
         destination: SocketAddr,
         alert: InputAlert,
     ) -> bool {
-        let notice = Notice {
-            from: self.device.id,
-            to: binding.peer.id,
-            transition: Uuid::new_v4(),
-            sent_ms: now_ms(),
-            phase: Phase::InputStatus,
-            side: Side::Peer,
-            port: None,
-            share_input: false,
-            deskflow_firewall: None,
-            input_alert: Some(alert),
-            display_asleep: false,
-            wake: None,
-        };
-        let Ok(signed) = notice.signed_bytes() else {
-            return false;
-        };
-        let signature = self.identity.sign_hex(&signed);
-        let Ok(bytes) = packet_bytes(Packet::Notice { notice, signature }) else {
+        let draft = self.build_request_notice(
+            binding,
+            Uuid::new_v4(),
+            Phase::InputStatus,
+            Side::Peer,
+            None,
+            false,
+            Some(alert),
+            None,
+        );
+        let Ok(bytes) = sign_notice_packet(&self.identity, draft.clone()) else {
             return false;
         };
         let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await else {
@@ -992,12 +1216,22 @@ impl Lan {
         if socket.send_to(&bytes, destination).await.is_err() {
             return false;
         }
-        tauri::async_runtime::spawn(async move {
-            for _ in 0..2 {
-                tokio::time::sleep(Duration::from_millis(75)).await;
-                let _ = socket.send_to(&bytes, destination).await;
-            }
-        });
+        let identity = Arc::clone(&self.identity);
+        let tokens = Arc::clone(&self.tokens);
+        let local_id = self.device.id;
+        let binding = binding.clone();
+        tauri::async_runtime::spawn(finish_reliable_notice(
+            socket,
+            identity,
+            tokens,
+            local_id,
+            binding,
+            vec![destination],
+            draft,
+            bytes,
+            Duration::from_millis(75),
+            2,
+        ));
         true
     }
 
@@ -1024,25 +1258,17 @@ impl Lan {
         transition: Uuid,
         wake: Option<crate::wake_manager::PeerWakeState>,
     ) {
-        let notice = Notice {
-            from: self.device.id,
-            to: binding.peer.id,
+        let draft = self.build_request_notice(
+            binding,
             transition,
-            sent_ms: now_ms(),
-            phase: Phase::Release,
-            side: Side::Local,
-            port: None,
-            share_input: false,
-            deskflow_firewall: None,
-            input_alert: None,
-            display_asleep: false,
+            Phase::Release,
+            Side::Local,
+            None,
+            false,
+            None,
             wake,
-        };
-        let Ok(signed) = notice.signed_bytes() else {
-            return;
-        };
-        let signature = self.identity.sign_hex(&signed);
-        let Ok(bytes) = packet_bytes(Packet::Notice { notice, signature }) else {
+        );
+        let Ok(bytes) = sign_notice_packet(&self.identity, draft.clone()) else {
             return;
         };
         let Ok(socket) = broadcast_socket().await else {
@@ -1050,8 +1276,90 @@ impl Lan {
         };
         let destinations = self.notice_destinations(binding).await;
         send_probe(&socket, &bytes, &destinations).await;
-        tokio::time::sleep(Duration::from_millis(65)).await;
-        send_probe(&socket, &bytes, &destinations).await;
+        finish_reliable_notice(
+            socket,
+            Arc::clone(&self.identity),
+            Arc::clone(&self.tokens),
+            self.device.id,
+            binding.clone(),
+            destinations,
+            draft,
+            bytes,
+            Duration::from_millis(65),
+            1,
+        )
+        .await;
+    }
+}
+
+fn sign_notice_packet(identity: &DeviceIdentity, notice: Notice) -> Result<Vec<u8>> {
+    let signature = identity.sign_hex(&notice.signed_bytes()?);
+    Ok(packet_bytes(Packet::Notice { notice, signature })?)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_reliable_notice(
+    socket: UdpSocket,
+    identity: Arc<DeviceIdentity>,
+    tokens: Arc<Mutex<TokenRing>>,
+    local_id: Uuid,
+    binding: PeerBinding,
+    mut targets: Vec<SocketAddr>,
+    mut draft: Notice,
+    mut bytes: Vec<u8>,
+    interval: Duration,
+    mut remaining: u8,
+) {
+    let mut challenged = false;
+    let mut buf = [0; MAX_PACKET + 1];
+    while remaining > 0 {
+        let deadline = Instant::now() + interval;
+        loop {
+            match tokio::time::timeout_at(deadline, socket.recv_from(&mut buf)).await {
+                Ok(Ok((size, from))) => {
+                    let Some(Packet::Notice { notice, signature }) = read_packet(&buf[..size])
+                    else {
+                        continue;
+                    };
+                    if !challenged
+                        && notice.phase == Phase::Challenge
+                        && notice.transition == draft.transition
+                        && notice.side == draft.side
+                        && notice.reply_to == Some(draft.nonce)
+                        && notice.verify(local_id, &binding, &signature).is_ok()
+                    {
+                        if let Some(token) = notice.issued_token {
+                            tokens
+                                .lock()
+                                .unwrap()
+                                .record_peer(&binding, token, Instant::now());
+                        }
+                        challenged = true;
+                        draft.nonce = Uuid::new_v4();
+                        draft.token = notice.issued_token;
+                        let Ok(upgraded) = sign_notice_packet(&identity, draft.clone()) else {
+                            return;
+                        };
+                        bytes = upgraded;
+                        targets = vec![from];
+                        let _ = send_probe(&socket, &bytes, &targets).await;
+                        remaining = 1;
+                        break;
+                    }
+                }
+                Ok(Err(_)) => {
+                    tokio::time::sleep_until(deadline).await;
+                    let _ = send_probe(&socket, &bytes, &targets).await;
+                    remaining -= 1;
+                    break;
+                }
+                Err(_) => {
+                    let _ = send_probe(&socket, &bytes, &targets).await;
+                    remaining -= 1;
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -1394,6 +1702,7 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                             continue;
                         };
                         let incoming_wake = message.wake;
+                        let notice_token = message.notice_token;
                         let changed = {
                             let mut store = state.store.lock().await;
                             if !store
@@ -1404,16 +1713,20 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                             {
                                 continue;
                             }
+                            let now = Instant::now();
                             let Some(changed) = lan.presence.lock().unwrap().pong(
                                 &binding,
                                 message.nonce,
                                 address,
-                                Instant::now(),
+                                now,
                                 message.settings,
                                 input.clone(),
                             ) else {
                                 continue;
                             };
+                            if let Some(token) = notice_token {
+                                lan.record_peer_token(&binding, token, now);
+                            }
                             if let Err(error) = store.cache_verified_peer_input(&binding, input) {
                                 tracing::warn!(target: "screenswitch", event = "lan_peer_input_cache_save_failed", %error);
                             }
@@ -1472,6 +1785,9 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 }
             }
             Packet::Notice { notice, signature } => {
+                if notice.to != lan.device.id {
+                    continue;
+                }
                 let (binding, port, share_input) = {
                     let store = state.store.lock().await;
                     (
@@ -1483,10 +1799,26 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                 let Some(binding) = binding else {
                     continue;
                 };
-                if notice
-                    .verify(lan.device.id, &binding, &signature, now_ms())
-                    .is_err()
-                {
+                if let Err(error) = notice.verify(lan.device.id, &binding, &signature) {
+                    tracing::warn!(target: "screenswitch", event = "lan_notice_rejected", phase = ?notice.phase, reason = %error);
+                    continue;
+                }
+                if notice.phase.is_reply() {
+                    continue;
+                }
+                if !lan.accept_token(&binding, notice.token, Instant::now()) {
+                    if let Ok(challenge) = lan.signed_reply_notice(
+                        &binding,
+                        notice.transition,
+                        Phase::Challenge,
+                        notice.side,
+                        notice.nonce,
+                        None,
+                        false,
+                        None,
+                    ) {
+                        let _ = socket.send_to(&challenge, address).await;
+                    }
                     continue;
                 }
                 match notice.phase {
@@ -1502,11 +1834,14 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         if port.is_some()
                             && !accept_claim(&state, &binding, &notice, SwitchKind::Manual)
                         {
-                            if let Ok(reply) = lan.signed_notice(
+                            if let Ok(reply) = lan.signed_reply_notice(
                                 &binding,
                                 notice.transition,
                                 Phase::Busy,
                                 notice.side,
+                                notice.nonce,
+                                None,
+                                false,
                                 None,
                             ) {
                                 let _ = socket.send_to(&reply, address).await;
@@ -1529,11 +1864,12 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         };
                         #[cfg(not(windows))]
                         let deskflow_firewall = None;
-                        if let Ok(ready) = lan.signed_notice_with_input(
+                        if let Ok(ready) = lan.signed_reply_notice(
                             &binding,
                             notice.transition,
                             Phase::Ready,
                             notice.side,
+                            notice.nonce,
                             port,
                             share_input,
                             deskflow_firewall,
@@ -1554,9 +1890,16 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         } else {
                             Phase::Busy
                         };
-                        if let Ok(reply) =
-                            lan.signed_notice(&binding, notice.transition, phase, Side::Local, None)
-                        {
+                        if let Ok(reply) = lan.signed_reply_notice(
+                            &binding,
+                            notice.transition,
+                            phase,
+                            Side::Local,
+                            notice.nonce,
+                            None,
+                            false,
+                            None,
+                        ) {
                             let _ = socket.send_to(&reply, address).await;
                         }
                     }
@@ -1587,12 +1930,17 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                                     }
                                 }
                             };
-                            if let Some(phase) = state.lan.wake_reply(&notice, prepare).await {
-                                if let Ok(reply) = state.lan.signed_notice(
+                            if let Some(phase) =
+                                state.lan.wake_reply(&notice, Instant::now(), prepare).await
+                            {
+                                if let Ok(reply) = state.lan.signed_reply_notice(
                                     &binding,
                                     notice.transition,
                                     phase,
                                     notice.side,
+                                    notice.nonce,
+                                    None,
+                                    false,
                                     None,
                                 ) {
                                     let _ = socket.send_to(&reply, address).await;
@@ -1604,7 +1952,8 @@ async fn receive(app: AppHandle, socket: std::sync::Arc<UdpSocket>) {
                         });
                     }
                     // Replies go to the requesting socket instead.
-                    Phase::Ready
+                    Phase::Challenge
+                    | Phase::Ready
                     | Phase::Wake
                     | Phase::WakeReady
                     | Phase::WakeFailed
@@ -1873,31 +2222,31 @@ mod tests {
     fn notices_authenticate_the_bound_device_and_advertised_port() {
         let (a, b, a_binding, b_binding) = pair();
         let transition = Uuid::new_v4();
-        let packet = a
-            .signed_notice(&a_binding, transition, Phase::Applied, Side::Local, None)
-            .unwrap();
+        let draft = a.build_request_notice(
+            &a_binding,
+            transition,
+            Phase::Applied,
+            Side::Local,
+            None,
+            false,
+            None,
+            None,
+        );
+        let packet = sign_notice_packet(&a.identity, draft).unwrap();
         let Packet::Notice { notice, signature } = read_packet(&packet).unwrap() else {
             panic!("missing notice")
         };
-        let now = notice.sent_ms;
+        assert!(notice.verify(b.local().id, &b_binding, &signature).is_ok());
         assert!(notice
-            .verify(b.local().id, &b_binding, &signature, now)
-            .is_ok());
-        assert!(notice
-            .verify(Uuid::new_v4(), &b_binding, &signature, now)
-            .is_err());
-        assert!(notice
-            .verify(b.local().id, &b_binding, &signature, now + FRESH_MS + 1)
+            .verify(Uuid::new_v4(), &b_binding, &signature)
             .is_err());
         let mut wrong_key = b_binding.clone();
         wrong_key.peer.public_key = b.local().public_key.clone();
-        assert!(notice
-            .verify(b.local().id, &wrong_key, &signature, now)
-            .is_err());
+        assert!(notice.verify(b.local().id, &wrong_key, &signature).is_err());
         let mut sleep_status_tampered = notice.clone();
         sleep_status_tampered.display_asleep = !notice.display_asleep;
         assert!(sleep_status_tampered
-            .verify(b.local().id, &b_binding, &signature, now)
+            .verify(b.local().id, &b_binding, &signature)
             .is_err());
         let mut tampered = notice;
         tampered.port = Some(Port {
@@ -1906,19 +2255,22 @@ mod tests {
             label: None,
         });
         assert!(tampered
-            .verify(b.local().id, &b_binding, &signature, now)
+            .verify(b.local().id, &b_binding, &signature)
             .is_err());
     }
 
     #[test]
     fn notices_are_deduplicated_and_cannot_reopen_finished_transitions() {
         let (a, b, _, _) = pair();
-        let now = now_ms();
+        let now = Instant::now();
         let preview = Notice {
             from: a.local().id,
             to: b.local().id,
             transition: Uuid::new_v4(),
-            sent_ms: now,
+            nonce: Uuid::new_v4(),
+            token: None,
+            reply_to: None,
+            issued_token: None,
             phase: Phase::Preview,
             share_input: false,
             deskflow_firewall: None,
@@ -1929,24 +2281,34 @@ mod tests {
             port: None,
         };
         let applied = Notice {
+            nonce: Uuid::new_v4(),
             phase: Phase::Applied,
             ..preview.clone()
         };
         let next = Notice {
             transition: Uuid::new_v4(),
+            nonce: Uuid::new_v4(),
             ..preview.clone()
         };
         let applied_next = Notice {
+            nonce: Uuid::new_v4(),
             phase: Phase::Applied,
             ..next.clone()
         };
         let waking = Notice {
+            nonce: Uuid::new_v4(),
             phase: Phase::Waking,
             ..preview.clone()
         };
         let cancel_next = Notice {
+            nonce: Uuid::new_v4(),
             phase: Phase::Cancel,
             ..next.clone()
+        };
+        let release_after_applied = Notice {
+            nonce: Uuid::new_v4(),
+            phase: Phase::Release,
+            ..applied.clone()
         };
         let mut cancelled = ReplayGuard::default();
         assert!(cancelled.accept(&cancel_next, now));
@@ -1957,10 +2319,37 @@ mod tests {
         assert!(!guard.accept(&waking, now));
         assert!(!guard.accept(&preview, now));
         assert!(guard.accept(&applied, now));
-        assert!(guard.accept(&next, now)); // another switch in the same millisecond
+        assert!(guard.accept(&release_after_applied, now));
+        assert!(!guard.accept(&release_after_applied, now));
+        assert!(guard.accept(&next, now)); // another switch in the same instant
         assert!(!guard.accept(&applied, now));
         assert!(guard.accept(&applied_next, now));
         assert!(!guard.accept(&next, now));
+    }
+
+    #[test]
+    fn receiver_tokens_rotate_expire_and_scope_to_active_pairing() {
+        let (_, _, mut a_binding, _) = pair();
+        let mut ring = TokenRing::default();
+        let start = Instant::now();
+        let first = ring.issue(&a_binding, start);
+        assert_eq!(
+            ring.issue(&a_binding, start + Duration::from_secs(1)),
+            first
+        );
+        let second = ring.issue(&a_binding, start + TOKEN_ROTATE);
+        assert_ne!(second, first);
+        assert!(ring.accept(&a_binding, Some(first), start + TOKEN_TTL));
+        assert!(ring.accept(&a_binding, Some(second), start + TOKEN_TTL));
+        assert!(!ring.accept(
+            &a_binding,
+            Some(first),
+            start + TOKEN_TTL + Duration::from_millis(1)
+        ));
+        assert!(!ring.accept(&a_binding, None, start + TOKEN_TTL));
+        assert!(!ring.accept(&a_binding, Some(Uuid::new_v4()), start + TOKEN_TTL));
+        a_binding.pairing_id = Some(Uuid::new_v4());
+        assert!(!ring.accept(&a_binding, Some(second), start + TOKEN_TTL));
     }
 
     #[tokio::test]
@@ -1968,12 +2357,14 @@ mod tests {
         use crate::permissions::DeskflowFirewallIssue as Firewall;
         let (a, b, a_binding, b_binding) = pair();
         let transition = Uuid::new_v4();
+        let req_nonce = Uuid::new_v4();
         let packet = b
-            .signed_notice_with_input(
+            .signed_reply_notice(
                 &b_binding,
                 transition,
                 Phase::Ready,
                 Side::Local,
+                req_nonce,
                 None,
                 true,
                 Some(Firewall::AuthorizationRequired),
@@ -1986,17 +2377,15 @@ mod tests {
         else {
             panic!("missing readiness response");
         };
+        assert_eq!(notice.reply_to, Some(req_nonce));
+        assert!(notice.issued_token.is_some());
         assert_eq!(
             notice.deskflow_firewall,
             Some(Firewall::AuthorizationRequired)
         );
-        notice
-            .verify(a.local().id, &a_binding, &signature, now_ms())
-            .unwrap();
+        notice.verify(a.local().id, &a_binding, &signature).unwrap();
         notice.deskflow_firewall = None;
-        assert!(notice
-            .verify(a.local().id, &a_binding, &signature, now_ms())
-            .is_err());
+        assert!(notice.verify(a.local().id, &a_binding, &signature).is_err());
     }
 
     #[tokio::test]
@@ -2016,9 +2405,7 @@ mod tests {
             let Some(Packet::Notice { notice, signature }) = read_packet(&bytes[..size]) else {
                 panic!("missing wake request");
             };
-            notice
-                .verify(b.local().id, &b_binding, &signature, now_ms())
-                .unwrap();
+            notice.verify(b.local().id, &b_binding, &signature).unwrap();
             assert_eq!(notice.port, Some(port.clone()));
             assert_eq!(notice.phase, Phase::Wake);
             for (id, phase, side) in [
@@ -2026,23 +2413,55 @@ mod tests {
                 (Uuid::new_v4(), Phase::WakeReady, Side::Peer),
                 (transition, Phase::WakeReady, Side::Local),
             ] {
-                let invalid = b.signed_notice(&b_binding, id, phase, side, None).unwrap();
+                let invalid = b
+                    .signed_reply_notice(
+                        &b_binding,
+                        id,
+                        phase,
+                        side,
+                        notice.nonce,
+                        None,
+                        false,
+                        None,
+                    )
+                    .unwrap();
                 server.send_to(&invalid, from).await.unwrap();
             }
             let response = b
-                .signed_notice(&b_binding, transition, Phase::WakeReady, Side::Peer, None)
+                .signed_reply_notice(
+                    &b_binding,
+                    transition,
+                    Phase::WakeReady,
+                    Side::Peer,
+                    notice.nonce,
+                    None,
+                    false,
+                    None,
+                )
                 .unwrap();
-            let Some(Packet::Notice { notice, .. }) = read_packet(&response) else {
+            let Some(Packet::Notice {
+                notice: wake_ready, ..
+            }) = read_packet(&response)
+            else {
                 panic!("missing wake response");
             };
             let unsigned = packet_bytes(Packet::Notice {
-                notice,
+                notice: wake_ready,
                 signature: "00".repeat(64),
             })
             .unwrap();
             server.send_to(&unsigned, from).await.unwrap();
             let refused = b
-                .signed_notice(&b_binding, transition, Phase::WakeFailed, Side::Peer, None)
+                .signed_reply_notice(
+                    &b_binding,
+                    transition,
+                    Phase::WakeFailed,
+                    Side::Peer,
+                    notice.nonce,
+                    None,
+                    false,
+                    None,
+                )
                 .unwrap();
             server.send_to(&refused, from).await.unwrap();
         };
@@ -2060,26 +2479,36 @@ mod tests {
     #[tokio::test]
     async fn duplicate_wake_requests_resend_the_reply_without_waking_again() {
         let (a, b, a_binding, _) = pair();
-        let request = a
-            .signed_notice(&a_binding, Uuid::new_v4(), Phase::Wake, Side::Peer, None)
-            .unwrap();
-        let Some(Packet::Notice { mut notice, .. }) = read_packet(&request) else {
+        let request = a.build_request_notice(
+            &a_binding,
+            Uuid::new_v4(),
+            Phase::Wake,
+            Side::Peer,
+            None,
+            false,
+            None,
+            None,
+        );
+        let packet = sign_notice_packet(&a.identity, request).unwrap();
+        let Some(Packet::Notice { notice, .. }) = read_packet(&packet) else {
             panic!("missing wake request");
         };
+        let now = Instant::now();
         assert_eq!(
-            b.wake_reply(&notice, async { true }).await,
+            b.wake_reply(&notice, now, async { true }).await,
             Some(Phase::WakeReady)
         );
         assert_eq!(
-            b.wake_reply(&notice, async { panic!("duplicate wake") })
+            b.wake_reply(&notice, now, async { panic!("duplicate wake") })
                 .await,
             Some(Phase::WakeReady)
         );
-        notice.sent_ms -= FRESH_MS + 1;
         assert_eq!(
-            b.wake_reply(&notice, async { panic!("expired wake") })
-                .await,
-            None
+            b.wake_reply(&notice, now + GUARD_TTL + Duration::from_millis(1), async {
+                false
+            })
+            .await,
+            Some(Phase::WakeFailed)
         );
     }
 
@@ -2101,15 +2530,31 @@ mod tests {
             };
             assert_eq!(notice.phase, Phase::Probe);
             assert_eq!(notice.transition, transition);
-            notice
-                .verify(b.local().id, &b_binding, &signature, now_ms())
-                .unwrap();
+            notice.verify(b.local().id, &b_binding, &signature).unwrap();
             let stale = b
-                .signed_notice(&b_binding, Uuid::new_v4(), Phase::Ready, side, None)
+                .signed_reply_notice(
+                    &b_binding,
+                    Uuid::new_v4(),
+                    Phase::Ready,
+                    side,
+                    notice.nonce,
+                    None,
+                    false,
+                    None,
+                )
                 .unwrap();
             server.send_to(&stale, from).await.unwrap();
             let untrusted = stranger
-                .signed_notice(&b_binding, transition, Phase::Ready, side, None)
+                .signed_reply_notice(
+                    &b_binding,
+                    transition,
+                    Phase::Ready,
+                    side,
+                    notice.nonce,
+                    None,
+                    false,
+                    None,
+                )
                 .unwrap();
             server.send_to(&untrusted, from).await.unwrap();
         };
@@ -2124,12 +2569,39 @@ mod tests {
             let mut bytes = [0; MAX_PACKET + 1];
             loop {
                 let (size, from) = server.recv_from(&mut bytes).await.unwrap();
-                let Some(Packet::Notice { notice, .. }) = read_packet(&bytes[..size]) else {
+                let Some(Packet::Notice { notice, signature }) = read_packet(&bytes[..size]) else {
                     continue;
                 };
-                if notice.transition == transition {
+                if notice.transition == transition
+                    && notice.verify(b.local().id, &b_binding, &signature).is_ok()
+                {
+                    if !b.accept_token(&b_binding, notice.token, Instant::now()) {
+                        let challenge = b
+                            .signed_reply_notice(
+                                &b_binding,
+                                transition,
+                                Phase::Challenge,
+                                side,
+                                notice.nonce,
+                                None,
+                                false,
+                                None,
+                            )
+                            .unwrap();
+                        server.send_to(&challenge, from).await.unwrap();
+                        continue;
+                    }
                     let bytes = b
-                        .signed_notice(&b_binding, transition, Phase::Ready, side, None)
+                        .signed_reply_notice(
+                            &b_binding,
+                            transition,
+                            Phase::Ready,
+                            side,
+                            notice.nonce,
+                            None,
+                            false,
+                            None,
+                        )
                         .unwrap();
                     server.send_to(&bytes, from).await.unwrap();
                     break;
@@ -2147,6 +2619,7 @@ mod tests {
         let (sender, notice) = ready.unwrap();
         assert_eq!(sender, address);
         assert!(notice.port.is_none());
+        assert!(a.peer_token(&a_binding, Instant::now()).is_some());
     }
 
     #[test]

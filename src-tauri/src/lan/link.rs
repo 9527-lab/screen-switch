@@ -45,6 +45,8 @@ pub(super) struct LinkMessage {
     pub input: Option<PeerInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<crate::wake_manager::PeerWakeState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice_token: Option<Uuid>,
 }
 
 impl LinkMessage {
@@ -59,6 +61,7 @@ impl LinkMessage {
             revisions: None,
             input: None,
             wake: None,
+            notice_token: None,
         }
     }
 
@@ -95,6 +98,14 @@ impl LinkMessage {
                 (_, Some(_)) => false,
             },
             "invalid wake state"
+        );
+        ensure!(
+            match (&self.action, self.notice_token) {
+                (Action::Pong, Some(token)) => !token.is_nil(),
+                (Action::Pong, None) | (_, Some(_)) => false,
+                (_, None) => true,
+            },
+            "invalid notice token"
         );
         DeviceIdentity::verify(
             &self.from.to_string(),
@@ -223,6 +234,10 @@ mod tests {
             .verify(a.local().id, &a_binding, &pong.sign(&b))
             .is_err());
         pong.input = Some(empty.clone());
+        assert!(pong
+            .verify(a.local().id, &a_binding, &pong.sign(&b))
+            .is_err());
+        pong.notice_token = Some(Uuid::new_v4());
         let signature = pong.sign(&b);
         assert!(pong.verify(a.local().id, &a_binding, &signature).is_ok());
         assert!(pong
@@ -269,6 +284,7 @@ mod tests {
             port: Some(port.clone()),
         };
         message.input = Some(input.clone());
+        message.notice_token = Some(Uuid::new_v4());
         let signature = message.sign(&b);
         assert!(message.verify(a.local().id, &binding, &signature).is_ok());
         let mut tampered = message.clone();

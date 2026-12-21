@@ -807,6 +807,9 @@ pub async fn receive_lan_notice(
         store.value.config.clone()
     };
     if notice.phase == Phase::Release {
+        if !state.lan.accept_ui_notice(&notice) {
+            return;
+        }
         if let Some(wake) = notice.wake {
             let mut store = state.store.lock().await;
             let _ = store.cache_verified_peer_wake(&binding, wake);
@@ -836,7 +839,8 @@ pub async fn receive_lan_notice(
         phase = ?notice.phase, sender_target = ?notice.side);
     let plan = SwitchPlan::new(Port::from_config(&config), notice.port);
     match notice.phase {
-        Phase::Probe
+        Phase::Challenge
+        | Phase::Probe
         | Phase::Ready
         | Phase::Wake
         | Phase::WakeReady
@@ -1227,8 +1231,9 @@ async fn apply_transition(
     let local_port = Port::from_config(&config);
     let peer_wake = state.store.lock().await.peer_wake(&binding);
     let can_wol = crate::wake_manager::peer_can_wol(&binding, &peer_wake);
+    let peer_online = state.lan.is_peer_online(&binding);
     let mut overlay_shown_at: Option<tokio::time::Instant> = None;
-    if side == Side::Peer && local_port.is_some() && !state.lan.is_peer_online(&binding) {
+    if side == Side::Peer && local_port.is_some() && !peer_online {
         let kind = if can_wol {
             WakeOverlayKind::Wol
         } else {
@@ -1243,6 +1248,13 @@ async fn apply_transition(
         .lan
         .ready_peer(&binding, transition, side, share_input)
         .await;
+    if reply.is_none() && peer_online && side == Side::Peer && local_port.is_some() {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        reply = state
+            .lan
+            .ready_peer(&binding, transition, side, share_input)
+            .await;
+    }
     let mut wol_attempted = false;
     if reply.is_none() && side == Side::Peer && local_port.is_some() {
         if can_wol {
